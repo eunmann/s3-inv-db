@@ -8,8 +8,7 @@ FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
 
 WORKDIR /src
 
-COPY go.mod go.sum ./
-# go.mod replaces the client module with ./client.
+COPY go.mod go.sum go.work ./
 COPY client/go.mod client/
 RUN go mod download
 

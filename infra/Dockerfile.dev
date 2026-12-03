@@ -19,11 +19,9 @@ WORKDIR /app
 # Volume-mounted source carries the host UID.
 RUN git config --global --add safe.directory /app
 
-COPY go.mod go.sum ./
-# go.mod replaces the client module with ./client.
-COPY client/go.mod client/
-RUN go mod download
-
+# Modules download on first use into the go-mod-cache volume that every
+# service in infra/docker-compose.yml mounts. `go mod download` in a
+# workspace fetches the whole module graph, which would bloat the image.
 EXPOSE 8080
 
 ENTRYPOINT ["/sbin/tini", "--"]

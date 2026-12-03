@@ -10,8 +10,9 @@ DEADCODE := go run golang.org/x/tools/cmd/deadcode@v0.52.0
 GOVULNCHECK := go run golang.org/x/vuln/cmd/govulncheck@v1.9.0
 ACTIONLINT := go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
 
-# The Go client is its own module (client/go.mod). A go command covers
-# one module, so the test, lint, tidy and vuln targets run in it too.
+# The Go client is its own module (client/go.mod). go.work builds the
+# root against it, but `./...` at the root stops at client/, so the test,
+# lint, tidy and vuln targets run in it too.
 CLIENT := client
 
 # Unit-test coverage floor (host suite, no S3 server). Ratchet it up as
@@ -144,14 +145,22 @@ cover-html: $(COVER_OUT) ## Line-level coverage HTML
 	go tool cover -html=$(COVER_OUT) -o coverage.html
 	@echo "open coverage.html"
 
+# go mod tidy ignores go.work, and the root requires the client at the
+# version being released, which exists only once the release tags it.
+# The root's tidy resolves the client from ./client, as go.work does,
+# through a replace that lasts for that one command.
+CLIENT_MOD := github.com/eunmann/s3-inv-db/client
+TIDY_ROOT := go mod edit -replace=$(CLIENT_MOD)=./$(CLIENT) && \
+	{ go mod tidy; rc=$$?; go mod edit -dropreplace=$(CLIENT_MOD); exit $$rc; }
+
 # Keep go.mod tidy and verify no vendored drift snuck in.
 tidy: ## go mod tidy + verify, both modules
-	go mod tidy
+	$(TIDY_ROOT)
 	go -C $(CLIENT) mod tidy
 	go mod verify
 
 tidy-check: ## Fail if either module's go.mod/go.sum is not tidy
-	go mod tidy
+	$(TIDY_ROOT)
 	go -C $(CLIENT) mod tidy
 	git diff --exit-code -- go.mod go.sum $(CLIENT)/go.mod
 
