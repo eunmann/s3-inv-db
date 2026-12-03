@@ -238,8 +238,7 @@ func (h *Handlers) deltaFromPrevious(ctx context.Context, older []DiscoveredRowV
 		if prev.Stats == nil {
 			return nil
 		}
-		d := newRunDelta(*prev.Stats, *loaded.Stats, prev.Run, now)
-		d.Since = prev.CompositeID()
+		d := newRunDelta(prev.Inventory, *prev.Stats, *loaded.Stats, now)
 
 		return &d
 	}

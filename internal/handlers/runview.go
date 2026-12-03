@@ -158,10 +158,11 @@ type RunDelta struct {
 	Priced bool
 }
 
-func newRunDelta(prev, cur RunStats, prevRun string, now time.Time) RunDelta {
+func newRunDelta(older inventory.Inventory, prev, cur RunStats, now time.Time) RunDelta {
 	d := RunDelta{
-		SinceH:   runDateLabel(prevRun, now),
-		SinceRun: prevRun,
+		SinceH:   runDateLabel(older.Run, now),
+		Since:    older.CompositeID(),
+		SinceRun: older.Run,
 		Bytes:    int64(cur.Bytes) - int64(prev.Bytes),
 		Objects:  int64(cur.Objects) - int64(prev.Objects),
 		Priced:   prev.CostH != "" && cur.CostH != "",

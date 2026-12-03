@@ -314,7 +314,8 @@ func TestNewRunDelta(t *testing.T) {
 		{"everything moved", priced(12, 2148, 0), priced(10, 100, 2_000_000), "−2.00 KiB · −2 objects · +$2.00/mo since Oct 25"},
 		{"cost without prices", handlers.RunStats{Objects: 1, Bytes: 1, CostMicro: 1}, handlers.RunStats{Objects: 1, Bytes: 1, CostMicro: 2}, "No change since Oct 25"},
 	} {
-		if got := handlers.NewRunDeltaForTest(tc.prev, tc.cur, "2026-10-25T20-50Z", now).Line(); got != tc.want {
+		older := inventory.Inventory{Run: "2026-10-25T20-50Z"}
+		if got := handlers.NewRunDeltaForTest(older, tc.prev, tc.cur, now).Line(); got != tc.want {
 			t.Errorf("%s: Line = %q, want %q", tc.name, got, tc.want)
 		}
 	}
