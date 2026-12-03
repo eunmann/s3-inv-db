@@ -148,8 +148,9 @@ type RunDelta struct {
 	ObjectsH string // "+1.2K objects"
 	CostH    string // "+$3.10/mo"; "" unless both runs are priced
 	SinceH   string // the older run's date, "Oct 25"
-	// Since is the older run.
+	// Since and SinceRun are the older run's ID and run name.
 	Since     inventory.ID
+	SinceRun  string
 	Bytes     int64
 	Objects   int64
 	CostMicro int64 // zero unless Priced
@@ -159,10 +160,11 @@ type RunDelta struct {
 
 func newRunDelta(prev, cur RunStats, prevRun string, now time.Time) RunDelta {
 	d := RunDelta{
-		SinceH:  runDateLabel(prevRun, now),
-		Bytes:   int64(cur.Bytes) - int64(prev.Bytes),
-		Objects: int64(cur.Objects) - int64(prev.Objects),
-		Priced:  prev.CostH != "" && cur.CostH != "",
+		SinceH:   runDateLabel(prevRun, now),
+		SinceRun: prevRun,
+		Bytes:    int64(cur.Bytes) - int64(prev.Bytes),
+		Objects:  int64(cur.Objects) - int64(prev.Objects),
+		Priced:   prev.CostH != "" && cur.CostH != "",
 	}
 	if d.Bytes != 0 {
 		d.BytesH = formatDelta(prev.Bytes, cur.Bytes, d.Bytes, humanfmt.BytesUint64).DeltaH

@@ -160,7 +160,7 @@ func summaryConfiguration(c *DashboardConfig) SummaryConfiguration {
 		out.Loaded.MonthlyCostMicrodollars = &l.Stats.CostMicro
 	}
 	if d := c.Delta; d != nil {
-		ch := &SummaryChange{SinceID: d.Since, SinceRun: d.Since.Split().Run, ObjectsDelta: d.Objects, BytesDelta: d.Bytes}
+		ch := &SummaryChange{SinceID: d.Since, SinceRun: d.SinceRun, ObjectsDelta: d.Objects, BytesDelta: d.Bytes}
 		if d.Priced {
 			ch.CostDeltaMicrodollars = &d.CostMicro
 		}
