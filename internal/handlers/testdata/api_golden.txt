@@ -169,3 +169,15 @@ POST /api/configurations/src/inv/auto-load
 POST /api/configurations/src/inv/auto-load
 400 application/json
 {"error":"retention must be a positive integer"}
+
+POST /api/jobs/no-such-job/cancel
+404 application/json
+{"error":"this job is no longer running"}
+
+POST /api/jobs/no-such-job/retry
+404 application/json
+{"error":"job not found"}
+
+POST /api/jobs/job-unload/retry
+409 application/json
+{"error":"only build jobs can be retried"}

@@ -256,16 +256,18 @@ func roundTripJobs(t *testing.T, srv *Server, c *client.Client) {
 	if err := c.CancelJob(ctx, string(running.ID)); err != nil {
 		t.Errorf("CancelJob: %v", err)
 	}
-	if err := c.CancelJob(ctx, "no-such-job"); !errors.Is(err, client.ErrNotFound) {
-		t.Errorf("CancelJob unknown: %v, want ErrNotFound", err)
+	err = c.CancelJob(ctx, "no-such-job")
+	if apiErr, ok := errors.AsType[*client.Error](err); !ok || !errors.Is(err, client.ErrNotFound) || apiErr.Message != "this job is no longer running" {
+		t.Errorf("CancelJob unknown: %v, want ErrNotFound with the server's message", err)
 	}
 
 	unload := jobs.Job{ID: "job-unload", InventoryID: newerRun, Kind: jobs.KindUnload, State: jobs.StateFailed}
 	if err := srv.jobStore.Upsert(ctx, unload); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.RetryJob(ctx, string(unload.ID)); !errors.Is(err, client.ErrConflict) {
-		t.Errorf("RetryJob of an unload: %v, want ErrConflict", err)
+	err = c.RetryJob(ctx, string(unload.ID))
+	if apiErr, ok := errors.AsType[*client.Error](err); !ok || !errors.Is(err, client.ErrConflict) || apiErr.Message != "only build jobs can be retried" {
+		t.Errorf("RetryJob of an unload: %v, want ErrConflict with the server's message", err)
 	}
 	if err := c.RetryJob(ctx, "no-such-job"); !errors.Is(err, client.ErrNotFound) {
 		t.Errorf("RetryJob unknown: %v, want ErrNotFound", err)

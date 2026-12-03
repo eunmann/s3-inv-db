@@ -85,7 +85,9 @@ formatted for people.
 ## Errors
 
 A non-2xx answer is a `*client.Error` with the status code and the
-server's message. `errors.Is` tells the common ones apart:
+server's message; when a proxy in front of the server answers instead,
+the message is its body, trimmed. `errors.Is` tells the common ones
+apart:
 
 | Sentinel | Status | For example |
 |---|---|---|

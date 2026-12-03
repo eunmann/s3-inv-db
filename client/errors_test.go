@@ -40,19 +40,22 @@ func TestErrors_StatusSentinels(t *testing.T) {
 	}
 }
 
-// TestErrors_PlainTextBody: a route that answers plain text (job
-// actions, the router's 404) gives its trimmed body as the message, as
-// does JSON without an error field.
-func TestErrors_PlainTextBody(t *testing.T) {
-	for _, tc := range []struct{ contentType, body, want string }{
-		{"text/plain; charset=utf-8", "this job is no longer running\n", "this job is no longer running"},
-		{"", "404 page not found\n", "404 page not found"},
-		{"application/json; charset=utf-8", `{"error":"busy"}`, "busy"},
-		{"application/json", `{"message":"x"}`, `{"message":"x"}`},
+// TestErrors_ProxyBody: an answer that isn't the server's
+// ErrorResponse, from a proxy in front of it, gives its trimmed body as
+// the message and still matches its status's sentinel.
+func TestErrors_ProxyBody(t *testing.T) {
+	for _, tc := range []struct {
+		contentType, body, want string
+		status                  int
+		sentinel                error
+	}{
+		{"text/plain; charset=utf-8", "upstream connect error\n", "upstream connect error", http.StatusServiceUnavailable, client.ErrUnavailable},
+		{"text/html", "<html><body>429 Too Many Requests</body></html>", "<html><body>429 Too Many Requests</body></html>", http.StatusTooManyRequests, client.ErrTooManyRequests},
+		{"application/json", `{"message":"no route"}`, `{"message":"no route"}`, http.StatusNotFound, client.ErrNotFound},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", tc.contentType)
-			w.WriteHeader(http.StatusNotFound)
+			w.WriteHeader(tc.status)
 			_, _ = io.WriteString(w, tc.body)
 		}))
 		c, err := client.New(srv.URL)
@@ -62,8 +65,8 @@ func TestErrors_PlainTextBody(t *testing.T) {
 		err = c.CancelJob(t.Context(), "j1")
 		srv.Close()
 		apiErr, ok := errors.AsType[*client.Error](err)
-		if !ok || apiErr.Message != tc.want || !errors.Is(err, client.ErrNotFound) {
-			t.Errorf("%q %q: err %v, want message %q", tc.contentType, tc.body, err, tc.want)
+		if !ok || apiErr.Message != tc.want || !errors.Is(err, tc.sentinel) {
+			t.Errorf("%d %q: err %v, want message %q", tc.status, tc.body, err, tc.want)
 		}
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"strings"
 )
@@ -26,7 +25,7 @@ var (
 	ErrUnavailable = errors.New("unavailable")
 )
 
-// ErrorResponse is the JSON body of a JSON route's non-2xx answer.
+// ErrorResponse is the JSON body of every non-2xx answer under /api.
 type ErrorResponse struct {
 	Error string `json:"error"`
 }
@@ -36,8 +35,8 @@ type Error struct {
 	Method string
 	// Path is the request path below the base URL, escaped.
 	Path string
-	// Message is the server's error message: ErrorResponse.Error from a
-	// JSON route, else the plain-text body.
+	// Message is the server's ErrorResponse.Error, or the trimmed body
+	// of an answer from a proxy in front of it.
 	Message    string
 	StatusCode int
 }
@@ -64,9 +63,8 @@ func (e *Error) Is(target error) bool {
 	return false
 }
 
-// newError reads resp's message: the JSON routes answer an
-// ErrorResponse, while job actions, middleware and the router answer
-// plain text.
+// newError reads resp's message from its ErrorResponse, which the
+// server sends for every error under /api.
 func newError(method, path string, resp *http.Response) *Error {
 	e := &Error{Method: method, Path: path, StatusCode: resp.StatusCode}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
@@ -75,14 +73,14 @@ func newError(method, path string, resp *http.Response) *Error {
 
 		return e
 	}
-	if mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mediaType == contentTypeJSON {
-		var er ErrorResponse
-		if json.Unmarshal(body, &er) == nil && er.Error != "" {
-			e.Message = er.Error
+	var er ErrorResponse
+	if json.Unmarshal(body, &er) == nil && er.Error != "" {
+		e.Message = er.Error
 
-			return e
-		}
+		return e
 	}
+	// Not the server's answer: a reverse proxy or load balancer in front
+	// of it answered with its own page (a 502, 504 or 429, say).
 	e.Message = strings.TrimSpace(string(body))
 
 	return e

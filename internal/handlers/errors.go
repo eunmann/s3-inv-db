@@ -46,32 +46,40 @@ func managerErrorStatus(err error) managerErrorResponse {
 	return managerErrorResponse{Status: http.StatusInternalServerError, Message: "operation failed"}
 }
 
-// respondManagerError emits a text/plain (http.Error) response for
-// the manager-error set. Used by /partials/* handlers because htmx
-// surfaces non-2xx response bodies verbatim.
-func respondManagerError(w http.ResponseWriter, r *http.Request, err error, op string) {
+// errorWriter answers a request with an error status and message:
+// WriteJSONError for the /api routes, textError for the /partials/*
+// ones, whose plain-text body htmx's error toast shows as is.
+type errorWriter func(w http.ResponseWriter, status int, message string)
+
+func textError(w http.ResponseWriter, status int, message string) {
+	http.Error(w, message, status)
+}
+
+// respondManagerError answers the manager-error set through write,
+// logging the 5xx ones.
+func respondManagerError(w http.ResponseWriter, r *http.Request, err error, op string, write errorWriter) {
 	resp := managerErrorStatus(err)
 	if resp.Status >= http.StatusInternalServerError {
 		zerolog.Ctx(r.Context()).Error().Err(err).Str("op", op).Msg("manager error")
 	}
-	http.Error(w, resp.Message, resp.Status)
+	write(w, resp.Status, resp.Message)
 }
 
-// respondFindError answers a failed discovery lookup for target. A name
-// outside the AWS charsets (400) or a missing run (404) is the client's
-// request, logged at Debug; anything else is an S3 failure, answered
-// 502 with upstreamMsg and logged at Error.
-func respondFindError(w http.ResponseWriter, r *http.Request, err error, target, upstreamMsg string) {
+// respondFindError answers a failed discovery lookup for target through
+// write. A name outside the AWS charsets (400) or a missing run (404)
+// is the client's request, logged at Debug; anything else is an S3
+// failure, answered 502 with upstreamMsg and logged at Error.
+func respondFindError(w http.ResponseWriter, r *http.Request, err error, target, upstreamMsg string, write errorWriter) {
 	logger := zerolog.Ctx(r.Context())
 	switch {
 	case errors.Is(err, inventory.ErrInvalidName):
 		logger.Debug().Err(err).Str("inv", target).Msg("find discovered inventory")
-		http.Error(w, "invalid source or inventory name", http.StatusBadRequest)
+		write(w, http.StatusBadRequest, "invalid source or inventory name")
 	case errors.Is(err, inventory.ErrRunNotFound):
 		logger.Debug().Err(err).Str("inv", target).Msg("find discovered inventory")
-		http.Error(w, "inventory run not found", http.StatusNotFound)
+		write(w, http.StatusNotFound, "inventory run not found")
 	default:
 		logger.Error().Err(err).Str("inv", target).Msg("find discovered inventory")
-		http.Error(w, upstreamMsg, http.StatusBadGateway)
+		write(w, http.StatusBadGateway, upstreamMsg)
 	}
 }

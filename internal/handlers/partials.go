@@ -27,7 +27,7 @@ func (h *Handlers) LoadDiscoveredRowPartial(w http.ResponseWriter, r *http.Reque
 
 	disc, err := h.discovery.Find(r.Context(), src, id, run)
 	if err != nil {
-		respondFindError(w, r, err, src+"/"+id+"/"+run, "failed to find inventory")
+		respondFindError(w, r, err, src+"/"+id+"/"+run, "failed to find inventory", textError)
 
 		return
 	}
@@ -38,7 +38,7 @@ func (h *Handlers) LoadDiscoveredRowPartial(w http.ResponseWriter, r *http.Reque
 	}
 
 	if err := h.discovery.PrepareDiscovered(r.Context(), disc); err != nil {
-		respondManagerError(w, r, err, "prepare discovered inventory")
+		respondManagerError(w, r, err, "prepare discovered inventory", textError)
 
 		return
 	}
@@ -68,7 +68,7 @@ func (h *Handlers) LoadDiscoveredRowPartial(w http.ResponseWriter, r *http.Reque
 
 		return
 	case err != nil:
-		respondManagerError(w, r, err, "submit load job")
+		respondManagerError(w, r, err, "submit load job", textError)
 
 		return
 	}
@@ -81,7 +81,7 @@ func (h *Handlers) LoadDiscoveredRowPartial(w http.ResponseWriter, r *http.Reque
 func (h *Handlers) CancelJob(w http.ResponseWriter, r *http.Request) {
 	id := jobs.ID(pathParam(r, "id"))
 	if err := h.jobMgr.Cancel(id); err != nil {
-		http.Error(w, "this job is no longer running", http.StatusNotFound)
+		WriteJSONError(w, http.StatusNotFound, "this job is no longer running")
 
 		return
 	}
@@ -96,7 +96,7 @@ func (h *Handlers) UnloadDiscoveredRowPartial(w http.ResponseWriter, r *http.Req
 	run := pathParam(r, "run")
 	composite := inventory.ID(src + "/" + name + "/" + run)
 	if err := h.manager.Unload(r.Context(), composite); err != nil {
-		respondManagerError(w, r, err, "unload inventory")
+		respondManagerError(w, r, err, "unload inventory", textError)
 
 		return
 	}
@@ -124,7 +124,7 @@ func (h *Handlers) PinDiscoveredRowPartial(w http.ResponseWriter, r *http.Reques
 	}
 	pinned := parseBoolToggle(r.FormValue("pinned"))
 	if err := h.manager.SetPinned(r.Context(), composite, pinned); err != nil {
-		respondManagerError(w, r, err, "set pin")
+		respondManagerError(w, r, err, "set pin", textError)
 
 		return
 	}
@@ -145,7 +145,7 @@ func (h *Handlers) DiscoveredRowPartial(w http.ResponseWriter, r *http.Request) 
 func (h *Handlers) renderDiscoveredRow(w http.ResponseWriter, r *http.Request, src, id, run string) {
 	disc, err := h.discovery.Find(r.Context(), src, id, run)
 	if err != nil {
-		respondFindError(w, r, err, src+"/"+id+"/"+run, "failed to render row")
+		respondFindError(w, r, err, src+"/"+id+"/"+run, "failed to render row", textError)
 
 		return
 	}

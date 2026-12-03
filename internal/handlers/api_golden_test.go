@@ -16,6 +16,7 @@ import (
 
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
+	"github.com/eunmann/s3-inv-db/internal/jobs"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 	"github.com/google/go-cmp/cmp"
 )
@@ -88,6 +89,10 @@ func newGoldenAPIHandlers(t *testing.T) *handlers.Handlers {
 	}
 	cfg := inventory.Config{Source: "src", Name: "inv", RetentionCount: 2, LastPolledAt: at.Add(time.Minute), LastPollError: "poll boom"}
 	if err := h.ConfigStoreForTest().Upsert(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	unload := jobs.Job{ID: "job-unload", InventoryID: runID(overviewRuns[3]), Kind: jobs.KindUnload, State: jobs.StateFailed}
+	if err := h.JobStoreForTest().Upsert(t.Context(), unload); err != nil {
 		t.Fatal(err)
 	}
 
@@ -164,6 +169,9 @@ func TestAPI_JSONMatchesGolden(t *testing.T) {
 			handler: h.SetAutoLoadConfigAPI, method: http.MethodPost, target: "/api/configurations/src/inv/auto-load", params: []string{"src", "src", "name", "inv"},
 			contentType: form, body: "retention=0",
 		},
+		{handler: h.CancelJob, method: http.MethodPost, target: "/api/jobs/no-such-job/cancel", params: []string{"id", "no-such-job"}},
+		{handler: h.RetryJob, method: http.MethodPost, target: "/api/jobs/no-such-job/retry", params: []string{"id", "no-such-job"}},
+		{handler: h.RetryJob, method: http.MethodPost, target: "/api/jobs/job-unload/retry", params: []string{"id", "job-unload"}},
 	}
 
 	got := make([]string, 0, len(calls))
