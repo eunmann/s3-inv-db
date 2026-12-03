@@ -8,7 +8,6 @@ import (
 	"github.com/eunmann/s3-inv-db/internal/jobs"
 	"github.com/eunmann/s3-inv-db/internal/templates"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
-	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 )
 
@@ -68,9 +67,9 @@ type DrawerAttempt struct {
 
 func (h *Handlers) RunDrawer(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	src := chi.URLParam(r, "src")
-	name := chi.URLParam(r, "id")
-	run := chi.URLParam(r, "run")
+	src := pathParam(r, "src")
+	name := pathParam(r, "id")
+	run := pathParam(r, "run")
 	composite := inventory.ID(src + "/" + name + "/" + run)
 	view := RunDrawerView{InventoryID: composite}
 

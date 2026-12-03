@@ -10,7 +10,6 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
 	"github.com/eunmann/s3-inv-db/pkg/pricing"
-	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 )
 
@@ -132,7 +131,7 @@ func (h *Handlers) GetStatsAPI(w http.ResponseWriter, r *http.Request) {
 // GetInventoryStatsAPI returns stats for a prefix within a specific
 // inventory whose ID is in the URL path.
 func (h *Handlers) GetInventoryStatsAPI(w http.ResponseWriter, r *http.Request) {
-	h.writeStatsForInventory(w, r, inventory.ID(chi.URLParam(r, "id")))
+	h.writeStatsForInventory(w, r, inventory.ID(pathParam(r, "id")))
 }
 
 // writeStatsForInventory backs both stats endpoints: GetStatsAPI (id
@@ -220,7 +219,7 @@ func parseDescendantsParams(w http.ResponseWriter, q url.Values) (descendantsPar
 
 // GetDescendantsAPI returns one page of descendants at a specific depth.
 func (h *Handlers) GetDescendantsAPI(w http.ResponseWriter, r *http.Request) {
-	inventoryID := inventory.ID(chi.URLParam(r, "id"))
+	inventoryID := inventory.ID(pathParam(r, "id"))
 	params, ok := parseDescendantsParams(w, r.URL.Query())
 	if !ok {
 		return

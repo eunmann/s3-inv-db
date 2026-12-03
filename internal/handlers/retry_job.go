@@ -6,7 +6,6 @@ import (
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
-	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 )
 
@@ -15,7 +14,7 @@ import (
 // jobs return 409; missing jobs return 404; non-3-part inventory IDs
 // (registered placeholders) return 400.
 func (h *Handlers) RetryJob(w http.ResponseWriter, r *http.Request) {
-	id := jobs.ID(chi.URLParam(r, "id"))
+	id := jobs.ID(pathParam(r, "id"))
 	if h.jobStore == nil {
 		http.Error(w, "job store not configured", http.StatusServiceUnavailable)
 

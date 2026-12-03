@@ -9,6 +9,7 @@ import (
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
+	"github.com/go-chi/chi/v5"
 )
 
 // ErrInvalidQueryParam is returned by the query-parsing helpers when a
@@ -48,6 +49,24 @@ const (
 	paramFrom = "from"
 	paramTo   = "to"
 )
+
+// pathParam returns the route parameter key, decoded. Chi matches on
+// the escaped path when a request's escaping differs from the default
+// one, as a run ID's slashes sent as %2F do, and its parameters are
+// then still escaped.
+func pathParam(r *http.Request, key string) string {
+	v := chi.URLParam(r, key)
+	if r.URL.RawPath == "" {
+		return v
+	}
+	decoded, err := url.PathUnescape(v)
+	if err != nil {
+		// Unreachable: RawPath passed url.Parse, so its escapes are valid.
+		return v
+	}
+
+	return decoded
+}
 
 // bodyTooLarge reports whether a decode or ParseForm error came from
 // an http.MaxBytesReader limit, which callers answer with 413.

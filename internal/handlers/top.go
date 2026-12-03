@@ -7,7 +7,6 @@ import (
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
-	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 )
 
@@ -40,7 +39,7 @@ type TopResponse struct {
 //   - min_count    optional filter
 //   - min_bytes    optional filter
 func (h *Handlers) GetTopAPI(w http.ResponseWriter, r *http.Request) {
-	id := inventory.ID(chi.URLParam(r, "id"))
+	id := inventory.ID(pathParam(r, "id"))
 	if id == "" {
 		id = inventory.ID(r.URL.Query().Get("inventory_id"))
 	}

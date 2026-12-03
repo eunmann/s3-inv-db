@@ -104,7 +104,8 @@ Two named string types flow through the API for compile-time safety
 on the Go side; both serialise as plain JSON strings.
 
 - `inventory.ID` — `<source-bucket>/<inventory-name>/<run-timestamp>`,
-  primary key for one inventory run.
+  primary key for one inventory run. As `{id}` in a path it is one
+  escaped segment: `/api/inventories/src%2Finv%2F2026-10-24T01-00Z`.
 - `jobs.ID` — random hex-encoded job identifier.
 
 ## Async load contract

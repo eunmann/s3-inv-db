@@ -10,7 +10,6 @@ import (
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
-	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 )
 
@@ -183,10 +182,9 @@ func (h *Handlers) RegisterInventoryAPI(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if strings.ContainsAny(req.ID, "/?#%") {
-		// chi's {id} URL param is single-segment; an ID with slashes
-		// or other URL-meaningful characters would silently 404 every
-		// subsequent /api/inventories/{id}/... call. Composite IDs
-		// (src/name/run) flow through /partials/discovered/* instead.
+		// A registered ID is one path segment that needs no escaping in
+		// /api/inventories/{id}/... URLs, and can't pass for a
+		// discovered run's src/name/run ID.
 		WriteJSONError(w, http.StatusBadRequest, "id must not contain '/', '?', '#', or '%'")
 
 		return
@@ -228,7 +226,7 @@ func (h *Handlers) RegisterInventoryAPI(w http.ResponseWriter, r *http.Request) 
 
 // GetInventoryAPI returns a single inventory by ID.
 func (h *Handlers) GetInventoryAPI(w http.ResponseWriter, r *http.Request) {
-	id := inventory.ID(chi.URLParam(r, "id"))
+	id := inventory.ID(pathParam(r, "id"))
 
 	info, exists := h.manager.Get(id)
 	if !exists {
@@ -244,7 +242,7 @@ func (h *Handlers) GetInventoryAPI(w http.ResponseWriter, r *http.Request) {
 // WithoutCancel so a navigate-away or htmx-side cancellation doesn't
 // poison the state with "context canceled".
 func (h *Handlers) LoadInventoryAPI(w http.ResponseWriter, r *http.Request) {
-	id := inventory.ID(chi.URLParam(r, "id"))
+	id := inventory.ID(pathParam(r, "id"))
 	loadCtx := context.WithoutCancel(r.Context())
 	h.runInventoryOp(w, r, id, "load", func(_ context.Context) error {
 		return h.manager.Load(loadCtx, id)
@@ -253,7 +251,7 @@ func (h *Handlers) LoadInventoryAPI(w http.ResponseWriter, r *http.Request) {
 
 // UnloadInventoryAPI unloads an inventory index.
 func (h *Handlers) UnloadInventoryAPI(w http.ResponseWriter, r *http.Request) {
-	id := inventory.ID(chi.URLParam(r, "id"))
+	id := inventory.ID(pathParam(r, "id"))
 	h.runInventoryOp(w, r, id, "unload", func(ctx context.Context) error {
 		if err := h.manager.Unload(ctx, id); err != nil {
 			return err //nolint:wrapcheck // runInventoryOp maps the manager's sentinel errors
@@ -293,7 +291,7 @@ func (h *Handlers) runInventoryOp(w http.ResponseWriter, r *http.Request, id inv
 
 // DeleteInventoryAPI removes an inventory from the manager.
 func (h *Handlers) DeleteInventoryAPI(w http.ResponseWriter, r *http.Request) {
-	id := inventory.ID(chi.URLParam(r, "id"))
+	id := inventory.ID(pathParam(r, "id"))
 
 	if err := h.manager.Remove(r.Context(), id); err != nil {
 		switch {
