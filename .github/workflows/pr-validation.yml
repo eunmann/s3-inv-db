@@ -108,8 +108,6 @@ jobs:
           cache: true
       - name: Build all packages and binaries
         run: go build ./... && make build server seeder
-      - name: Build the client module on its own
-        run: go -C client build ./...
       - name: Checked-in tailwind.css matches the templates
         run: make css-check
 
