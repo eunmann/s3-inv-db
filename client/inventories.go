@@ -47,8 +47,7 @@ type Inventory struct {
 }
 
 // DiscoveredInventory is one run the server found under its S3 or
-// index source, with its load state. The last four keys are
-// capitalised on the wire.
+// index source, with its load state.
 type DiscoveredInventory struct {
 	SourceBucket      string `json:"source_bucket"`
 	Name              string `json:"inventory_name"`
@@ -57,14 +56,14 @@ type DiscoveredInventory struct {
 	FileFormat        string `json:"file_format,omitempty"`
 	CreationTimestamp string `json:"creation_timestamp,omitempty"`
 	// DiscoveryError is why listing or reading the run's manifest failed.
-	DiscoveryError string   `json:"error,omitempty"`
+	DiscoveryError string   `json:"discovery_error,omitempty"`
 	FileCount      int      `json:"file_count,omitempty"`
 	TotalBytes     int64    `json:"total_bytes,omitempty"`
-	State          RunState `json:"State"`
+	State          RunState `json:"state"`
 	// LoadError is why the run's last load failed.
-	LoadError   string `json:"Error"`
-	NodeCount   uint64 `json:"NodeCount"`
-	HasTierData bool   `json:"HasTierData"`
+	LoadError   string `json:"load_error,omitempty"`
+	NodeCount   uint64 `json:"node_count,omitempty"`
+	HasTierData bool   `json:"has_tier_data"`
 }
 
 // ConfigurationsResponse is GET /api/configurations.
