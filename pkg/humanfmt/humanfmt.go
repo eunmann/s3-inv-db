@@ -45,22 +45,20 @@ func formatBytes(b uint64) string {
 	v := float64(b)
 	for _, unit := range [...]string{"KiB", "MiB", "GiB", "TiB", "PiB"} {
 		v /= KiB
-		if roundedFixed(v, 2) < KiB {
-			return fmt.Sprintf("%.2f %s", v, unit)
+		if r := roundDecimals(v, 2); r < KiB {
+			return fmt.Sprintf("%.2f %s", r, unit)
 		}
 	}
 
-	return fmt.Sprintf("%.2f EiB", v/KiB)
+	return fmt.Sprintf("%.2f EiB", roundDecimals(v/KiB, 2))
 }
 
-// roundedFixed returns v as fmt's %.<decimals>f prints it.
-func roundedFixed(v float64, decimals int) float64 {
-	r, err := strconv.ParseFloat(strconv.FormatFloat(v, 'f', decimals, 64), 64)
-	if err != nil {
-		return v
-	}
+// roundDecimals rounds half away from zero; fmt's %f would round an exact
+// tie to even, and picking the unit needs the value that is printed.
+func roundDecimals(v float64, decimals int) float64 {
+	scale := math.Pow10(decimals)
 
-	return r
+	return math.Round(v*scale) / scale
 }
 
 // Duration formats a time.Duration using compact human-readable units.
@@ -147,17 +145,13 @@ func formatLargeCount(n uint64) string {
 	f := float64(n)
 	div := float64(kCutoff)
 	for _, suffix := range [...]string{"K", "M", "B", "T"} {
-		if r := roundTenths(f / div); r < kCutoff {
+		if r := roundDecimals(f/div, 1); r < kCutoff {
 			return fmt.Sprintf("%.1f%s", r, suffix)
 		}
 		div *= kCutoff
 	}
 
-	return fmt.Sprintf("%.1fP", roundTenths(f/div))
-}
-
-func roundTenths(v float64) float64 {
-	return math.Round(v*10) / 10
+	return fmt.Sprintf("%.1fP", roundDecimals(f/div, 1))
 }
 
 // formatWithCommas renders a non-negative int64 with thousands separators.
