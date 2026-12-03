@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/client"
@@ -400,6 +402,36 @@ func TestStrictDecoding(t *testing.T) {
 	c, _ = newRecordingClient(t, http.StatusOK, body, client.WithStrictDecoding())
 	if _, err := c.DiskBudget(t.Context()); err == nil || !strings.Contains(err.Error(), "new_field") {
 		t.Errorf("strict: err = %v, want the unknown field named", err)
+	}
+}
+
+// TestReusesConnectionAfterDecode: bytes after the decoded JSON value,
+// such as a chunked body's tail, are read so the next call reuses the
+// keep-alive connection.
+func TestReusesConnectionAfterDecode(t *testing.T) {
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"cap_bytes":1}`+strings.Repeat(" ", 64<<10))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	c, err := client.New(srv.URL, client.WithHTTPClient(srv.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := c.DiskBudget(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := conns.Load(); n != 1 {
+		t.Errorf("3 calls opened %d connections, want 1", n)
 	}
 }
 

@@ -119,14 +119,16 @@ func (c *Client) do(ctx context.Context, r request) error {
 	if err != nil {
 		return fmt.Errorf("client: %s %s: %w", r.method, r.path, err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	// Read to EOF before closing, or the transport drops the connection
+	// instead of reusing it.
+	defer func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return newError(r.method, r.path, resp)
 	}
 	if r.out == nil {
-		// Drained so the connection can be reused.
-		_, _ = io.Copy(io.Discard, resp.Body)
-
 		return nil
 	}
 	dec := json.NewDecoder(resp.Body)
