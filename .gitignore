@@ -22,6 +22,10 @@ bench/grid/
 # Dependency directories
 vendor/
 
+# Checksums `go mod download` and `go list -m all` record for the
+# workspace's whole module graph; builds and tests need only go.sum.
+go.work.sum
+
 # IDE
 .idea/
 .vscode/

@@ -307,10 +307,18 @@ func TestFormatCost(t *testing.T) {
 		{name: "$1,234 -> $1.2K", microdollars: 1_234_000_000, want: "$1.2K"},
 		{name: "$1,250 -> $1.3K (round half up)", microdollars: 1_250_000_000, want: "$1.3K"},
 		{name: "$12,500 -> $12.5K", microdollars: 12_500_000_000, want: "$12.5K"},
-		{name: "$999,999 -> $1000.0K", microdollars: 999_999_000_000, want: "$1000.0K"},
+		{name: "$999.99 plus a micro rounds up to $1.0K", microdollars: 999_990_001, want: "$1.0K"},
+		{name: "$999.995 -> $1.0K", microdollars: 999_995_000, want: "$1.0K"},
+		{name: "$999,949.99 -> $999.9K", microdollars: 999_949_999_999, want: "$999.9K"},
+		{name: "$999,950 -> $1.0M", microdollars: 999_950_000_000, want: "$1.0M"},
+		{name: "$999,999 -> $1.0M", microdollars: 999_999_000_000, want: "$1.0M"},
+		{name: "$999,999.96 -> $1.0M", microdollars: 999_999_960_000, want: "$1.0M"},
 		{name: "$1,000,000 -> $1.0M", microdollars: 1_000_000_000_000, want: "$1.0M"},
 		{name: "$1,500,000 -> $1.5M", microdollars: 1_500_000_000_000, want: "$1.5M"},
+		{name: "$999,949,999.99 -> $999.9M", microdollars: 999_949_999_999_999, want: "$999.9M"},
+		{name: "$999,950,000 -> $1.0B", microdollars: 999_950_000_000_000, want: "$1.0B"},
 		{name: "$1B -> $1.0B", microdollars: 1_000_000_000_000_000, want: "$1.0B"},
+		{name: "$999.95B stays in B", microdollars: 999_950_000_000_000_000, want: "$1000.0B"},
 	}
 
 	for _, tt := range tests {

@@ -34,23 +34,31 @@ func BytesUint64(b uint64) string {
 	return formatBytes(b)
 }
 
+// formatBytes picks the unit after rounding to two decimals, so a value just
+// under a boundary prints as "1.00 TiB", not "1024.00 GiB". EiB is the top
+// unit: a uint64 never reaches 1024 EiB.
 func formatBytes(b uint64) string {
-	switch {
-	case b >= EiB:
-		return fmt.Sprintf("%.2f EiB", float64(b)/EiB)
-	case b >= PiB:
-		return fmt.Sprintf("%.2f PiB", float64(b)/PiB)
-	case b >= TiB:
-		return fmt.Sprintf("%.2f TiB", float64(b)/TiB)
-	case b >= GiB:
-		return fmt.Sprintf("%.2f GiB", float64(b)/GiB)
-	case b >= MiB:
-		return fmt.Sprintf("%.2f MiB", float64(b)/MiB)
-	case b >= KiB:
-		return fmt.Sprintf("%.2f KiB", float64(b)/KiB)
-	default:
+	if b < KiB {
 		return fmt.Sprintf("%d B", b)
 	}
+
+	v := float64(b)
+	for _, unit := range [...]string{"KiB", "MiB", "GiB", "TiB", "PiB"} {
+		v /= KiB
+		if r := roundDecimals(v, 2); r < KiB {
+			return fmt.Sprintf("%.2f %s", r, unit)
+		}
+	}
+
+	return fmt.Sprintf("%.2f EiB", roundDecimals(v/KiB, 2))
+}
+
+// roundDecimals rounds half away from zero; fmt's %f would round an exact
+// tie to even, and picking the unit needs the value that is printed.
+func roundDecimals(v float64, decimals int) float64 {
+	scale := math.Pow10(decimals)
+
+	return math.Round(v*scale) / scale
 }
 
 // Duration formats a time.Duration using compact human-readable units.
@@ -59,6 +67,8 @@ func Duration(d time.Duration) string {
 	if d < 0 {
 		return d.String()
 	}
+
+	d = roundToDisplayPrecision(d)
 
 	switch {
 	case d >= time.Hour:
@@ -88,6 +98,25 @@ func Duration(d time.Duration) string {
 	}
 }
 
+// roundToDisplayPrecision rounds a sub-minute duration to the decimals its
+// unit prints, so one just under a boundary moves up ("999.96ms" → "1.00s")
+// instead of printing "1000.0ms". Minutes and hours truncate, so they are
+// left alone.
+func roundToDisplayPrecision(d time.Duration) time.Duration {
+	switch {
+	case d >= time.Minute:
+		return d
+	case d >= time.Second:
+		return d.Round(10 * time.Millisecond)
+	case d >= time.Millisecond:
+		return d.Round(100 * time.Microsecond)
+	case d >= time.Microsecond:
+		return d.Round(100 * time.Nanosecond)
+	default:
+		return d
+	}
+}
+
 // Count renders an integer for human display.
 //
 //   - < 0     → plain decimal
@@ -107,28 +136,22 @@ func Count(n int64) string {
 	return formatLargeCount(uint64(n))
 }
 
-const (
-	kCutoff = 1000
-	mCutoff = 1000 * kCutoff
-	bCutoff = 1000 * mCutoff
-	tCutoff = 1000 * bCutoff
-	pCutoff = 1000 * tCutoff
-)
+const kCutoff = 1000
 
+// formatLargeCount picks the suffix after rounding to one decimal, so 999,999
+// prints as "1.0M", not "1000.0K". P is the top suffix: a uint64 never reaches
+// 1000 P.
 func formatLargeCount(n uint64) string {
 	f := float64(n)
-	switch {
-	case f >= pCutoff:
-		return fmt.Sprintf("%.1fP", math.Round(f/pCutoff*10)/10)
-	case f >= tCutoff:
-		return fmt.Sprintf("%.1fT", math.Round(f/tCutoff*10)/10)
-	case f >= bCutoff:
-		return fmt.Sprintf("%.1fB", math.Round(f/bCutoff*10)/10)
-	case f >= mCutoff:
-		return fmt.Sprintf("%.1fM", math.Round(f/mCutoff*10)/10)
-	default:
-		return fmt.Sprintf("%.1fK", math.Round(f/kCutoff*10)/10)
+	div := float64(kCutoff)
+	for _, suffix := range [...]string{"K", "M", "B", "T"} {
+		if r := roundDecimals(f/div, 1); r < kCutoff {
+			return fmt.Sprintf("%.1f%s", r, suffix)
+		}
+		div *= kCutoff
 	}
+
+	return fmt.Sprintf("%.1fP", roundDecimals(f/div, 1))
 }
 
 // formatWithCommas renders a non-negative int64 with thousands separators.

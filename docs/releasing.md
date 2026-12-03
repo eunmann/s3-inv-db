@@ -8,28 +8,44 @@ A release is two Go modules at one commit: the server (`vX.Y.Z`) and
 the [Go client](client.md) (`client/vX.Y.Z`, the tag Go uses for the
 module in `client/`).
 
-## Prepare: the client requirement
+## Prepare: the client version
 
 The root `go.mod` requires the client at the version being released,
-and replaces it with `./client`:
+and the committed `go.work` maps that version to `./client`:
 
 ```
-require github.com/eunmann/s3-inv-db/client v0.3.0
+# go.mod
+require github.com/eunmann/s3-inv-db/client v0.3.1
 
-replace github.com/eunmann/s3-inv-db/client => ./client
+# go.work
+use (
+	.
+	./client
+)
+
+replace github.com/eunmann/s3-inv-db/client v0.3.1 => ./client
 ```
 
-The replacement makes every build and CI run use the client from the
-same commit. Go ignores a dependency's `replace`, so a program that
-imports both modules resolves the requirement instead, and the release
-publishes that version as `client/vX.Y.Z`. The PR that prepares a
-release sets the requirement to its version; the workflow refuses to
-release with any other.
+- Every local, CI and Docker build runs in the workspace, so it uses
+  the client from the same commit. Go still reads the `go.mod` of the
+  required version, which is not published until the release; the
+  `go.work` replace makes it read `./client/go.mod` instead.
+- `go install …@vX.Y.Z`, and a program that imports both modules,
+  ignore `go.work`. They resolve the requirement, which the release
+  publishes as `client/vX.Y.Z` at the same commit. Go refuses
+  `go install …@version` for a module whose `go.mod` has a `replace`,
+  which is why v0.3.0 could not be installed that way.
+- `go mod tidy` ignores `go.work` too. `make tidy` runs it with a
+  replace that lasts for that one command, so the root's `go.sum` never
+  lists the client.
+- The PR that prepares a release sets the version in both files. The
+  workflow refuses a `go.mod` that names another version, and a
+  `go.work` still naming the previous one fails every build.
 
 ## Dry run first
 
 ```bash
-gh workflow run release.yml -f version=v0.3.0
+gh workflow run release.yml -f version=v0.3.1
 ```
 
 `dry_run` defaults to true: the run validates the commit and the client
@@ -41,7 +57,7 @@ the run as workflow artifacts for inspection.
 
 ```bash
 gh workflow run release.yml --ref main \
-  -f version=v0.3.0 -f ref=main -f dry_run=false \
+  -f version=v0.3.1 -f ref=main -f dry_run=false \
   -f notes="$(cat notes.md)"
 ```
 
@@ -79,12 +95,29 @@ leaves `ghcr.io/eunmann/s3-inv-db-server:<version>` pushed without a
 release: fix the cause and re-run the same version, which overwrites
 that image tag. A draft release left behind by a failed asset upload
 must be deleted before the re-run. If the release was published but the
-`client/` tag was not created, create it at the release's commit:
+`client/` tag was not created, `go install …@<version>` fails until it
+exists, because the root requires that client version. Create it at the
+release's commit:
 
 ```bash
 gh api repos/eunmann/s3-inv-db/git/refs \
-  -f ref=refs/tags/client/v0.3.0 -f sha=<release commit>
+  -f ref=refs/tags/client/v0.3.1 -f sha=<release commit>
 ```
+
+## Check the release
+
+Install from the module proxy, outside any clone, so neither `go.work`
+nor the module cache of a local build is involved:
+
+```bash
+env -C "$(mktemp -d)" GOFLAGS=-modcacherw GOMODCACHE="$(mktemp -d)" \
+  go install github.com/eunmann/s3-inv-db/cmd/s3-inv-db@v0.3.1
+```
+
+A published version never changes: the module proxy and checksum
+database keep the content they first saw for a tag. A release that
+cannot be installed this way is fixed by releasing the next patch
+version, never by moving or re-creating its tags.
 
 After the first published release, check that the
 `s3-inv-db-server` package on GitHub is public, so `docker pull` works

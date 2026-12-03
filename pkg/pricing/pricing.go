@@ -379,15 +379,16 @@ func ComputePutCost(objectCount uint64, pt PriceTable) uint64 {
 //   - $1M ≤ c < $1B           → "$X.YM"
 //   - c ≥ $1B                 → "$X.YB"
 //
-// K/M/B suffixes use one decimal, round-half-away-from-zero.
+// K/M/B suffixes use one decimal, round-half-away-from-zero. The unit is chosen
+// after rounding, so $999,999.96 reads "$1.0M", not "$1000.0K", and a cost that
+// rounds up to $1,000.00 reads "$1.0K". B is the top suffix.
 func FormatCost(microdollars uint64) string {
 	const (
-		microsPerCent   = uint64(10_000)
-		microsPerDollar = uint64(microdollarsPerDollar)
-		thousand        = 1_000.0
-		million         = 1_000_000.0
-		billion         = 1_000_000_000.0
-		centsPerDollar  = 100
+		microsPerCent    = uint64(10_000)
+		microsPerDollar  = uint64(microdollarsPerDollar)
+		thousand         = 1_000.0
+		centsPerDollar   = 100
+		centsPerThousand = thousand * centsPerDollar
 	)
 
 	if microdollars == 0 {
@@ -397,19 +398,21 @@ func FormatCost(microdollars uint64) string {
 		return "<$0.01"
 	}
 
-	dollars := float64(microdollars) / float64(microsPerDollar)
-	switch {
-	case dollars >= billion:
-		return fmt.Sprintf("$%.1fB", roundHalfAway(dollars/billion, 1))
-	case dollars >= million:
-		return fmt.Sprintf("$%.1fM", roundHalfAway(dollars/million, 1))
-	case dollars >= thousand:
-		return fmt.Sprintf("$%.1fK", roundHalfAway(dollars/thousand, 1))
+	cents := (microdollars + microsPerCent - 1) / microsPerCent
+	if cents < centsPerThousand {
+		return fmt.Sprintf("$%d.%02d", cents/centsPerDollar, cents%centsPerDollar)
 	}
 
-	cents := (microdollars + microsPerCent - 1) / microsPerCent
+	dollars := float64(microdollars) / float64(microsPerDollar)
+	unit := thousand
+	for _, suffix := range [...]string{"K", "M"} {
+		if r := roundHalfAway(dollars/unit, 1); r < thousand {
+			return fmt.Sprintf("$%.1f%s", r, suffix)
+		}
+		unit *= thousand
+	}
 
-	return fmt.Sprintf("$%d.%02d", cents/centsPerDollar, cents%centsPerDollar)
+	return fmt.Sprintf("$%.1fB", roundHalfAway(dollars/unit, 1))
 }
 
 // roundHalfAway rounds x to decimals decimal places, half-away-from-zero.

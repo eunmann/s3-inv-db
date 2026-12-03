@@ -2,6 +2,10 @@ module github.com/eunmann/s3-inv-db
 
 go 1.27.4
 
+// v0.3.0's go.mod carried a replace directive, so go install of its
+// commands fails (#299).
+retract v0.3.0
+
 require (
 	github.com/PuerkitoBio/goquery v1.13.0
 	github.com/aws/aws-sdk-go-v2 v1.47.5
@@ -9,7 +13,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.20.12
 	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.114.6
-	github.com/eunmann/s3-inv-db/client v0.3.0
+	github.com/eunmann/s3-inv-db/client v0.3.1
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/golang-migrate/migrate/v4 v4.20.1
 	github.com/google/go-cmp v0.7.0
@@ -55,7 +59,3 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
-
-// Every build uses the client from the same commit. The requirement is
-// the version being released; the release workflow refuses any other.
-replace github.com/eunmann/s3-inv-db/client => ./client
