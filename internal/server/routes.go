@@ -168,7 +168,6 @@ func (s *Server) appRoutes(r chi.Router) {
 		// Read-only JSON forms of the UI features. Cleaner shape for
 		// scripting — raw numbers, no Tailwind classes — and one round
 		// trip per page-equivalent view.
-		r.Get("/summary", s.handlers.SummaryAPI)
 		r.Get("/configurations", s.handlers.ListConfigurationsAPI)
 		r.Get("/browse", s.handlers.BrowseLevelAPI)
 		r.Get("/compare", s.handlers.CompareLevelAPI)

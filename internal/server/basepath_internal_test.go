@@ -51,7 +51,6 @@ func TestBasePath_RoutesAnswerUnderIt(t *testing.T) {
 		"/static/live.js":         http.StatusOK,
 		"/static/htmx.min.js":     http.StatusOK,
 		"/api/configurations":     http.StatusOK,
-		"/api/summary":            http.StatusOK,
 		"/api/disk-budget":        http.StatusOK,
 		"/api/notifications":      http.StatusOK,
 		"/metrics":                http.StatusOK,

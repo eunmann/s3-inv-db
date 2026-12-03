@@ -142,17 +142,13 @@ type DiskBudgetResponse struct {
 
 // DiskBudgetAPI returns the current Tracker counters; zeros when no budget is set.
 func (h *Handlers) DiskBudgetAPI(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, h.diskBudget())
-}
-
-func (h *Handlers) diskBudget() DiskBudgetResponse {
-	return DiskBudgetResponse{
+	WriteJSON(w, http.StatusOK, DiskBudgetResponse{
 		CapBytes:      h.tracker.Cap(),
 		UsedBytes:     h.tracker.Used(),
 		ReservedBytes: h.tracker.Reserved(),
 		HeadroomBytes: h.tracker.Headroom(),
 		AvailBytes:    h.tracker.Available(),
-	}
+	})
 }
 
 func parseBoolToggle(s string) bool {

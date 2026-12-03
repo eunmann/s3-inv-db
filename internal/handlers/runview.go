@@ -148,39 +148,22 @@ type RunDelta struct {
 	ObjectsH string // "+1.2K objects"
 	CostH    string // "+$3.10/mo"; "" unless both runs are priced
 	SinceH   string // the older run's date, "Oct 25"
-	// Since and SinceRun are the older run's ID and run name.
-	Since     inventory.ID
-	SinceRun  string
-	Bytes     int64
-	Objects   int64
-	CostMicro int64 // zero unless Priced
-	// Priced: both runs are priced, so CostMicro is their change.
-	Priced bool
 }
 
-func newRunDelta(older inventory.Inventory, prev, cur RunStats, now time.Time) RunDelta {
-	d := RunDelta{
-		SinceH:   runDateLabel(older.Run, now),
-		Since:    older.CompositeID(),
-		SinceRun: older.Run,
-		Bytes:    int64(cur.Bytes) - int64(prev.Bytes),
-		Objects:  int64(cur.Objects) - int64(prev.Objects),
-		Priced:   prev.CostH != "" && cur.CostH != "",
+func newRunDelta(prev, cur RunStats, prevRun string, now time.Time) RunDelta {
+	d := RunDelta{SinceH: runDateLabel(prevRun, now)}
+	if prev.Bytes != cur.Bytes {
+		d.BytesH = formatDelta(prev.Bytes, cur.Bytes, int64(cur.Bytes)-int64(prev.Bytes), humanfmt.BytesUint64).DeltaH
 	}
-	if d.Bytes != 0 {
-		d.BytesH = formatDelta(prev.Bytes, cur.Bytes, d.Bytes, humanfmt.BytesUint64).DeltaH
-	}
-	if d.Objects != 0 {
-		d.ObjectsH = formatDelta(prev.Objects, cur.Objects, d.Objects, humanfmt.CountUint64).DeltaH + " objects"
-		if d.Objects == 1 || d.Objects == -1 {
+	if prev.Objects != cur.Objects {
+		diff := int64(cur.Objects) - int64(prev.Objects)
+		d.ObjectsH = formatDelta(prev.Objects, cur.Objects, diff, humanfmt.CountUint64).DeltaH + " objects"
+		if diff == 1 || diff == -1 {
 			d.ObjectsH = strings.TrimSuffix(d.ObjectsH, "s")
 		}
 	}
-	if d.Priced {
-		d.CostMicro = int64(cur.CostMicro) - int64(prev.CostMicro)
-		if d.CostMicro != 0 {
-			d.CostH = formatCostDelta(prev.CostMicro, cur.CostMicro).DeltaH + "/mo"
-		}
+	if prev.CostH != "" && cur.CostH != "" && prev.CostMicro != cur.CostMicro {
+		d.CostH = formatCostDelta(prev.CostMicro, cur.CostMicro).DeltaH + "/mo"
 	}
 
 	return d
