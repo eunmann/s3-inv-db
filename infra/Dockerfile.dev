@@ -20,6 +20,8 @@ WORKDIR /app
 RUN git config --global --add safe.directory /app
 
 COPY go.mod go.sum ./
+# go.mod replaces the client module with ./client.
+COPY client/go.mod client/
 RUN go mod download
 
 EXPOSE 8080

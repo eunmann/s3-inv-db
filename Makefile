@@ -155,12 +155,16 @@ tidy-check: ## Fail if either module's go.mod/go.sum is not tidy
 	go -C $(CLIENT) mod tidy
 	git diff --exit-code -- go.mod go.sum $(CLIENT)/go.mod
 
-# The root module's tests call every client method, and deadcode reports
-# on every package under the root's module path, so this covers the
-# client module too.
-deadcode: ## Fail on functions unreachable from every binary and test
-	@out="$$($(DEADCODE) -test -tags integration ./...)"; \
-	if [ -n "$$out" ]; then echo "$$out"; echo "deadcode: unreachable functions found"; exit 1; fi
+# Each module is checked against its own binaries and tests. deadcode's
+# default filter, the root's module path, also matches the client's, so
+# the root run names the root's own top-level directories instead.
+ROOT_PKG_DIRS = $(shell go list -tags integration ./... | cut -d/ -f4 | sort -u | paste -sd'|' -)
+deadcode: ## Fail on functions unreachable from every binary and test, both modules
+	@root="$$($(DEADCODE) -test -tags integration -filter '^github.com/eunmann/s3-inv-db/($(ROOT_PKG_DIRS))/' ./...)"; \
+	cl="$$(cd $(CLIENT) && $(DEADCODE) -test ./...)"; \
+	[ -z "$$root" ] || echo "$$root"; \
+	[ -z "$$cl" ] || echo "$$cl" | sed 's|^|$(CLIENT)/|'; \
+	if [ -n "$$root$$cl" ]; then echo "deadcode: unreachable functions found"; exit 1; fi
 
 vuln: ## govulncheck (reachable vulnerabilities only), both modules
 	$(GOVULNCHECK) ./...
