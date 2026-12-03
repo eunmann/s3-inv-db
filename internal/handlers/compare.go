@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/templates"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
@@ -587,74 +588,6 @@ func describeRun(id inventory.ID) runDescription {
 	return runDescription{ConfigLabel: p.Source + "/" + p.Inventory, RunLabel: humanfmt.RunTimestamp(p.Run)}
 }
 
-// CompareLevelResponse is the JSON shape returned by CompareLevelAPI. Carries
-// the same numeric facts the Compare page renders but drops the Tailwind/
-// HTML-only fields and keeps raw int64 deltas so clients can format
-// however they like.
-type CompareLevelResponse struct {
-	Sort          string                  `json:"sort"`
-	To            inventory.ID            `json:"to"`
-	Prefix        string                  `json:"prefix"`
-	From          inventory.ID            `json:"from"`
-	Dir           string                  `json:"dir"`
-	Breadcrumbs   []BrowseCrumbJSON       `json:"breadcrumbs"`
-	Children      []CompareChildResponse  `json:"children"`
-	Self          CompareSelfResponse     `json:"self"`
-	StatusCounts  CompareStatusCountsJSON `json:"status_counts"`
-	Pagination    PaginationJSON          `json:"pagination"`
-	TotalChildren int                     `json:"total_children"`
-	HideUnchanged bool                    `json:"hide_unchanged"`
-	NotFound      bool                    `json:"not_found,omitempty"`
-}
-
-// CompareSelfResponse is the prefix-level before/after triple.
-type CompareSelfResponse struct {
-	CostDeltaMicrodollars     int64  `json:"cost_delta_microdollars,omitempty"`
-	APICostBeforeMicrodollars uint64 `json:"api_cost_before_microdollars"`
-	ObjectsDelta              int64  `json:"objects_delta"`
-	BytesBefore               uint64 `json:"bytes_before"`
-	BytesAfter                uint64 `json:"bytes_after"`
-	BytesDelta                int64  `json:"bytes_delta"`
-	ObjectsAfter              uint64 `json:"objects_after"`
-	CostAfterMicrodollars     uint64 `json:"cost_after_microdollars,omitempty"`
-	APICostDeltaMicrodollars  int64  `json:"api_cost_delta_microdollars"`
-	ObjectsBefore             uint64 `json:"objects_before"`
-	CostBeforeMicrodollars    uint64 `json:"cost_before_microdollars,omitempty"`
-	APICostAfterMicrodollars  uint64 `json:"api_cost_after_microdollars"`
-	HasCost                   bool   `json:"has_cost"`
-	NotFoundInFrom            bool   `json:"not_found_in_from,omitempty"`
-	NotFoundInTo              bool   `json:"not_found_in_to,omitempty"`
-}
-
-// CompareChildResponse is one row in the children comparison.
-type CompareChildResponse struct {
-	Segment                   string `json:"segment"`
-	Prefix                    string `json:"prefix"`
-	Status                    string `json:"status"`
-	BytesAfter                uint64 `json:"bytes_after"`
-	CostDeltaMicrodollars     int64  `json:"cost_delta_microdollars,omitempty"`
-	ObjectsAfter              uint64 `json:"objects_after"`
-	ObjectsDelta              int64  `json:"objects_delta"`
-	BytesBefore               uint64 `json:"bytes_before"`
-	APICostDeltaMicrodollars  int64  `json:"api_cost_delta_microdollars"`
-	BytesDelta                int64  `json:"bytes_delta"`
-	APICostAfterMicrodollars  uint64 `json:"api_cost_after_microdollars"`
-	CostBeforeMicrodollars    uint64 `json:"cost_before_microdollars,omitempty"`
-	CostAfterMicrodollars     uint64 `json:"cost_after_microdollars,omitempty"`
-	ObjectsBefore             uint64 `json:"objects_before"`
-	APICostBeforeMicrodollars uint64 `json:"api_cost_before_microdollars"`
-	HasCost                   bool   `json:"has_cost"`
-	HasChildren               bool   `json:"has_children"`
-}
-
-// CompareStatusCountsJSON mirrors CompareStatusCounts with JSON tags.
-type CompareStatusCountsJSON struct {
-	Added     int `json:"added"`
-	Removed   int `json:"removed"`
-	Changed   int `json:"changed"`
-	Unchanged int `json:"unchanged"`
-}
-
 // CompareLevelAPI returns the same data the Compare page renders, in JSON.
 // Same query parameters: from, to, prefix, sort, dir, page, page_size,
 // show_unchanged. 400 on mismatched configurations, 404 when either run
@@ -695,25 +628,23 @@ func (h *Handlers) CompareLevelAPI(w http.ResponseWriter, r *http.Request) {
 // buildCompareAPIResponse turns a CompareLevelData into the JSON payload;
 // filtering, sorting and paging already happened in inventory.CompareLevel,
 // shared with the HTML view.
-func (h *Handlers) buildCompareAPIResponse(opts compareViewOptions, data inventory.CompareLevelData) CompareLevelResponse {
-	resp := CompareLevelResponse{
-		From:          opts.from,
-		To:            opts.to,
+func (h *Handlers) buildCompareAPIResponse(opts compareViewOptions, data inventory.CompareLevelData) client.CompareResponse {
+	resp := client.CompareResponse{
+		From:          string(opts.from),
+		To:            string(opts.to),
 		Prefix:        opts.prefix,
 		Sort:          opts.sortBy,
 		Dir:           opts.dir,
 		HideUnchanged: opts.hideUnchanged,
 		NotFound:      data.Self.NotFoundInA && data.Self.NotFoundInB,
-	}
-	for _, b := range inventory.Breadcrumbs(opts.prefix) {
-		resp.Breadcrumbs = append(resp.Breadcrumbs, BrowseCrumbJSON{Label: b.Label, Prefix: b.Prefix})
+		Breadcrumbs:   breadcrumbsJSON(inventory.Breadcrumbs(opts.prefix)),
 	}
 	resp.Self = h.buildCompareSelfJSON(data.Self)
 
-	resp.StatusCounts = CompareStatusCountsJSON(data.Counts)
+	resp.StatusCounts = client.CompareStatusCounts(data.Counts)
 	resp.TotalChildren = data.Total
 	resp.Pagination = paginationFromBrowse(data.Pagination, data.Total)
-	resp.Children = make([]CompareChildResponse, 0, len(data.Children))
+	resp.Children = make([]client.CompareChild, 0, len(data.Children))
 	for i := range data.Children {
 		resp.Children = append(resp.Children, h.compareChildJSON(&data.Children[i]))
 	}
@@ -721,11 +652,11 @@ func (h *Handlers) buildCompareAPIResponse(opts compareViewOptions, data invento
 	return resp
 }
 
-func (h *Handlers) compareChildJSON(c *inventory.CompareChild) CompareChildResponse {
-	row := CompareChildResponse{
+func (h *Handlers) compareChildJSON(c *inventory.CompareChild) client.CompareChild {
+	row := client.CompareChild{
 		Segment:       c.Segment,
 		Prefix:        c.Prefix,
-		Status:        c.Status.String(),
+		Status:        client.CompareStatus(c.Status.String()),
 		HasChildren:   c.HasChildren,
 		ObjectsBefore: c.Objects.Before,
 		ObjectsAfter:  c.Objects.After,
@@ -747,8 +678,8 @@ func (h *Handlers) compareChildJSON(c *inventory.CompareChild) CompareChildRespo
 	return row
 }
 
-func (h *Handlers) buildCompareSelfJSON(self inventory.CompareSelf) CompareSelfResponse {
-	r := CompareSelfResponse{
+func (h *Handlers) buildCompareSelfJSON(self inventory.CompareSelf) client.CompareSelf {
+	r := client.CompareSelf{
 		ObjectsBefore:  self.Objects.Before,
 		ObjectsAfter:   self.Objects.After,
 		ObjectsDelta:   self.Objects.Delta,
@@ -771,10 +702,10 @@ func (h *Handlers) buildCompareSelfJSON(self inventory.CompareSelf) CompareSelfR
 	return r
 }
 
-// paginationFromBrowse converts the domain pagination into the JSON
-// shape — keeps the field names aligned with PaginationJSON.
-func paginationFromBrowse(p inventory.BrowsePagination, total int) PaginationJSON {
-	return PaginationJSON{
+// paginationFromBrowse is p as the API sends it, the page shown of
+// total children.
+func paginationFromBrowse(p inventory.BrowsePagination, total int) client.Pagination {
+	return client.Pagination{
 		Page:     p.Page,
 		PageSize: p.PageSize,
 		Pages:    p.Pages,

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/templates"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
@@ -16,12 +17,12 @@ import (
 // RunStats is what a loaded run holds: its root prefix's totals and the
 // monthly cost Browse estimates for the root.
 type RunStats struct {
-	CostEstimate *CostEstimate // with per-tier costs; nil without tier data
+	CostEstimate *client.CostEstimate // with per-tier costs; nil without tier data
 	ObjectsH     string
 	BytesH       string
 	PrefixesH    string
 	CostH        string // "" without tier data
-	Tiers        []TierStats
+	Tiers        []client.TierStats
 	Objects      uint64
 	Bytes        uint64
 	CostMicro    uint64

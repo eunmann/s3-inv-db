@@ -8,46 +8,52 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
 	"github.com/rs/zerolog"
 )
 
-// RegisterInventoryRequest is the request body for registering a new inventory.
-type RegisterInventoryRequest struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Path string `json:"path"`
+// inventoryJSON is info as the API sends it.
+func inventoryJSON(info *inventory.Info) client.Inventory {
+	return client.Inventory{
+		LoadedAt:             info.LoadedAt,
+		LastAccessedAt:       info.LastAccessedAt,
+		AutoLoadBackoffUntil: info.AutoLoadBackoffUntil,
+		LastAutoLoadFailedAt: info.LastAutoLoadFailedAt,
+		UserUnloadedAt:       info.UserUnloadedAt,
+		Name:                 info.Name,
+		Path:                 info.Path,
+		State:                client.RunState(info.State),
+		Error:                info.Error,
+		ID:                   string(info.ID),
+		IndexBytes:           info.IndexBytes,
+		NodeCount:            info.NodeCount,
+		MaxDepth:             info.MaxDepth,
+		AutoLoadFailureCount: info.AutoLoadFailureCount,
+		LoadDuration:         info.LoadDuration,
+		Pinned:               info.Pinned,
+		HasTierData:          info.HasTierData,
+	}
 }
 
-// ConfigurationsResponse is the shape returned by ListConfigurationsAPI.
-// Top-level wrapping object so callers can negotiate envelope additions
-// (paging, filters) without a breaking change.
-type ConfigurationsResponse struct {
-	Configurations   []ConfigurationView `json:"configurations"`
-	DiscoveryEnabled bool                `json:"discovery_enabled"`
-}
-
-// ConfigurationView is one (source bucket + inventory configuration)
-// pair and its runs.
-type ConfigurationView struct {
-	SourceBucket string          `json:"source_bucket"`
-	Name         string          `json:"inventory_name"`
-	Runs         []ConfigRunView `json:"runs"`
-}
-
-// ConfigRunView is one run's identity + lifecycle state. Bytes-on-disk
-// is reported when the loader can measure it.
-type ConfigRunView struct {
-	ID          inventory.ID `json:"id"`
-	Run         string       `json:"run"`
-	State       string       `json:"state"`
-	Error       string       `json:"error,omitempty"`
-	LoadedAt    string       `json:"loaded_at,omitempty"`
-	ManifestKey string       `json:"manifest_key,omitempty"`
-	NodeCount   uint64       `json:"node_count,omitempty"`
-	CacheBytes  int64        `json:"cache_bytes,omitempty"`
-	HasTierData bool         `json:"has_tier_data"`
+// discoveredJSON is v as the API sends it.
+func discoveredJSON(v *inventory.MergedInventory) client.DiscoveredInventory {
+	return client.DiscoveredInventory{
+		SourceBucket:      v.SourceBucket,
+		Name:              v.Name,
+		Run:               v.Run,
+		ManifestKey:       v.ManifestKey,
+		FileFormat:        v.FileFormat,
+		CreationTimestamp: v.CreationTimestamp,
+		DiscoveryError:    v.Inventory.Error,
+		FileCount:         v.FileCount,
+		TotalBytes:        v.TotalBytes,
+		State:             client.RunState(v.State),
+		LoadError:         v.Error,
+		NodeCount:         v.NodeCount,
+		HasTierData:       v.HasTierData,
+	}
 }
 
 // ListConfigurationsAPI returns inventory configurations grouped by
@@ -56,7 +62,7 @@ type ConfigRunView struct {
 // otherwise it returns whatever's in the Manager keyed by composite
 // ID — useful for "list what's loadable" via one round trip.
 func (h *Handlers) ListConfigurationsAPI(w http.ResponseWriter, r *http.Request) {
-	resp := ConfigurationsResponse{DiscoveryEnabled: h.discovery.Enabled()}
+	resp := client.ConfigurationsResponse{DiscoveryEnabled: h.discovery.Enabled()}
 	if h.discovery.Enabled() {
 		views, _, err := h.discovery.Snapshot(r.Context())
 		if err != nil {
@@ -75,9 +81,9 @@ func (h *Handlers) ListConfigurationsAPI(w http.ResponseWriter, r *http.Request)
 // groupDiscoveredForAPI maps MergedInventory views into the API shape.
 // Same grouping the UI uses, but JSON-tagged + with cache-bytes when
 // the loader can measure on-disk size.
-func (h *Handlers) groupDiscoveredForAPI(_ *http.Request, views []inventory.MergedInventory) []ConfigurationView {
+func (h *Handlers) groupDiscoveredForAPI(_ *http.Request, views []inventory.MergedInventory) []client.Configuration {
 	groups := map[string]int{}
-	out := []ConfigurationView{}
+	out := []client.Configuration{}
 	for i := range views {
 		v := &views[i]
 		key := v.ConfigID()
@@ -85,15 +91,15 @@ func (h *Handlers) groupDiscoveredForAPI(_ *http.Request, views []inventory.Merg
 		if !ok {
 			groups[key] = len(out)
 			idx = len(out)
-			out = append(out, ConfigurationView{
+			out = append(out, client.Configuration{
 				SourceBucket: v.SourceBucket,
 				Name:         v.Name,
 			})
 		}
-		run := ConfigRunView{
-			ID:          v.CompositeID(),
+		run := client.ConfigurationRun{
+			ID:          string(v.CompositeID()),
 			Run:         v.Run,
-			State:       string(v.State),
+			State:       client.RunState(v.State),
 			Error:       v.Error,
 			NodeCount:   v.NodeCount,
 			HasTierData: v.HasTierData,
@@ -117,9 +123,9 @@ func (h *Handlers) groupDiscoveredForAPI(_ *http.Request, views []inventory.Merg
 // groupManagerForAPI groups by parsing the composite ID. Used when
 // discovery is disabled (no S3 source configured) — the Manager is
 // the only source of truth.
-func groupManagerForAPI(all []inventory.Info) []ConfigurationView {
+func groupManagerForAPI(all []inventory.Info) []client.Configuration {
 	groups := map[string]int{}
-	out := []ConfigurationView{}
+	out := []client.Configuration{}
 	for i := range all {
 		info := all[i]
 		p := info.ID.Split()
@@ -134,12 +140,12 @@ func groupManagerForAPI(all []inventory.Info) []ConfigurationView {
 		if !exists {
 			groups[key] = len(out)
 			idx = len(out)
-			out = append(out, ConfigurationView{SourceBucket: src, Name: inv})
+			out = append(out, client.Configuration{SourceBucket: src, Name: inv})
 		}
-		view := ConfigRunView{
-			ID:          info.ID,
+		view := client.ConfigurationRun{
+			ID:          string(info.ID),
 			Run:         run,
-			State:       string(info.State),
+			State:       client.RunState(info.State),
 			Error:       info.Error,
 			NodeCount:   info.NodeCount,
 			HasTierData: info.HasTierData,
@@ -161,7 +167,7 @@ const maxRegisterBodyBytes = 4 * 1024
 // RegisterInventoryAPI registers a new inventory.
 func (h *Handlers) RegisterInventoryAPI(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxRegisterBodyBytes)
-	var req RegisterInventoryRequest
+	var req client.RegisterInventoryRequest
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
@@ -221,7 +227,7 @@ func (h *Handlers) RegisterInventoryAPI(w http.ResponseWriter, r *http.Request) 
 
 		return
 	}
-	WriteJSON(w, http.StatusCreated, info)
+	WriteJSON(w, http.StatusCreated, inventoryJSON(&info))
 }
 
 // GetInventoryAPI returns a single inventory by ID.
@@ -235,7 +241,7 @@ func (h *Handlers) GetInventoryAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, info)
+	WriteJSON(w, http.StatusOK, inventoryJSON(&info))
 }
 
 // LoadInventoryAPI loads an inventory index. Build runs under
@@ -286,7 +292,7 @@ func (h *Handlers) runInventoryOp(w http.ResponseWriter, r *http.Request, id inv
 
 		return
 	}
-	WriteJSON(w, http.StatusOK, info)
+	WriteJSON(w, http.StatusOK, inventoryJSON(&info))
 }
 
 // DeleteInventoryAPI removes an inventory from the manager.
@@ -308,7 +314,7 @@ func (h *Handlers) DeleteInventoryAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	h.freeRunCache(r.Context(), id)
 
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+	WriteJSON(w, http.StatusOK, client.DeleteResponse{Status: "deleted"})
 }
 
 // InventoriesData is the typed page data for inventories.html.
@@ -500,5 +506,9 @@ func (h *Handlers) ListDiscoveredAPI(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
-	WriteJSON(w, http.StatusOK, views)
+	out := make([]client.DiscoveredInventory, len(views))
+	for i := range views {
+		out[i] = discoveredJSON(&views[i])
+	}
+	WriteJSON(w, http.StatusOK, out)
 }

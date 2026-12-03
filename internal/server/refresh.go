@@ -4,16 +4,11 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/rs/zerolog"
 )
-
-// refreshResponse is POST /api/indexes/refresh's answer.
-type refreshResponse struct {
-	// AutoLoad reports whether an auto-load poll was started.
-	AutoLoad bool `json:"auto_load"`
-}
 
 // refreshIndexes lists the inventory or index source now instead of at
 // the next refresh interval, and starts an auto-load poll, so a build
@@ -33,7 +28,7 @@ func (s *Server) refreshIndexes(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
-	resp := refreshResponse{}
+	resp := client.RefreshResponse{}
 	if s.autoloader != nil {
 		s.autoloader.PollNow()
 		resp.AutoLoad = true

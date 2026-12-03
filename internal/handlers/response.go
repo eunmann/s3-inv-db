@@ -5,15 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/rs/zerolog/log"
 )
-
-// errorBody is the JSON shape returned for non-2xx API responses. Success
-// responses serialize the payload directly — the HTTP status already
-// conveys success, so an envelope `{success, data, error}` adds nothing.
-type errorBody struct {
-	Error string `json:"error"`
-}
 
 // WriteJSON writes data as a JSON response with the given status code.
 // The response headers have already been committed by the time the
@@ -28,7 +22,7 @@ func WriteJSON(w http.ResponseWriter, status int, data any) {
 	}
 }
 
-// WriteJSONError writes a JSON error response of the shape `{"error":"…"}`.
+// WriteJSONError writes a JSON error response: a client.ErrorResponse.
 func WriteJSONError(w http.ResponseWriter, status int, message string) {
-	WriteJSON(w, status, errorBody{Error: message})
+	WriteJSON(w, status, client.ErrorResponse{Error: message})
 }

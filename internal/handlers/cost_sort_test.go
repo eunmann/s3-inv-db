@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/eunmann/s3-inv-db/internal/handlers"
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/pkg/extsort"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
@@ -93,7 +93,7 @@ func TestBrowseLevelAPI_SortByCost(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
-	var resp handlers.BrowseLevelResponse
+	var resp client.BrowseResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}

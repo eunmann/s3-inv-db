@@ -5,26 +5,12 @@ import (
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/eunmann/s3-inv-db/client"
 )
 
-// Notification is one surfaced failure or warning.
-type Notification struct {
-	At      time.Time `json:"at"`
-	Kind    string    `json:"kind"`
-	Title   string    `json:"title"`
-	Message string    `json:"message"`
-	// Summary is Message as one sentence a user can act on.
-	Summary string `json:"summary,omitempty"`
-	Target  string `json:"target,omitempty"`
-}
-
-// NotificationsResponse is the JSON the banner consumes.
-type NotificationsResponse struct {
-	Notifications []Notification `json:"notifications"`
-}
-
-func (h *Handlers) collectNotifications(ctx context.Context) []Notification {
-	out := make([]Notification, 0, 8)
+func (h *Handlers) collectNotifications(ctx context.Context) []client.Notification {
+	out := make([]client.Notification, 0, 8)
 	configs, err := h.configStore.List(ctx)
 	if err == nil {
 		for i := range configs {
@@ -32,8 +18,8 @@ func (h *Handlers) collectNotifications(ctx context.Context) []Notification {
 			if c.LastPollError == "" {
 				continue
 			}
-			out = append(out, Notification{
-				Kind:    "poll",
+			out = append(out, client.Notification{
+				Kind:    client.NotificationPoll,
 				Title:   "Discovery poll failed",
 				Message: c.LastPollError,
 				Summary: summarizePollError(c.LastPollError),
@@ -52,8 +38,8 @@ func (h *Handlers) collectNotifications(ctx context.Context) []Notification {
 		if info.AutoLoadBackoffUntil.After(time.Now()) {
 			title += " (backing off)"
 		}
-		out = append(out, Notification{
-			Kind:    "load",
+		out = append(out, client.Notification{
+			Kind:    client.NotificationLoad,
 			Title:   title,
 			Message: info.Error,
 			Summary: summarizeBuildError(info.Error),
@@ -61,7 +47,7 @@ func (h *Handlers) collectNotifications(ctx context.Context) []Notification {
 			At:      info.LastAutoLoadFailedAt,
 		})
 	}
-	slices.SortFunc(out, func(a, b Notification) int { return b.At.Compare(a.At) })
+	slices.SortFunc(out, func(a, b client.Notification) int { return b.At.Compare(a.At) })
 
 	return out
 }
@@ -69,7 +55,7 @@ func (h *Handlers) collectNotifications(ctx context.Context) []Notification {
 // NotificationsAPI returns aggregated failure notifications for the
 // page-level banner.
 func (h *Handlers) NotificationsAPI(w http.ResponseWriter, r *http.Request) {
-	WriteJSON(w, http.StatusOK, NotificationsResponse{Notifications: h.collectNotifications(r.Context())})
+	WriteJSON(w, http.StatusOK, client.NotificationsResponse{Notifications: h.collectNotifications(r.Context())})
 }
 
 // NotificationsPartial renders the banner HTML; empty when nothing to surface.
@@ -80,7 +66,7 @@ func (h *Handlers) NotificationsPartial(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	data := struct {
-		Notifications []Notification
+		Notifications []client.Notification
 	}{Notifications: notifs}
 	h.renderHTMLPartial(w, r, "notifications_banner.html", "render notifications", data)
 }

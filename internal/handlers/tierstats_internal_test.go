@@ -49,10 +49,10 @@ func TestAssembleTierStats_AttachesHumanizedFields(t *testing.T) {
 		{TierName: "STANDARD", ObjectCount: 1234, Bytes: 1024 * 1024},
 	}
 	got := assembleTierStats(in)
-	if got[0].ObjectCountH == "" {
-		t.Error("ObjectCountH empty; humanfmt should produce a non-empty string")
+	if got[0].ObjectCountHuman == "" {
+		t.Error("ObjectCountHuman empty; humanfmt should produce a non-empty string")
 	}
-	if got[0].BytesH == "" {
-		t.Error("BytesH empty; humanfmt should produce a non-empty string")
+	if got[0].BytesHuman == "" {
+		t.Error("BytesHuman empty; humanfmt should produce a non-empty string")
 	}
 }

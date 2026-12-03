@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
@@ -13,64 +14,33 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// StatsResponse is the response for stats queries.
-type StatsResponse struct {
-	CostEstimate  *CostEstimate `json:"cost_estimate,omitempty"`
-	Prefix        string        `json:"prefix"`
-	ObjectCountH  string        `json:"object_count_human"`
-	TotalBytesH   string        `json:"total_bytes_human"`
-	TierBreakdown []TierStats   `json:"tier_breakdown,omitempty"`
-	ObjectCount   uint64        `json:"object_count"`
-	TotalBytes    uint64        `json:"total_bytes"`
-}
-
-// TierStats contains per-tier statistics.
-type TierStats struct {
-	TierName     string `json:"tier_name"`
-	ObjectCountH string `json:"object_count_human"`
-	BytesH       string `json:"bytes_human"`
-	ObjectCount  uint64 `json:"object_count"`
-	Bytes        uint64 `json:"bytes"`
-}
-
-// assembleTierStats wraps a format.TierBreakdown slice into the
-// response-shaped TierStats slice, attaching humanfmt formatted values.
-func assembleTierStats(breakdown []format.TierBreakdown) []TierStats {
-	out := make([]TierStats, len(breakdown))
+// assembleTierStats turns a format.TierBreakdown slice into the API's
+// TierStats, with humanfmt formatted values.
+func assembleTierStats(breakdown []format.TierBreakdown) []client.TierStats {
+	out := make([]client.TierStats, len(breakdown))
 	for i, tb := range breakdown {
-		out[i] = TierStats{
-			TierName:     tb.TierName,
-			ObjectCount:  tb.ObjectCount,
-			ObjectCountH: humanfmt.CountUint64(tb.ObjectCount),
-			Bytes:        tb.Bytes,
-			BytesH:       humanfmt.BytesUint64(tb.Bytes),
+		out[i] = client.TierStats{
+			TierName:         tb.TierName,
+			ObjectCount:      tb.ObjectCount,
+			ObjectCountHuman: humanfmt.CountUint64(tb.ObjectCount),
+			Bytes:            tb.Bytes,
+			BytesHuman:       humanfmt.BytesUint64(tb.Bytes),
 		}
 	}
 
 	return out
 }
 
-// CostEstimate contains cost estimation details.
-type CostEstimate struct {
-	PerTierMicrodollars         map[string]uint64 `json:"per_tier_microdollars,omitempty"`
-	PerTierFormatted            map[string]string `json:"per_tier_formatted,omitempty"`
-	TotalFormatted              string            `json:"total_formatted"`
-	TotalMicrodollars           uint64            `json:"total_microdollars"`
-	MonitoringMicrodollars      uint64            `json:"monitoring_microdollars,omitempty"`
-	MinObjectSizeMicrodollars   uint64            `json:"min_object_size_microdollars,omitempty"`
-	GlacierOverheadMicrodollars uint64            `json:"glacier_overhead_microdollars,omitempty"`
-}
-
 // computeCostEstimate projects a tier breakdown through the price table
-// and into the HTTP-shaped CostEstimate (with formatted strings).
+// and into the API's CostEstimate (with formatted strings).
 // Returns nil when the breakdown is empty so callers can store the
 // result unconditionally — omitempty on the field handles the JSON.
-func (h *Handlers) computeCostEstimate(breakdown []format.TierBreakdown, includePerTier bool) *CostEstimate {
+func (h *Handlers) computeCostEstimate(breakdown []format.TierBreakdown, includePerTier bool) *client.CostEstimate {
 	if len(breakdown) == 0 {
 		return nil
 	}
 	cost := pricing.ComputeMonthlyCost(breakdown, h.priceTable)
-	est := &CostEstimate{
+	est := &client.CostEstimate{
 		TotalMicrodollars:           cost.TotalMicrodollars,
 		TotalFormatted:              pricing.FormatCost(cost.TotalMicrodollars),
 		MonitoringMicrodollars:      cost.MonitoringMicrodollars,
@@ -86,26 +56,6 @@ func (h *Handlers) computeCostEstimate(breakdown []format.TierBreakdown, include
 	}
 
 	return est
-}
-
-// DescendantInfo contains info about a descendant prefix.
-type DescendantInfo struct {
-	Prefix       string `json:"prefix"`
-	ObjectCountH string `json:"object_count_human"`
-	TotalBytesH  string `json:"total_bytes_human"`
-	ObjectCount  uint64 `json:"object_count"`
-	TotalBytes   uint64 `json:"total_bytes"`
-	Depth        uint32 `json:"depth"`
-}
-
-// DescendantsResponse is one page of descendants. Total counts every
-// descendant matching the depth and filter; Limit and Offset are the
-// effective values after defaulting and clamping.
-type DescendantsResponse struct {
-	Descendants []DescendantInfo `json:"descendants"`
-	Total       int              `json:"total"`
-	Limit       int              `json:"limit"`
-	Offset      int              `json:"offset"`
 }
 
 // Page size bounds for the descendants endpoint. Only the page is held
@@ -147,7 +97,7 @@ func (h *Handlers) writeStatsForInventory(w http.ResponseWriter, r *http.Request
 	showTiers := q.Get("show_tiers") == trueLiteral
 	estimateCost := q.Get("estimate_cost") == trueLiteral
 
-	var resp *StatsResponse
+	var resp *client.StatsResponse
 	err := h.manager.WithIndex(id, func(idx *indexread.Index) error {
 		var berr error
 		resp, berr = h.buildStatsResponse(idx, prefix, showTiers, estimateCost)
@@ -226,7 +176,7 @@ func (h *Handlers) GetDescendantsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	logger := zerolog.Ctx(r.Context())
-	resp := DescendantsResponse{Limit: params.limit, Offset: params.offset}
+	resp := client.DescendantsResponse{Limit: params.limit, Offset: params.offset}
 	err := h.manager.WithIndex(inventoryID, func(idx *indexread.Index) error {
 		pos, ok := idx.Lookup(params.prefix)
 		if !ok {
@@ -239,7 +189,7 @@ func (h *Handlers) GetDescendantsAPI(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("descendants at depth: %w", perr)
 		}
 		resp.Total = page.Total
-		resp.Descendants = make([]DescendantInfo, 0, len(page.Positions))
+		resp.Descendants = make([]client.Descendant, 0, len(page.Positions))
 		for _, p := range page.Positions {
 			prefixStr, pserr := idx.PrefixString(p)
 			if pserr != nil {
@@ -248,13 +198,13 @@ func (h *Handlers) GetDescendantsAPI(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			stats := idx.Stats(p)
-			resp.Descendants = append(resp.Descendants, DescendantInfo{
-				Prefix:       prefixStr,
-				ObjectCount:  stats.ObjectCount,
-				ObjectCountH: humanfmt.CountUint64(stats.ObjectCount),
-				TotalBytes:   stats.TotalBytes,
-				TotalBytesH:  humanfmt.BytesUint64(stats.TotalBytes),
-				Depth:        idx.Depth(p),
+			resp.Descendants = append(resp.Descendants, client.Descendant{
+				Prefix:           prefixStr,
+				ObjectCount:      stats.ObjectCount,
+				ObjectCountHuman: humanfmt.CountUint64(stats.ObjectCount),
+				TotalBytes:       stats.TotalBytes,
+				TotalBytesHuman:  humanfmt.BytesUint64(stats.TotalBytes),
+				Depth:            idx.Depth(p),
 			})
 		}
 
@@ -270,19 +220,19 @@ func (h *Handlers) GetDescendantsAPI(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, resp)
 }
 
-func (h *Handlers) buildStatsResponse(idx *indexread.Index, prefix string, showTiers, estimateCost bool) (*StatsResponse, error) {
+func (h *Handlers) buildStatsResponse(idx *indexread.Index, prefix string, showTiers, estimateCost bool) (*client.StatsResponse, error) {
 	pos, ok := idx.Lookup(prefix)
 	if !ok {
 		return nil, errPrefixNotFound
 	}
 
 	stats := idx.Stats(pos)
-	resp := &StatsResponse{
-		Prefix:       prefix,
-		ObjectCount:  stats.ObjectCount,
-		ObjectCountH: humanfmt.CountUint64(stats.ObjectCount),
-		TotalBytes:   stats.TotalBytes,
-		TotalBytesH:  humanfmt.BytesUint64(stats.TotalBytes),
+	resp := &client.StatsResponse{
+		Prefix:           prefix,
+		ObjectCount:      stats.ObjectCount,
+		ObjectCountHuman: humanfmt.CountUint64(stats.ObjectCount),
+		TotalBytes:       stats.TotalBytes,
+		TotalBytesHuman:  humanfmt.BytesUint64(stats.TotalBytes),
 	}
 
 	if showTiers && idx.HasTierData() {

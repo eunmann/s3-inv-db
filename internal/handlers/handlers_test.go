@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
-	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -33,7 +33,7 @@ func TestRegisterInventoryAPI(t *testing.T) {
 	if w.Code != http.StatusCreated {
 		t.Errorf("status = %d, want %d, body = %s", w.Code, http.StatusCreated, w.Body.String())
 	}
-	var got inventory.Info
+	var got client.Inventory
 	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}

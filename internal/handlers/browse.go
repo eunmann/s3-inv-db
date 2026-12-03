@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/templates"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
@@ -52,9 +53,10 @@ type BrowseInventoryOption struct {
 }
 
 // BrowseLevel is the data the browse_level.html partial renders. Lives
-// in the HTTP layer because it composes TierStats and CostEstimate.
+// in the HTTP layer because it composes the API's TierStats and
+// CostEstimate.
 type BrowseLevel struct {
-	CostEstimate   *CostEstimate
+	CostEstimate   *client.CostEstimate
 	SortLinks      map[string]BrowseSortLink
 	Nav            LevelNav
 	ObjectCountH   string
@@ -66,7 +68,7 @@ type BrowseLevel struct {
 	QueryDurationH string
 	Breadcrumbs    []BrowseCrumb
 	Children       []BrowseChild
-	TierBreakdown  []TierStats
+	TierBreakdown  []client.TierStats
 	TierRows       []BrowseTierRow
 	Pagination     BrowsePagination
 	TotalChildren  int
@@ -235,10 +237,10 @@ type BrowseTierRow struct {
 
 // browseTierRows orders the level's tiers by bytes, largest first, each
 // with its share of total and, when priced, its cost.
-func browseTierRows(tiers []TierStats, cost *CostEstimate, total uint64) []BrowseTierRow {
+func browseTierRows(tiers []client.TierStats, cost *client.CostEstimate, total uint64) []BrowseTierRow {
 	rows := make([]BrowseTierRow, 0, len(tiers))
 	for _, t := range tiers {
-		row := BrowseTierRow{Name: t.TierName, ObjectCountH: t.ObjectCountH, BytesH: t.BytesH, bytes: t.Bytes}
+		row := BrowseTierRow{Name: t.TierName, ObjectCountH: t.ObjectCountHuman, BytesH: t.BytesHuman, bytes: t.Bytes}
 		row.ShareH, row.ShareWidth = shareOf(t.Bytes, total)
 		if cost != nil {
 			row.CostH = cost.PerTierFormatted[t.TierName]
@@ -364,57 +366,6 @@ func (h *Handlers) browseChild(idx *indexread.Index, p uint64, parent string, ti
 	return child
 }
 
-// BrowseLevelResponse is the JSON shape returned by BrowseLevelAPI.
-// Mirrors BrowseLevel but drops the Tailwind/HTML-only fields and
-// converts the numeric fields to JSON-tagged structs.
-type BrowseLevelResponse struct {
-	Stats         PrefixStatsJSON   `json:"stats"`
-	InventoryID   inventory.ID      `json:"inventory_id"`
-	Prefix        string            `json:"prefix"`
-	Sort          string            `json:"sort"`
-	Dir           string            `json:"dir"`
-	Breadcrumbs   []BrowseCrumbJSON `json:"breadcrumbs"`
-	Children      []BrowseChildJSON `json:"children"`
-	Pagination    PaginationJSON    `json:"pagination"`
-	TotalChildren int               `json:"total_children"`
-	NotFound      bool              `json:"not_found,omitempty"`
-}
-
-// BrowseCrumbJSON is one breadcrumb entry in the browse path.
-type BrowseCrumbJSON struct {
-	Label  string `json:"label"`
-	Prefix string `json:"prefix"`
-}
-
-// PrefixStatsJSON is the aggregated stats at the current prefix.
-type PrefixStatsJSON struct {
-	CostEstimate  *CostEstimate `json:"cost_estimate,omitempty"`
-	TierBreakdown []TierStats   `json:"tier_breakdown,omitempty"`
-	ObjectCount   uint64        `json:"object_count"`
-	TotalBytes    uint64        `json:"total_bytes"`
-	HasTierData   bool          `json:"has_tier_data"`
-}
-
-// BrowseChildJSON is one immediate-child prefix.
-type BrowseChildJSON struct {
-	Segment                 string `json:"segment"`
-	Prefix                  string `json:"prefix"`
-	ObjectCount             uint64 `json:"object_count"`
-	TotalBytes              uint64 `json:"total_bytes"`
-	MonthlyCostMicrodollars uint64 `json:"monthly_cost_microdollars,omitempty"`
-	HasChildren             bool   `json:"has_children"`
-}
-
-// PaginationJSON is the typed pagination block returned by paginated
-// list endpoints. Mirrors inventory.BrowsePagination minus the
-// First/LastRow human-friendly fields callers can derive themselves.
-type PaginationJSON struct {
-	Page     int `json:"page"`
-	PageSize int `json:"page_size"`
-	Pages    int `json:"pages"`
-	Total    int `json:"total"`
-}
-
 // BrowseLevelAPI returns the same data the Browse page renders, in
 // JSON form. Accepts the same query parameters as the page: inventory_id,
 // prefix, sort, dir, page, page_size. Returns 400 on missing inventory_id,
@@ -441,34 +392,27 @@ func (h *Handlers) BrowseLevelAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := BrowseLevelResponse{
-		InventoryID:   opts.inventoryID,
+	resp := client.BrowseResponse{
+		InventoryID:   string(opts.inventoryID),
 		Prefix:        opts.prefix,
 		Sort:          opts.sortBy,
 		Dir:           opts.dir,
 		TotalChildren: level.TotalChildren,
 		NotFound:      level.NotFound,
-		Stats: PrefixStatsJSON{
+		Stats: client.BrowseStats{
 			ObjectCount:   level.ObjectCount,
 			TotalBytes:    level.TotalBytes,
 			HasTierData:   level.HasTierData,
 			TierBreakdown: level.TierBreakdown,
 			CostEstimate:  level.CostEstimate,
 		},
-		Pagination: PaginationJSON{
-			Page:     level.Pagination.Page,
-			PageSize: level.Pagination.PageSize,
-			Pages:    level.Pagination.Pages,
-			Total:    level.TotalChildren,
-		},
+		Breadcrumbs: breadcrumbsJSON(level.Breadcrumbs),
+		Pagination:  paginationFromBrowse(level.Pagination, level.TotalChildren),
 	}
-	for _, b := range level.Breadcrumbs {
-		resp.Breadcrumbs = append(resp.Breadcrumbs, BrowseCrumbJSON{Label: b.Label, Prefix: b.Prefix})
-	}
-	resp.Children = make([]BrowseChildJSON, 0, len(level.Children))
+	resp.Children = make([]client.BrowseChild, 0, len(level.Children))
 	for i := range level.Children {
 		c := &level.Children[i]
-		resp.Children = append(resp.Children, BrowseChildJSON{
+		resp.Children = append(resp.Children, client.BrowseChild{
 			Segment:                 c.Segment,
 			Prefix:                  c.Prefix,
 			ObjectCount:             c.ObjectCount,
@@ -478,6 +422,19 @@ func (h *Handlers) BrowseLevelAPI(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	WriteJSON(w, http.StatusOK, resp)
+}
+
+// breadcrumbsJSON is crumbs as the API sends them; nil for none.
+func breadcrumbsJSON(crumbs []inventory.BrowseCrumb) []client.Breadcrumb {
+	if len(crumbs) == 0 {
+		return nil
+	}
+	out := make([]client.Breadcrumb, 0, len(crumbs))
+	for _, b := range crumbs {
+		out = append(out, client.Breadcrumb{Label: b.Label, Prefix: b.Prefix})
+	}
+
+	return out
 }
 
 // groupLoadedInventories splits the manager's inventory list into one

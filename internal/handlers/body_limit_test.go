@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 )
 
@@ -57,7 +58,7 @@ func TestBodyDecodingHandlers_RejectOversizedBodies(t *testing.T) {
 
 func batchBody(t *testing.T, prefixes []string) string {
 	t.Helper()
-	b, err := json.Marshal(handlers.BatchStatsRequest{Prefixes: prefixes})
+	b, err := json.Marshal(client.BatchStatsRequest{Prefixes: prefixes})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
