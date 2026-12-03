@@ -37,6 +37,18 @@ func loadCostIndex(t *testing.T, id inventory.ID, objs []costObj) *inventory.Cat
 // under id.
 func registerCostIndex(t *testing.T, mgr *inventory.Catalog, id inventory.ID, objs []costObj) {
 	t.Helper()
+	dir := buildCostIndex(t, objs)
+	if err := mgr.Register(t.Context(), id, "n", dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Load(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// buildCostIndex builds an index from objs and returns its directory.
+func buildCostIndex(t *testing.T, objs []costObj) string {
+	t.Helper()
 	agg := extsort.NewAggregator(len(objs)*4, 0)
 	for _, o := range objs {
 		agg.AddObject(o.key, o.size, o.tier)
@@ -59,12 +71,8 @@ func registerCostIndex(t *testing.T, mgr *inventory.Catalog, id inventory.ID, ob
 	if err := builder.Finalize(); err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.Register(t.Context(), id, "n", dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.Load(t.Context(), id); err != nil {
-		t.Fatal(err)
-	}
+
+	return dir
 }
 
 // TestBrowseLevelAPI_SortByCost: sorting by cost orders children by

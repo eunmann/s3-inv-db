@@ -1,0 +1,171 @@
+GET /api/configurations
+200 application/json
+{"configurations":[{"source_bucket":"src","inventory_name":"inv","runs":[{"id":"src/inv/2026-10-27T03-00Z","run":"2026-10-27T03-00Z","state":"not_loaded","manifest_key":"src/inv/2026-10-27T03-00Z/manifest.json","has_tier_data":false},{"id":"src/inv/2026-10-26T03-00Z","run":"2026-10-26T03-00Z","state":"loaded","loaded_at":<volatile>,"manifest_key":"src/inv/2026-10-26T03-00Z/manifest.json","node_count":3,"cache_bytes":388,"has_tier_data":true},{"id":"src/inv/2026-10-25T03-00Z","run":"2026-10-25T03-00Z","state":"not_loaded","manifest_key":"src/inv/2026-10-25T03-00Z/manifest.json","has_tier_data":false},{"id":"src/inv/2026-10-24T03-00Z","run":"2026-10-24T03-00Z","state":"not_loaded","error":"boom","manifest_key":"src/inv/2026-10-24T03-00Z/manifest.json","has_tier_data":false},{"id":"src/inv/2026-10-23T03-00Z","run":"2026-10-23T03-00Z","state":"loaded","loaded_at":<volatile>,"manifest_key":"src/inv/2026-10-23T03-00Z/manifest.json","node_count":2,"cache_bytes":369,"has_tier_data":true},{"id":"src/inv/2026-10-22T03-00Z","run":"2026-10-22T03-00Z","state":"not_loaded","manifest_key":"src/inv/2026-10-22T03-00Z/manifest.json","has_tier_data":false}]}],"discovery_enabled":true}
+
+GET /api/discovered
+200 application/json
+[{"source_bucket":"src","inventory_name":"inv","run":"2026-10-27T03-00Z","manifest_key":"src/inv/2026-10-27T03-00Z/manifest.json","file_format":"CSV","file_count":80,"total_bytes":4096,"State":"not_loaded","Error":"","NodeCount":0,"HasTierData":false},{"source_bucket":"src","inventory_name":"inv","run":"2026-10-26T03-00Z","manifest_key":"src/inv/2026-10-26T03-00Z/manifest.json","file_format":"CSV","file_count":80,"total_bytes":4096,"State":"loaded","Error":"","NodeCount":3,"HasTierData":true},{"source_bucket":"src","inventory_name":"inv","run":"2026-10-25T03-00Z","manifest_key":"src/inv/2026-10-25T03-00Z/manifest.json","file_format":"CSV","file_count":80,"total_bytes":4096,"State":"not_loaded","Error":"","NodeCount":0,"HasTierData":false},{"source_bucket":"src","inventory_name":"inv","run":"2026-10-24T03-00Z","manifest_key":"src/inv/2026-10-24T03-00Z/manifest.json","file_format":"CSV","file_count":80,"total_bytes":4096,"State":"not_loaded","Error":"boom","NodeCount":0,"HasTierData":false},{"source_bucket":"src","inventory_name":"inv","run":"2026-10-23T03-00Z","manifest_key":"src/inv/2026-10-23T03-00Z/manifest.json","file_format":"CSV","file_count":80,"total_bytes":4096,"State":"loaded","Error":"","NodeCount":2,"HasTierData":true},{"source_bucket":"src","inventory_name":"inv","run":"2026-10-22T03-00Z","manifest_key":"src/inv/2026-10-22T03-00Z/manifest.json","file_format":"CSV","file_count":80,"total_bytes":4096,"State":"not_loaded","Error":"","NodeCount":0,"HasTierData":false}]
+
+GET /api/inventories/src/inv/2026-10-26T03-00Z
+200 application/json
+{"loaded_at":<volatile>,"last_accessed_at":<volatile>,"name":"n","path":<volatile>,"state":"loaded","id":"src/inv/2026-10-26T03-00Z","index_bytes":388,"node_count":3,"max_depth":1,"load_duration_ns":<volatile>,"pinned":true,"has_tier_data":true}
+
+GET /api/inventories/src/inv/2026-10-24T03-00Z
+200 application/json
+{"auto_load_backoff_until":"2026-10-27T05:00:00Z","last_auto_load_failed_at":"2026-10-27T04:00:00Z","name":"inv","path":<volatile>,"state":"not_loaded","error":"boom","id":"src/inv/2026-10-24T03-00Z","auto_load_failure_count":1,"pinned":false,"has_tier_data":false}
+
+GET /api/inventories/nope
+404 application/json
+{"error":"inventory not found"}
+
+GET /api/inventories/src/inv/2026-10-26T03-00Z/stats?prefix=a%2F&show_tiers=true&estimate_cost=true
+200 application/json
+{"cost_estimate":{"per_tier_microdollars":{"STANDARD":23000},"per_tier_formatted":{"STANDARD":"$0.03"},"total_formatted":"$0.03","total_microdollars":23000},"prefix":"a/","object_count_human":"1","total_bytes_human":"1.00 GiB","tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 GiB","object_count":1,"bytes":1073741824}],"object_count":1,"total_bytes":1073741824}
+
+GET /api/inventories/src/inv/2026-10-26T03-00Z/stats?prefix=
+200 application/json
+{"prefix":"","object_count_human":"2","total_bytes_human":"3.00 GiB","object_count":2,"total_bytes":3221225472}
+
+GET /api/inventories/src/inv/2026-10-26T03-00Z/stats?prefix=zzz%2F
+404 application/json
+{"error":"prefix not found"}
+
+GET /api/inventories/src/inv/2026-10-24T03-00Z/stats?prefix=
+409 application/json
+{"error":"inventory not loaded"}
+
+GET /api/stats?inventory_id=src%2Finv%2F2026-10-26T03-00Z&prefix=&estimate_cost=true
+200 application/json
+{"cost_estimate":{"total_formatted":"$0.07","total_microdollars":69000},"prefix":"","object_count_human":"2","total_bytes_human":"3.00 GiB","object_count":2,"total_bytes":3221225472}
+
+GET /api/stats?inventory_id=src%2Finv%2F2026-10-26T03-00Z
+400 application/json
+{"error":"prefix is required"}
+
+GET /api/inventories/src/inv/2026-10-26T03-00Z/descendants?prefix=&depth=1
+200 application/json
+{"descendants":[{"prefix":"a/","object_count_human":"1","total_bytes_human":"1.00 GiB","object_count":1,"total_bytes":1073741824,"depth":1},{"prefix":"b/","object_count_human":"1","total_bytes_human":"2.00 GiB","object_count":1,"total_bytes":2147483648,"depth":1}],"total":2,"limit":1000,"offset":0}
+
+GET /api/inventories/src/inv/2026-10-26T03-00Z/descendants?prefix=&depth=1&limit=1&offset=1&min_count=1
+200 application/json
+{"descendants":[{"prefix":"b/","object_count_human":"1","total_bytes_human":"2.00 GiB","object_count":1,"total_bytes":2147483648,"depth":1}],"total":2,"limit":1,"offset":1}
+
+GET /api/inventories/src/inv/2026-10-26T03-00Z/descendants?prefix=&depth=0
+400 application/json
+{"error":"invalid query param: depth"}
+
+GET /api/inventories/src/inv/2026-10-26T03-00Z/top?prefix=&depth=1&by=count&min_bytes=1
+200 application/json
+{"parent":"","by":"count","relative_depth":1,"results":[{"prefix":"a/","object_count_human":"1","total_bytes_human":"1.00 GiB","object_count":1,"total_bytes":1073741824},{"prefix":"b/","object_count_human":"1","total_bytes_human":"2.00 GiB","object_count":1,"total_bytes":2147483648}]}
+
+GET /api/top?inventory_id=src%2Finv%2F2026-10-26T03-00Z&prefix=&limit=1
+200 application/json
+{"parent":"","by":"bytes","relative_depth":1,"results":[{"prefix":"b/","object_count_human":"1","total_bytes_human":"2.00 GiB","object_count":1,"total_bytes":2147483648}]}
+
+GET /api/top?inventory_id=src%2Finv%2F2026-10-26T03-00Z&by=name
+400 application/json
+{"error":"by must be bytes or count"}
+
+POST /api/inventories/src/inv/2026-10-26T03-00Z/stats:batch
+200 application/json
+{"inventory_id":"src/inv/2026-10-26T03-00Z","rows":[{"prefix":"a/","found":true,"object_count":1,"total_bytes":1073741824,"object_count_human":"1","total_bytes_human":"1.00 GiB","tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 GiB","object_count":1,"bytes":1073741824}],"cost_estimate":{"per_tier_microdollars":{"STANDARD":23000},"per_tier_formatted":{"STANDARD":"$0.03"},"total_formatted":"$0.03","total_microdollars":23000}},{"prefix":"zzz/","found":false},{"prefix":"","found":true,"object_count":2,"total_bytes":3221225472,"object_count_human":"2","total_bytes_human":"3.00 GiB","tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"2","bytes_human":"3.00 GiB","object_count":2,"bytes":3221225472}],"cost_estimate":{"per_tier_microdollars":{"STANDARD":69000},"per_tier_formatted":{"STANDARD":"$0.07"},"total_formatted":"$0.07","total_microdollars":69000}}]}
+
+POST /api/inventories/src/inv/2026-10-26T03-00Z/stats:batch
+200 application/json
+{"inventory_id":"src/inv/2026-10-26T03-00Z","rows":[{"prefix":"a/","found":true,"object_count":1,"total_bytes":1073741824,"object_count_human":"1","total_bytes_human":"1.00 GiB","cost_estimate":{"total_formatted":"$0.03","total_microdollars":23000}}]}
+
+POST /api/inventories/src/inv/2026-10-26T03-00Z/stats:batch
+400 application/json
+{"error":"prefixes is required"}
+
+GET /api/browse?inventory_id=src%2Finv%2F2026-10-26T03-00Z&sort=cost
+200 application/json
+{"stats":{"cost_estimate":{"per_tier_microdollars":{"STANDARD":69000},"per_tier_formatted":{"STANDARD":"$0.07"},"total_formatted":"$0.07","total_microdollars":69000},"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"2","bytes_human":"3.00 GiB","object_count":2,"bytes":3221225472}],"object_count":2,"total_bytes":3221225472,"has_tier_data":true},"inventory_id":"src/inv/2026-10-26T03-00Z","prefix":"","sort":"cost","dir":"desc","breadcrumbs":[{"label":"Root","prefix":""}],"children":[{"segment":"b","prefix":"b/","object_count":1,"total_bytes":2147483648,"monthly_cost_microdollars":46000,"has_children":false},{"segment":"a","prefix":"a/","object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000,"has_children":false}],"pagination":{"page":1,"page_size":100,"pages":1,"total":2},"total_children":2}
+
+GET /api/browse?inventory_id=src%2Finv%2F2026-10-26T03-00Z&prefix=a%2F&page_size=1
+200 application/json
+{"stats":{"cost_estimate":{"per_tier_microdollars":{"STANDARD":23000},"per_tier_formatted":{"STANDARD":"$0.03"},"total_formatted":"$0.03","total_microdollars":23000},"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 GiB","object_count":1,"bytes":1073741824}],"object_count":1,"total_bytes":1073741824,"has_tier_data":true},"inventory_id":"src/inv/2026-10-26T03-00Z","prefix":"a/","sort":"size","dir":"desc","breadcrumbs":[{"label":"Root","prefix":""},{"label":"a","prefix":"a/"}],"children":[],"pagination":{"page":1,"page_size":1,"pages":0,"total":0},"total_children":0}
+
+GET /api/browse?inventory_id=src%2Finv%2F2026-10-26T03-00Z&prefix=zzz%2F
+200 application/json
+{"stats":{"object_count":0,"total_bytes":0,"has_tier_data":true},"inventory_id":"src/inv/2026-10-26T03-00Z","prefix":"zzz/","sort":"size","dir":"desc","breadcrumbs":[{"label":"Root","prefix":""},{"label":"zzz","prefix":"zzz/"}],"children":[],"pagination":{"page":0,"page_size":0,"pages":0,"total":0},"total_children":0,"not_found":true}
+
+GET /api/browse
+400 application/json
+{"error":"inventory_id is required"}
+
+GET /api/compare?from=src%2Finv%2F2026-10-23T03-00Z&to=src%2Finv%2F2026-10-26T03-00Z&show_unchanged=true
+200 application/json
+{"sort":"","to":"src/inv/2026-10-26T03-00Z","prefix":"","from":"src/inv/2026-10-23T03-00Z","dir":"desc","breadcrumbs":[{"label":"Root","prefix":""}],"children":[{"segment":"b","prefix":"b/","status":"added","bytes_after":2147483648,"cost_delta_microdollars":46000,"objects_after":1,"objects_delta":1,"bytes_before":0,"api_cost_delta_microdollars":5,"bytes_delta":2147483648,"api_cost_after_microdollars":5,"cost_after_microdollars":46000,"objects_before":0,"api_cost_before_microdollars":0,"has_cost":true,"has_children":false},{"segment":"a","prefix":"a/","status":"unchanged","bytes_after":1073741824,"objects_after":1,"objects_delta":0,"bytes_before":1073741824,"api_cost_delta_microdollars":0,"bytes_delta":0,"api_cost_after_microdollars":5,"cost_before_microdollars":23000,"cost_after_microdollars":23000,"objects_before":1,"api_cost_before_microdollars":5,"has_cost":true,"has_children":false}],"self":{"cost_delta_microdollars":46000,"api_cost_before_microdollars":5,"objects_delta":1,"bytes_before":1073741824,"bytes_after":3221225472,"bytes_delta":2147483648,"objects_after":2,"cost_after_microdollars":69000,"api_cost_delta_microdollars":5,"objects_before":1,"cost_before_microdollars":23000,"api_cost_after_microdollars":10,"has_cost":true},"status_counts":{"added":1,"removed":0,"changed":0,"unchanged":1},"pagination":{"page":1,"page_size":100,"pages":1,"total":2},"total_children":2,"hide_unchanged":false}
+
+GET /api/compare?from=src%2Finv%2F2026-10-23T03-00Z&to=src%2Finv%2F2026-10-26T03-00Z&sort=status&page_size=1
+200 application/json
+{"sort":"status","to":"src/inv/2026-10-26T03-00Z","prefix":"","from":"src/inv/2026-10-23T03-00Z","dir":"asc","breadcrumbs":[{"label":"Root","prefix":""}],"children":[{"segment":"b","prefix":"b/","status":"added","bytes_after":2147483648,"cost_delta_microdollars":46000,"objects_after":1,"objects_delta":1,"bytes_before":0,"api_cost_delta_microdollars":5,"bytes_delta":2147483648,"api_cost_after_microdollars":5,"cost_after_microdollars":46000,"objects_before":0,"api_cost_before_microdollars":0,"has_cost":true,"has_children":false}],"self":{"cost_delta_microdollars":46000,"api_cost_before_microdollars":5,"objects_delta":1,"bytes_before":1073741824,"bytes_after":3221225472,"bytes_delta":2147483648,"objects_after":2,"cost_after_microdollars":69000,"api_cost_delta_microdollars":5,"objects_before":1,"cost_before_microdollars":23000,"api_cost_after_microdollars":10,"has_cost":true},"status_counts":{"added":1,"removed":0,"changed":0,"unchanged":1},"pagination":{"page":1,"page_size":1,"pages":1,"total":1},"total_children":1,"hide_unchanged":true}
+
+GET /api/compare?from=src%2Finv%2F2026-10-23T03-00Z&to=src%2Finv%2F2026-10-26T03-00Z&prefix=zzz%2F
+200 application/json
+{"sort":"","to":"src/inv/2026-10-26T03-00Z","prefix":"zzz/","from":"src/inv/2026-10-23T03-00Z","dir":"desc","breadcrumbs":[{"label":"Root","prefix":""},{"label":"zzz","prefix":"zzz/"}],"children":[],"self":{"api_cost_before_microdollars":0,"objects_delta":0,"bytes_before":0,"bytes_after":0,"bytes_delta":0,"objects_after":0,"api_cost_delta_microdollars":0,"objects_before":0,"api_cost_after_microdollars":0,"has_cost":false,"not_found_in_from":true,"not_found_in_to":true},"status_counts":{"added":0,"removed":0,"changed":0,"unchanged":0},"pagination":{"page":0,"page_size":0,"pages":0,"total":0},"total_children":0,"hide_unchanged":true,"not_found":true}
+
+GET /api/compare?from=src%2Finv%2F2026-10-23T03-00Z
+400 application/json
+{"error":"from and to are required"}
+
+GET /api/disk-budget
+200 application/json
+{"cap_bytes":0,"used_bytes":757,"reserved_bytes":0,"headroom_bytes":0,"available_bytes":0}
+
+GET /api/notifications
+200 application/json
+{"notifications":[{"at":"2026-10-27T04:01:00Z","kind":"poll","title":"Discovery poll failed","message":"poll boom","summary":"Poll boom.","target":"src/inv"},{"at":"2026-10-27T04:00:00Z","kind":"load","title":"Auto-load failed","message":"boom","summary":"Boom.","target":"src/inv/2026-10-24T03-00Z"}]}
+
+POST /api/inventories
+201 application/json
+{"name":"Plain","path":<volatile>,"state":"not_loaded","id":"plain","pinned":false,"has_tier_data":false}
+
+POST /api/inventories
+409 application/json
+{"error":"inventory already exists"}
+
+POST /api/inventories
+400 application/json
+{"error":"name is required"}
+
+POST /api/inventories/plain/load
+200 application/json
+{"loaded_at":<volatile>,"last_accessed_at":<volatile>,"name":"Plain","path":<volatile>,"state":"loaded","id":"plain","index_bytes":367,"node_count":2,"max_depth":1,"load_duration_ns":<volatile>,"pinned":true,"has_tier_data":true}
+
+POST /api/inventories/plain/load
+409 application/json
+{"error":"invalid state for operation: cannot load from state loaded"}
+
+POST /api/inventories/plain/pin
+200 application/json
+{"ok":true}
+
+POST /api/inventories/nope/pin
+404 application/json
+{"error":"inventory not found"}
+
+GET /api/inventories/plain
+200 application/json
+{"loaded_at":<volatile>,"last_accessed_at":<volatile>,"name":"Plain","path":<volatile>,"state":"loaded","id":"plain","index_bytes":367,"node_count":2,"max_depth":1,"load_duration_ns":<volatile>,"pinned":true,"has_tier_data":true}
+
+POST /api/inventories/plain/unload
+200 application/json
+{"last_accessed_at":<volatile>,"user_unloaded_at":<volatile>,"name":"Plain","path":<volatile>,"state":"not_loaded","id":"plain","pinned":false,"has_tier_data":true}
+
+DELETE /api/inventories/plain
+200 application/json
+{"status":"deleted"}
+
+DELETE /api/inventories/plain
+404 application/json
+{"error":"inventory not found"}
+
+POST /api/configurations/src/inv/auto-load
+200 application/json
+{"ok":true}
+
+POST /api/configurations/src/inv/auto-load
+400 application/json
+{"error":"retention must be a positive integer"}
