@@ -2,6 +2,10 @@ module github.com/eunmann/s3-inv-db
 
 go 1.27.4
 
+// v0.3.0's go.mod carried a replace directive, so go install of its
+// commands fails (#299).
+retract v0.3.0
+
 require (
 	github.com/PuerkitoBio/goquery v1.13.0
 	github.com/aws/aws-sdk-go-v2 v1.47.5
