@@ -8,10 +8,6 @@ FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
 
 WORKDIR /src
 
-COPY go.mod go.sum go.work ./
-COPY client/go.mod client/
-RUN go mod download
-
 # The binary embeds the checked-in tailwind.css (kept current by
 # `make css-check` in PR Validation; `make docker-build` and
 # `make docker-prod` regenerate it on the host first), so no downloaded
@@ -22,7 +18,11 @@ ARG TARGETOS=linux TARGETARCH
 # Version metadata for --version (internal/buildinfo). The build context
 # has no .git, so unset values report as dev/unknown.
 ARG VERSION COMMIT DATE
-RUN BUILDINFO=github.com/eunmann/s3-inv-db/internal/buildinfo && \
+# A cache mount instead of a `go mod download` layer: in a workspace that
+# command fetches the whole module graph, test-only modules included,
+# while the build fetches only the modules its packages import.
+RUN --mount=type=cache,target=/go/pkg/mod \
+    BUILDINFO=github.com/eunmann/s3-inv-db/internal/buildinfo && \
     CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
     go build -trimpath \
         -ldflags="-s -w -X $BUILDINFO.version=$VERSION -X $BUILDINFO.commit=$COMMIT -X $BUILDINFO.date=$DATE" \
