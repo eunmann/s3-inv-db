@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -282,6 +283,43 @@ func TestJobsStream_PerIPCap(t *testing.T) {
 	defer func() { _ = resp2.Body.Close() }()
 	if resp2.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("second connect status = %d, want 429", resp2.StatusCode)
+	}
+	assertJSONError(t, resp2.Header, resp2.Body, "too many SSE connections")
+}
+
+// nonFlushingWriter hides the recorder's Flush so JobsStream sees a
+// writer that cannot stream.
+type nonFlushingWriter struct {
+	http.ResponseWriter
+}
+
+func TestJobsStream_NoFlusherIsJSONError(t *testing.T) {
+	h := newWiredHandlers(t, nil)
+	rec := httptest.NewRecorder()
+
+	h.JobsStream(nonFlushingWriter{rec}, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs/stream", http.NoBody))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	assertJSONError(t, rec.Header(), rec.Body, "streaming not supported")
+}
+
+// assertJSONError checks a pre-stream refusal uses the /api error
+// contract: a JSON body {"error": want}.
+func assertJSONError(t *testing.T, header http.Header, body io.Reader, want string) {
+	t.Helper()
+	if ct := header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	var got struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(body).Decode(&got); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if got.Error != want {
+		t.Errorf("error = %q, want %q", got.Error, want)
 	}
 }
 

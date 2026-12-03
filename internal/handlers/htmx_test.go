@@ -136,7 +136,8 @@ func TestInventoriesPage_AutoLoadFormReportsOwnErrors(t *testing.T) {
 }
 
 // TestCancelJob_FinishedJobSaysSo: Cancel on a job that has already
-// ended answers 404 with a sentence the error toast can show as is.
+// ended answers 404 with a JSON error whose sentence the error toast
+// shows.
 func TestCancelJob_FinishedJobSaysSo(t *testing.T) {
 	h := newWiredHandlers(t, nil)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/jobs/gone/cancel", http.NoBody)
@@ -146,11 +147,11 @@ func TestCancelJob_FinishedJobSaysSo(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", w.Code)
 	}
-	if got := strings.TrimSpace(w.Body.String()); got != "this job is no longer running" {
+	if got := strings.TrimSpace(w.Body.String()); got != `{"error":"this job is no longer running"}` {
 		t.Errorf("body = %q", got)
 	}
-	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
-		t.Errorf("Content-Type = %q, want text/plain", ct)
+	if ct := w.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 )
 
@@ -24,7 +25,7 @@ func TestPostBatchStatsAPI_ReturnsRowsWithFoundFlag(t *testing.T) {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 
-	var resp handlers.BatchStatsResponse
+	var resp client.BatchStatsResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}

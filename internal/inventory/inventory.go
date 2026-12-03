@@ -89,15 +89,15 @@ func (id ID) ConfigID() string {
 // run. The discovery layer mints these from S3 listings; the Manager
 // tracks each one's lifecycle state via Info.
 type Inventory struct {
-	SourceBucket      string `json:"source_bucket"`
-	Name              string `json:"inventory_name"`
-	Run               string `json:"run"`
-	ManifestKey       string `json:"manifest_key"`
-	FileFormat        string `json:"file_format,omitempty"`
-	CreationTimestamp string `json:"creation_timestamp,omitempty"`
-	Error             string `json:"error,omitempty"`
-	FileCount         int    `json:"file_count,omitempty"`
-	TotalBytes        int64  `json:"total_bytes,omitempty"`
+	SourceBucket      string
+	Name              string
+	Run               string
+	ManifestKey       string
+	FileFormat        string
+	CreationTimestamp string
+	Error             string
+	FileCount         int
+	TotalBytes        int64
 }
 
 // CompositeID returns the typed identifier the Manager uses as its
@@ -210,27 +210,27 @@ func conservativeIndexRatio(fileFormat string) float64 {
 
 // Info contains metadata about a managed inventory.
 type Info struct {
-	LoadedAt             time.Time `json:"loaded_at,omitzero"`
-	LastAccessedAt       time.Time `json:"last_accessed_at,omitzero"`
-	AutoLoadBackoffUntil time.Time `json:"auto_load_backoff_until,omitzero"`
-	LastAutoLoadFailedAt time.Time `json:"last_auto_load_failed_at,omitzero"`
-	UserUnloadedAt       time.Time `json:"user_unloaded_at,omitzero"`
-	Name                 string    `json:"name"`
-	Path                 string    `json:"path"`
-	State                State     `json:"state"`
-	Error                string    `json:"error,omitempty"`
-	ID                   ID        `json:"id"`
-	IndexBytes           uint64    `json:"index_bytes,omitempty"`
-	NodeCount            uint64    `json:"node_count,omitempty"`
-	MaxDepth             uint32    `json:"max_depth,omitempty"`
-	AutoLoadFailureCount uint32    `json:"auto_load_failure_count,omitempty"`
+	LoadedAt             time.Time
+	LastAccessedAt       time.Time
+	AutoLoadBackoffUntil time.Time
+	LastAutoLoadFailedAt time.Time
+	UserUnloadedAt       time.Time
+	Name                 string
+	Path                 string
+	State                State
+	Error                string
+	ID                   ID
+	IndexBytes           uint64
+	NodeCount            uint64
+	MaxDepth             uint32
+	AutoLoadFailureCount uint32
 	// LoadDuration is the wall-clock time of the most recent successful
 	// load (StateLoading → StateLoaded transition). Persisted to SQLite
 	// so a server restart preserves it for runs that are still in
 	// StateLoaded. Surfaced to the UI so auto-loaded runs (which do not
 	// go through jobs.Scheduler and therefore have no JobStore record)
 	// still show a load time.
-	LoadDuration time.Duration `json:"load_duration_ns,omitempty"`
-	Pinned       bool          `json:"pinned"`
-	HasTierData  bool          `json:"has_tier_data"`
+	LoadDuration time.Duration
+	Pinned       bool
+	HasTierData  bool
 }

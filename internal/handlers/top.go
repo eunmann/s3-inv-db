@@ -4,29 +4,12 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
-	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 )
-
-// TopResultRow is a single entry in a /api/top response.
-type TopResultRow struct {
-	Prefix       string `json:"prefix"`
-	ObjectCountH string `json:"object_count_human"`
-	TotalBytesH  string `json:"total_bytes_human"`
-	ObjectCount  uint64 `json:"object_count"`
-	TotalBytes   uint64 `json:"total_bytes"`
-}
-
-// TopResponse wraps the result set with the query that produced it.
-type TopResponse struct {
-	Parent        string         `json:"parent"`
-	By            string         `json:"by"`
-	RelativeDepth int            `json:"relative_depth"`
-	Results       []TopResultRow `json:"results"`
-}
 
 // GetTopAPI returns the top-N descendants at a relative depth, ranked by
 // object count or total bytes.
@@ -40,7 +23,7 @@ type TopResponse struct {
 //   - min_count    optional filter
 //   - min_bytes    optional filter
 func (h *Handlers) GetTopAPI(w http.ResponseWriter, r *http.Request) {
-	id := inventory.ID(chi.URLParam(r, "id"))
+	id := inventory.ID(pathParam(r, "id"))
 	if id == "" {
 		id = inventory.ID(r.URL.Query().Get("inventory_id"))
 	}
@@ -68,15 +51,15 @@ func (h *Handlers) GetTopAPI(w http.ResponseWriter, r *http.Request) {
 		limit = maxTopLimit
 	}
 
-	by := q.Get("by")
+	by := client.TopBy(q.Get("by"))
 	if by == "" {
-		by = "bytes"
+		by = client.TopByBytes
 	}
 	var metric indexread.TopMetric
 	switch by {
-	case "bytes":
+	case client.TopByBytes:
 		metric = indexread.TopByBytesMetric
-	case "count":
+	case client.TopByCount:
 		metric = indexread.TopByCountMetric
 	default:
 		WriteJSONError(w, http.StatusBadRequest, "by must be bytes or count")
@@ -92,7 +75,7 @@ func (h *Handlers) GetTopAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	logger := zerolog.Ctx(r.Context())
-	var resp TopResponse
+	var resp client.TopResponse
 	err = h.manager.WithIndex(id, func(idx *indexread.Index) error {
 		pos, found := idx.Lookup(prefix)
 		if !found {
@@ -104,7 +87,7 @@ func (h *Handlers) GetTopAPI(w http.ResponseWriter, r *http.Request) {
 
 			return fmt.Errorf("top: %w", terr)
 		}
-		rows := make([]TopResultRow, 0, len(results))
+		rows := make([]client.TopRow, 0, len(results))
 		for _, res := range results {
 			name, pserr := idx.PrefixString(res.Pos)
 			if pserr != nil {
@@ -112,15 +95,15 @@ func (h *Handlers) GetTopAPI(w http.ResponseWriter, r *http.Request) {
 
 				continue
 			}
-			rows = append(rows, TopResultRow{
-				Prefix:       name,
-				ObjectCount:  res.Stats.ObjectCount,
-				ObjectCountH: humanfmt.CountUint64(res.Stats.ObjectCount),
-				TotalBytes:   res.Stats.TotalBytes,
-				TotalBytesH:  humanfmt.BytesUint64(res.Stats.TotalBytes),
+			rows = append(rows, client.TopRow{
+				Prefix:           name,
+				ObjectCount:      res.Stats.ObjectCount,
+				ObjectCountHuman: humanfmt.CountUint64(res.Stats.ObjectCount),
+				TotalBytes:       res.Stats.TotalBytes,
+				TotalBytesHuman:  humanfmt.BytesUint64(res.Stats.TotalBytes),
 			})
 		}
-		resp = TopResponse{Parent: prefix, By: by, RelativeDepth: depth, Results: rows}
+		resp = client.TopResponse{Parent: prefix, By: by, RelativeDepth: depth, Results: rows}
 
 		return nil
 	})

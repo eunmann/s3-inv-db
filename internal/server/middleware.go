@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/hlog"
@@ -112,8 +113,15 @@ func requireDiscoveryMiddleware(enabled func() bool) func(http.Handler) http.Han
 // Strictness: we require a real http/https scheme in the header — without
 // it, url.Parse accepts shapes like "//victim-host" that have a Host but
 // no Scheme, narrowing what would otherwise be a usable bypass surface.
-// Host comparison is case-insensitive per RFC 3986.
-func sameOriginMiddleware(next http.Handler) http.Handler {
+// Host comparison is case-insensitive per RFC 3986. A refusal under
+// apiPrefix is JSON, like every /api answer; elsewhere it is text.
+func sameOriginMiddleware(apiPrefix string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return sameOriginHandler(apiPrefix, next)
+	}
+}
+
+func sameOriginHandler(apiPrefix string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isMutating(r.Method) {
 			next.ServeHTTP(w, r)
@@ -135,7 +143,12 @@ func sameOriginMiddleware(next http.Handler) http.Handler {
 				Str("host", r.Host).
 				Str("path", r.URL.Path).
 				Msg("rejecting cross-origin mutating request")
-			http.Error(w, "cross-origin request rejected", http.StatusForbidden)
+			const msg = "cross-origin request rejected"
+			if strings.HasPrefix(r.URL.Path, apiPrefix) {
+				handlers.WriteJSONError(w, http.StatusForbidden, msg)
+			} else {
+				http.Error(w, msg, http.StatusForbidden)
+			}
 
 			return
 		}

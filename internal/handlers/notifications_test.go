@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eunmann/s3-inv-db/internal/handlers"
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 )
 
@@ -54,7 +54,7 @@ func TestNotifications_OrderedByFailureTimeNotFutureBackoff(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
-	var resp handlers.NotificationsResponse
+	var resp client.NotificationsResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestNotificationsPartial_SummarizesFailures(t *testing.T) {
 
 	aw := httptest.NewRecorder()
 	h.NotificationsAPI(aw, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/notifications", http.NoBody))
-	var resp handlers.NotificationsResponse
+	var resp client.NotificationsResponse
 	if err := json.NewDecoder(aw.Body).Decode(&resp); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestNotifications_PollFailureSummary(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	h.NotificationsAPI(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/notifications", http.NoBody))
-	var resp handlers.NotificationsResponse
+	var resp client.NotificationsResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatal(err)
 	}

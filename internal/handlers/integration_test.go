@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/seeder"
@@ -50,9 +51,9 @@ func buildLoadedTestHandlers(t *testing.T, opts ...handlers.Option) *handlers.Ha
 	return h
 }
 
-func decodeStatsResponse(t *testing.T, body []byte) *handlers.StatsResponse {
+func decodeStatsResponse(t *testing.T, body []byte) *client.StatsResponse {
 	t.Helper()
-	var resp handlers.StatsResponse
+	var resp client.StatsResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatalf("decode: %v (body=%s)", err, body)
 	}
@@ -132,7 +133,7 @@ func TestGetDescendantsAPI_Success(t *testing.T) {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 
-	var resp handlers.DescendantsResponse
+	var resp client.DescendantsResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -170,7 +171,7 @@ func TestGetDescendantsAPI_Filter(t *testing.T) {
 		t.Fatalf("filtered status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 
-	var resp handlers.DescendantsResponse
+	var resp client.DescendantsResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -181,7 +182,7 @@ func TestGetDescendantsAPI_Filter(t *testing.T) {
 	}
 }
 
-func getDescendants(t *testing.T, h *handlers.Handlers, query string) handlers.DescendantsResponse {
+func getDescendants(t *testing.T, h *handlers.Handlers, query string) client.DescendantsResponse {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/inventories/loaded/descendants?"+query, http.NoBody)
 	req = withURLParam(req, "id", "loaded")
@@ -190,7 +191,7 @@ func getDescendants(t *testing.T, h *handlers.Handlers, query string) handlers.D
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET descendants?%s status = %d, want 200; body=%s", query, w.Code, w.Body.String())
 	}
-	var resp handlers.DescendantsResponse
+	var resp client.DescendantsResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -494,7 +495,7 @@ func TestBrowseLevelAPI_Integration_HappyPath(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", w.Code, w.Body.String())
 	}
-	var resp handlers.BrowseLevelResponse
+	var resp client.BrowseResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -546,7 +547,7 @@ func TestCompareLevelAPI_Integration_HappyPath(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", w.Code, w.Body.String())
 	}
-	var resp handlers.CompareLevelResponse
+	var resp client.CompareResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v\nbody=%s", err, w.Body.String())
 	}

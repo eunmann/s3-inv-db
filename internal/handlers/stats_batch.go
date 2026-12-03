@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
-	"github.com/go-chi/chi/v5"
 )
 
 // defaultBatchStatsMax bounds a single batch when no configured override
@@ -23,32 +23,6 @@ const (
 	batchBodyEnvelopeBytes  = 1024
 )
 
-// BatchStatsRequest is the POST body for /api/inventories/{id}/stats:batch.
-type BatchStatsRequest struct {
-	Prefixes     []string `json:"prefixes"`
-	ShowTiers    bool     `json:"show_tiers,omitempty"`
-	EstimateCost bool     `json:"estimate_cost,omitempty"`
-}
-
-// BatchStatsRow is one result in a batch response. Found=false means
-// the prefix had no entry in this index.
-type BatchStatsRow struct {
-	Prefix        string        `json:"prefix"`
-	Found         bool          `json:"found"`
-	ObjectCount   uint64        `json:"object_count,omitempty"`
-	TotalBytes    uint64        `json:"total_bytes,omitempty"`
-	ObjectCountH  string        `json:"object_count_human,omitempty"`
-	TotalBytesH   string        `json:"total_bytes_human,omitempty"`
-	TierBreakdown []TierStats   `json:"tier_breakdown,omitempty"`
-	CostEstimate  *CostEstimate `json:"cost_estimate,omitempty"`
-}
-
-// BatchStatsResponse wraps the per-prefix results.
-type BatchStatsResponse struct {
-	InventoryID string          `json:"inventory_id"`
-	Rows        []BatchStatsRow `json:"rows"`
-}
-
 // PostBatchStatsAPI runs N prefix lookups in one round-trip.
 //
 // The id path param identifies the inventory; the body carries the
@@ -57,7 +31,7 @@ type BatchStatsResponse struct {
 // rather than aborting the whole batch — partial visibility is more
 // useful than an all-or-nothing failure.
 func (h *Handlers) PostBatchStatsAPI(w http.ResponseWriter, r *http.Request) {
-	id := inventory.ID(chi.URLParam(r, "id"))
+	id := inventory.ID(pathParam(r, "id"))
 	if id == "" {
 		id = inventory.ID(r.URL.Query().Get("inventory_id"))
 	}
@@ -72,7 +46,7 @@ func (h *Handlers) PostBatchStatsAPI(w http.ResponseWriter, r *http.Request) {
 		maxBatch = defaultBatchStatsMax
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, int64(maxBatch)*batchBodyBytesPerPrefix+batchBodyEnvelopeBytes)
-	var req BatchStatsRequest
+	var req client.BatchStatsRequest
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
@@ -96,7 +70,7 @@ func (h *Handlers) PostBatchStatsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows := make([]BatchStatsRow, 0, len(req.Prefixes))
+	rows := make([]client.BatchStatsRow, 0, len(req.Prefixes))
 	err := h.manager.WithIndex(id, func(idx *indexread.Index) error {
 		for _, p := range req.Prefixes {
 			rows = append(rows, h.lookupBatchRow(idx, p, req.ShowTiers, req.EstimateCost))
@@ -111,22 +85,22 @@ func (h *Handlers) PostBatchStatsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, BatchStatsResponse{InventoryID: string(id), Rows: rows})
+	WriteJSON(w, http.StatusOK, client.BatchStatsResponse{InventoryID: string(id), Rows: rows})
 }
 
-func (h *Handlers) lookupBatchRow(idx *indexread.Index, prefix string, showTiers, estimateCost bool) BatchStatsRow {
+func (h *Handlers) lookupBatchRow(idx *indexread.Index, prefix string, showTiers, estimateCost bool) client.BatchStatsRow {
 	pos, ok := idx.Lookup(prefix)
 	if !ok {
-		return BatchStatsRow{Prefix: prefix, Found: false}
+		return client.BatchStatsRow{Prefix: prefix, Found: false}
 	}
 	stats := idx.Stats(pos)
-	row := BatchStatsRow{
-		Prefix:       prefix,
-		Found:        true,
-		ObjectCount:  stats.ObjectCount,
-		TotalBytes:   stats.TotalBytes,
-		ObjectCountH: humanfmt.CountUint64(stats.ObjectCount),
-		TotalBytesH:  humanfmt.BytesUint64(stats.TotalBytes),
+	row := client.BatchStatsRow{
+		Prefix:           prefix,
+		Found:            true,
+		ObjectCount:      stats.ObjectCount,
+		TotalBytes:       stats.TotalBytes,
+		ObjectCountHuman: humanfmt.CountUint64(stats.ObjectCount),
+		TotalBytesHuman:  humanfmt.BytesUint64(stats.TotalBytes),
 	}
 	if showTiers && idx.HasTierData() {
 		breakdown := idx.TierBreakdown(pos)

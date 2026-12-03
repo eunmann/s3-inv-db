@@ -22,6 +22,10 @@ linters:
     # Deprecated in v2.12 in favour of gomodguard_v2 (enabled by default: all).
     - gomodguard
   settings:
+    gomoddirectives:
+      # The root module builds the client module from the same commit:
+      # replace github.com/eunmann/s3-inv-db/client => ./client.
+      replace-local: true
     cyclop:
       max-complexity: 25
       package-average: 15.0

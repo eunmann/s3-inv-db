@@ -1,12 +1,16 @@
 package server
 
 import (
+	"errors"
 	"net/http"
+	"runtime/debug"
 	"strings"
 
+	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/eunmann/s3-inv-db/internal/templates"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/rs/zerolog"
 )
 
 // staticAsset serves an embedded asset whose content hash is version.
@@ -81,6 +85,56 @@ func healthz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok"))
 }
 
+// apiRecoverer answers a panic under /api with a JSON 500, logged with
+// its stack; the global Recoverer answers the rest with an empty one.
+func apiRecoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer answerAPIPanic(w, r)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// answerAPIPanic is apiRecoverer's deferred recovery. It re-raises
+// http.ErrAbortHandler, so that response is still aborted.
+func answerAPIPanic(w http.ResponseWriter, r *http.Request) {
+	rvr := recover()
+	if rvr == nil {
+		return
+	}
+	if err, ok := rvr.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+		panic(rvr)
+	}
+	zerolog.Ctx(r.Context()).Error().Interface("panic", rvr).Bytes("stack", debug.Stack()).Msg("API handler panicked")
+	handlers.WriteJSONError(w, http.StatusInternalServerError, "internal server error")
+}
+
+// apiNotFound answers a path under /api that no route serves, as JSON
+// like every /api answer.
+func apiNotFound(w http.ResponseWriter, _ *http.Request) {
+	handlers.WriteJSONError(w, http.StatusNotFound, "no such API route")
+}
+
+// apiMethodNotAllowed answers a path under /api that a route serves for
+// other methods, as JSON. A custom chi handler isn't given the methods
+// the route allows, so they are found again for the Allow header RFC
+// 9110 requires on a 405.
+func apiMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.RawPath
+	if path == "" {
+		path = r.URL.Path
+	}
+	routes := chi.RouteContext(r.Context()).Routes
+	for _, m := range [...]string{
+		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions,
+	} {
+		if routes.Match(chi.NewRouteContext(), m, path) {
+			w.Header().Add("Allow", m)
+		}
+	}
+	handlers.WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+}
+
 // setupRoutes configures all HTTP routes: every route under the base
 // path, and /healthz at the root as well, so a load balancer's health
 // check needs no prefix.
@@ -98,7 +152,7 @@ func (s *Server) setupRoutes() {
 	for _, mw := range hlogChain(s.config.Logger) {
 		r.Use(mw)
 	}
-	r.Use(sameOriginMiddleware)
+	r.Use(sameOriginMiddleware(s.base.Path("/api/")))
 
 	r.Get("/healthz", healthz)
 	if s.base == "" {
@@ -152,6 +206,10 @@ func (s *Server) appRoutes(r chi.Router) {
 
 	// API routes
 	r.Route("/api", func(r chi.Router) {
+		r.Use(apiRecoverer)
+		r.NotFound(apiNotFound)
+		r.MethodNotAllowed(apiMethodNotAllowed)
+
 		// Job stream — SSE, one event per job state change.
 		r.Get("/jobs/stream", s.handlers.JobsStream)
 		r.Post("/jobs/{id}/cancel", s.handlers.CancelJob)

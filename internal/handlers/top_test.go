@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/eunmann/s3-inv-db/internal/handlers"
+	"github.com/eunmann/s3-inv-db/client"
 )
 
 func TestGetTopAPI_RanksByBytes(t *testing.T) {
@@ -21,7 +21,7 @@ func TestGetTopAPI_RanksByBytes(t *testing.T) {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 
-	var resp handlers.TopResponse
+	var resp client.TopResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestGetTopAPI_LimitClampedAndBy(t *testing.T) {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 
-	var resp handlers.TopResponse
+	var resp client.TopResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}

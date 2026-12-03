@@ -6,7 +6,6 @@ import (
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
-	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 )
 
@@ -15,54 +14,54 @@ import (
 // jobs return 409; missing jobs return 404; non-3-part inventory IDs
 // (registered placeholders) return 400.
 func (h *Handlers) RetryJob(w http.ResponseWriter, r *http.Request) {
-	id := jobs.ID(chi.URLParam(r, "id"))
+	id := jobs.ID(pathParam(r, "id"))
 	if h.jobStore == nil {
-		http.Error(w, "job store not configured", http.StatusServiceUnavailable)
+		WriteJSONError(w, http.StatusServiceUnavailable, "job store not configured")
 
 		return
 	}
 	prev, err := h.jobStore.Get(r.Context(), id)
 	switch {
 	case errors.Is(err, jobs.ErrStoreNotFound):
-		http.Error(w, "job not found", http.StatusNotFound)
+		WriteJSONError(w, http.StatusNotFound, "job not found")
 
 		return
 	case err != nil:
 		zerolog.Ctx(r.Context()).Warn().Err(err).Stringer("job", id).Msg("look up job for retry")
-		http.Error(w, "look up job", http.StatusInternalServerError)
+		WriteJSONError(w, http.StatusInternalServerError, "look up job")
 
 		return
 	}
 	if prev.Kind != jobs.KindBuild {
-		http.Error(w, "only build jobs can be retried", http.StatusConflict)
+		WriteJSONError(w, http.StatusConflict, "only build jobs can be retried")
 
 		return
 	}
 	if !prev.State.IsTerminal() || prev.State == jobs.StateSucceeded {
-		http.Error(w, "job is not in a retryable state", http.StatusConflict)
+		WriteJSONError(w, http.StatusConflict, "job is not in a retryable state")
 
 		return
 	}
 
 	parts := prev.InventoryID.Split()
 	if !parts.OK {
-		http.Error(w, "inventory id is not a 3-part composite", http.StatusBadRequest)
+		WriteJSONError(w, http.StatusBadRequest, "inventory id is not a 3-part composite")
 
 		return
 	}
 	disc, err := h.discovery.Find(r.Context(), parts.Source, parts.Inventory, parts.Run)
 	if err != nil {
-		respondFindError(w, r, err, prev.InventoryID.String(), "rediscover inventory")
+		respondFindError(w, r, err, prev.InventoryID.String(), "rediscover inventory", WriteJSONError)
 
 		return
 	}
 	if disc.ManifestKey == "" || disc.Run == "" {
-		http.Error(w, "no completed run for this inventory", http.StatusNotFound)
+		WriteJSONError(w, http.StatusNotFound, "no completed run for this inventory")
 
 		return
 	}
 	if err := h.discovery.PrepareDiscovered(r.Context(), disc); err != nil {
-		respondManagerError(w, r, err, "prepare discovered inventory")
+		respondManagerError(w, r, err, "prepare discovered inventory", WriteJSONError)
 
 		return
 	}
@@ -80,7 +79,7 @@ func (h *Handlers) RetryJob(w http.ResponseWriter, r *http.Request) {
 
 		return
 	case err != nil:
-		respondManagerError(w, r, err, "submit retry job")
+		respondManagerError(w, r, err, "submit retry job", WriteJSONError)
 
 		return
 	}

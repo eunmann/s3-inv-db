@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/budget"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
@@ -118,7 +119,7 @@ func ResolveCompareSidesForTest(picker ComparePicker, from, to inventory.ID) Com
 }
 
 // GroupDiscoveredForAPIForTest exposes groupDiscoveredForAPI for tests.
-func (h *Handlers) GroupDiscoveredForAPIForTest(r *http.Request, views []inventory.MergedInventory) []ConfigurationView {
+func (h *Handlers) GroupDiscoveredForAPIForTest(r *http.Request, views []inventory.MergedInventory) []client.Configuration {
 	return h.groupDiscoveredForAPI(r, views)
 }
 

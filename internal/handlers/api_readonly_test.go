@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 )
@@ -31,7 +32,7 @@ func TestListConfigurationsAPI_DiscoveryDisabled(t *testing.T) {
 	if ct := w.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
 		t.Errorf("Content-Type = %q, want application/json", ct)
 	}
-	var resp handlers.ConfigurationsResponse
+	var resp client.ConfigurationsResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -136,7 +137,7 @@ func TestGroupManagerForAPI_GroupsAndFallsBack(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("groups = %d, want 2", len(got))
 	}
-	var srcGroup, fallback handlers.ConfigurationView
+	var srcGroup, fallback client.Configuration
 	for _, g := range got {
 		if g.SourceBucket == "src" {
 			srcGroup = g
@@ -170,7 +171,7 @@ func TestGroupDiscoveredForAPI_GroupsRunsByConfig(t *testing.T) {
 	if len(groups) != 2 {
 		t.Fatalf("groups = %d, want 2", len(groups))
 	}
-	var i1, i2 handlers.ConfigurationView
+	var i1, i2 client.Configuration
 	for _, g := range groups {
 		switch g.Name {
 		case "i1":
@@ -186,7 +187,7 @@ func TestGroupDiscoveredForAPI_GroupsRunsByConfig(t *testing.T) {
 		t.Errorf("i2.Runs = %d, want 1", len(i2.Runs))
 	}
 	for _, run := range i1.Runs {
-		if !strings.HasPrefix(string(run.ID), "b1/i1/") {
+		if !strings.HasPrefix(run.ID, "b1/i1/") {
 			t.Errorf("run.ID = %q, want b1/i1/* prefix", run.ID)
 		}
 	}

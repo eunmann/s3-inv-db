@@ -6,20 +6,16 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
-	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 )
-
-type autoLoadToggleResponse struct {
-	OK bool `json:"ok"`
-}
 
 // SetAutoLoadConfigAPI sets auto_load and (optionally) retention for
 // one inventory configuration. Form body: auto_load, retention.
 func (h *Handlers) SetAutoLoadConfigAPI(w http.ResponseWriter, r *http.Request) {
-	src := chi.URLParam(r, "src")
-	name := chi.URLParam(r, "name")
+	src := pathParam(r, "src")
+	name := pathParam(r, "name")
 	if src == "" || name == "" {
 		configError(w, r, http.StatusBadRequest, "source and name are required")
 
@@ -82,7 +78,7 @@ func (h *Handlers) SetAutoLoadConfigAPI(w http.ResponseWriter, r *http.Request) 
 
 		return
 	}
-	WriteJSON(w, http.StatusOK, autoLoadToggleResponse{OK: true})
+	WriteJSON(w, http.StatusOK, client.OKResponse{OK: true})
 }
 
 // formNavigation: a browser submitted the inventories page's auto-load
@@ -105,7 +101,7 @@ func configError(w http.ResponseWriter, r *http.Request, status int, msg string)
 
 // SetPinAPI sets a run's pin state. Form body: pinned.
 func (h *Handlers) SetPinAPI(w http.ResponseWriter, r *http.Request) {
-	id := inventory.ID(chi.URLParam(r, "id"))
+	id := inventory.ID(pathParam(r, "id"))
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBodyBytes)
 	if err := r.ParseForm(); err != nil {
 		if bodyTooLarge(err) {
@@ -129,25 +125,17 @@ func (h *Handlers) SetPinAPI(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
-	WriteJSON(w, http.StatusOK, autoLoadToggleResponse{OK: true})
-}
-
-type DiskBudgetResponse struct {
-	CapBytes      uint64 `json:"cap_bytes"`
-	UsedBytes     uint64 `json:"used_bytes"`
-	ReservedBytes uint64 `json:"reserved_bytes"`
-	HeadroomBytes uint64 `json:"headroom_bytes"`
-	AvailBytes    uint64 `json:"available_bytes"`
+	WriteJSON(w, http.StatusOK, client.OKResponse{OK: true})
 }
 
 // DiskBudgetAPI returns the current Tracker counters; zeros when no budget is set.
 func (h *Handlers) DiskBudgetAPI(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, DiskBudgetResponse{
-		CapBytes:      h.tracker.Cap(),
-		UsedBytes:     h.tracker.Used(),
-		ReservedBytes: h.tracker.Reserved(),
-		HeadroomBytes: h.tracker.Headroom(),
-		AvailBytes:    h.tracker.Available(),
+	WriteJSON(w, http.StatusOK, client.DiskBudgetResponse{
+		CapBytes:       h.tracker.Cap(),
+		UsedBytes:      h.tracker.Used(),
+		ReservedBytes:  h.tracker.Reserved(),
+		HeadroomBytes:  h.tracker.Headroom(),
+		AvailableBytes: h.tracker.Available(),
 	})
 }
 

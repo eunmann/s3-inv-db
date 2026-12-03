@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/PuerkitoBio/goquery"
-	"github.com/eunmann/s3-inv-db/internal/handlers"
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
 	"github.com/eunmann/s3-inv-db/pkg/pricing"
@@ -40,7 +40,7 @@ func TestBrowseLevelAPI_RowsMatchIndex(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("%q: status %d: %s", prefix, w.Code, w.Body.String())
 		}
-		var resp handlers.BrowseLevelResponse
+		var resp client.BrowseResponse
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +88,7 @@ func TestBrowseLevelAPI_DefaultSortIsSizeDescending(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
-	var resp handlers.BrowseLevelResponse
+	var resp client.BrowseResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}

@@ -158,7 +158,7 @@ type inventoryEvent struct {
 func (h *Handlers) JobsStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
+		WriteJSONError(w, http.StatusInternalServerError, "streaming not supported")
 
 		return
 	}
@@ -169,7 +169,7 @@ func (h *Handlers) JobsStream(w http.ResponseWriter, r *http.Request) {
 	count := h.acquireSSESlot(ip)
 	defer h.releaseSSESlot(ip)
 	if count > int64(sseMaxConnsPerIP) {
-		http.Error(w, "too many SSE connections", http.StatusTooManyRequests)
+		WriteJSONError(w, http.StatusTooManyRequests, "too many SSE connections")
 
 		return
 	}
