@@ -10,6 +10,10 @@ DEADCODE := go run golang.org/x/tools/cmd/deadcode@v0.52.0
 GOVULNCHECK := go run golang.org/x/vuln/cmd/govulncheck@v1.9.0
 ACTIONLINT := go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
 
+# The Go client is its own module (client/go.mod). A go command covers
+# one module, so the test, lint, tidy and vuln targets run in it too.
+CLIENT := client
+
 # Unit-test coverage floor (host suite, no S3 server). Ratchet it up as
 # coverage grows; never lower it to make a change pass.
 COVER_MIN := 67.0
@@ -94,15 +98,18 @@ seeder: ## Build bin/s3-inv-db-seeder
 
 test-unit: ## Host unit tests (no Docker, no network)
 	go test ./...
+	go -C $(CLIENT) test ./...
 
 test: compose-preflight ## Full suite incl. S3 integration tests, in Docker
-	@$(TEST_COMPOSE) --profile test run --rm test-runner go test -tags integration ./...; \
+	@$(TEST_COMPOSE) --profile test run --rm test-runner \
+	    sh -c 'go test -tags integration ./... && go -C $(CLIENT) test ./...'; \
 	rc=$$?; \
 	$(TEST_COMPOSE) --profile test down -v >/dev/null 2>&1; \
 	exit $$rc
 
 test-race: compose-preflight ## Full suite with -race, in Docker
-	@$(TEST_COMPOSE) --profile test run --rm test-runner go test -tags integration -race ./...; \
+	@$(TEST_COMPOSE) --profile test run --rm test-runner \
+	    sh -c 'go test -tags integration -race ./... && go -C $(CLIENT) test -race ./...'; \
 	rc=$$?; \
 	$(TEST_COMPOSE) --profile test down -v >/dev/null 2>&1; \
 	exit $$rc
@@ -138,20 +145,26 @@ cover-html: $(COVER_OUT) ## Line-level coverage HTML
 	@echo "open coverage.html"
 
 # Keep go.mod tidy and verify no vendored drift snuck in.
-tidy: ## go mod tidy + verify
+tidy: ## go mod tidy + verify, both modules
 	go mod tidy
+	go -C $(CLIENT) mod tidy
 	go mod verify
 
-tidy-check: ## Fail if go.mod/go.sum are not tidy
+tidy-check: ## Fail if either module's go.mod/go.sum is not tidy
 	go mod tidy
-	git diff --exit-code -- go.mod go.sum
+	go -C $(CLIENT) mod tidy
+	git diff --exit-code -- go.mod go.sum $(CLIENT)/go.mod
 
+# The root module's tests call every client method, and deadcode reports
+# on every package under the root's module path, so this covers the
+# client module too.
 deadcode: ## Fail on functions unreachable from every binary and test
 	@out="$$($(DEADCODE) -test -tags integration ./...)"; \
 	if [ -n "$$out" ]; then echo "$$out"; echo "deadcode: unreachable functions found"; exit 1; fi
 
-vuln: ## govulncheck (reachable vulnerabilities only)
+vuln: ## govulncheck (reachable vulnerabilities only), both modules
 	$(GOVULNCHECK) ./...
+	cd $(CLIENT) && $(GOVULNCHECK) ./...
 
 actionlint: ## Lint GitHub Actions workflows
 	$(ACTIONLINT)
@@ -183,11 +196,13 @@ bench-ab: ## A/B a custom suite: make bench-ab SUITE=<file> BASE=<ref>
 # Default `lint` runs with --fix so iterative dev cleans up auto-fixable
 # issues (gofumpt/gci/goimports/some style). CI should call `lint-check`
 # instead so the build fails on anything --fix would have rewritten.
-lint: ## golangci-lint with --fix
+lint: ## golangci-lint with --fix, both modules
 	$(GOLANGCI_LINT) run --fix ./...
+	cd $(CLIENT) && $(GOLANGCI_LINT) run --fix ./...
 
-lint-check: ## golangci-lint without fixes (CI)
+lint-check: ## golangci-lint without fixes, both modules (CI)
 	$(GOLANGCI_LINT) run ./...
+	cd $(CLIENT) && $(GOLANGCI_LINT) run ./...
 
 clean: ## Remove build outputs
 	rm -rf bin/ tmp/ $(COVER_OUT) coverage.html

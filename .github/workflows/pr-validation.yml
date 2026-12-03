@@ -82,6 +82,13 @@ jobs:
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           skip-save-cache: ${{ github.event_name == 'pull_request' }}
+      # The client is its own module, which a run at the root does not
+      # reach. Its few files need no cache.
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: client
+          skip-cache: true
       - name: No unreachable functions
         run: make deadcode
       - name: Workflows are valid
@@ -101,6 +108,8 @@ jobs:
           cache: true
       - name: Build all packages and binaries
         run: go build ./... && make build server seeder
+      - name: Build the client module on its own
+        run: go -C client build ./...
       - name: Checked-in tailwind.css matches the templates
         run: make css-check
 
@@ -139,6 +148,8 @@ jobs:
           docker logs s3; exit 1
       - name: Full suite with -race (incl. integration tests)
         run: go test -race -count=1 -tags integration ./...
+      - name: Client module on its own, with -race
+        run: go -C client test -race -count=1 ./...
       - name: Unit-test coverage floor
         run: make cover-check
 
