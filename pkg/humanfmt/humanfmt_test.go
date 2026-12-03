@@ -1,6 +1,7 @@
 package humanfmt_test
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,111 @@ func TestCount_TeraAndPeta(t *testing.T) {
 				t.Errorf("Count(%d) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCountUnitChosenAfterRounding(t *testing.T) {
+	tests := []struct {
+		input uint64
+		want  string
+	}{
+		{999, "999"},
+		{1_000, "1.0K"},
+		{999_949, "999.9K"},
+		{999_950, "1.0M"},
+		{999_999, "1.0M"},
+		{1_000_000, "1.0M"},
+		{999_949_999, "999.9M"},
+		{999_950_000, "1.0B"},
+		{999_999_999, "1.0B"},
+		{1_000_000_000, "1.0B"},
+		{999_949_999_999, "999.9B"},
+		{999_950_000_000, "1.0T"},
+		{999_999_999_999, "1.0T"},
+		{1_000_000_000_000, "1.0T"},
+		{999_949_999_999_999, "999.9T"},
+		{999_950_000_000_000, "1.0P"},
+		{999_999_999_999_999, "1.0P"},
+		{1_000_000_000_000_000, "1.0P"},
+		{999_950_000_000_000_000, "1000.0P"},
+	}
+	for _, tt := range tests {
+		if got := humanfmt.CountUint64(tt.input); got != tt.want {
+			t.Errorf("CountUint64(%d) = %q, want %q", tt.input, got, tt.want)
+		}
+		if got := humanfmt.Count(int64(tt.input)); got != tt.want {
+			t.Errorf("Count(%d) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+}
+
+func TestBytesUnitChosenAfterRounding(t *testing.T) {
+	tests := []struct {
+		input uint64
+		want  string
+	}{
+		{1023, "1023 B"},
+		{1024, "1.00 KiB"},
+		{1048566, "1023.99 KiB"},
+		{1048570, "1023.99 KiB"},
+		{1048571, "1.00 MiB"},
+		{1048575, "1.00 MiB"},
+		{1048576, "1.00 MiB"},
+		{1073731339, "1023.99 MiB"},
+		{1073736581, "1023.99 MiB"},
+		{1073736582, "1.00 GiB"},
+		{1073740776, "1.00 GiB"},
+		{1073741824, "1.00 GiB"},
+		{1099500890358, "1023.99 GiB"},
+		{1099506259066, "1023.99 GiB"},
+		{1099506259067, "1.00 TiB"},
+		{1099510554035, "1.00 TiB"},
+		{1099511627775, "1.00 TiB"},
+		{1099511627776, "1.00 TiB"},
+		{1125888911726347, "1023.99 TiB"},
+		{1125898807330997, "1.00 PiB"},
+		{1125899906842623, "1.00 PiB"},
+		{1125899906842624, "1.00 PiB"},
+		{1152910245607778550, "1023.99 PiB"},
+		{1152920378706940134, "1.00 EiB"},
+		{1152921504606846975, "1.00 EiB"},
+		{1152921504606846976, "1.00 EiB"},
+		{math.MaxUint64, "16.00 EiB"},
+	}
+	for _, tt := range tests {
+		if got := humanfmt.BytesUint64(tt.input); got != tt.want {
+			t.Errorf("BytesUint64(%d) = %q, want %q", tt.input, got, tt.want)
+		}
+		if tt.input <= math.MaxInt64 {
+			if got := humanfmt.Bytes(int64(tt.input)); got != tt.want {
+				t.Errorf("Bytes(%d) = %q, want %q", tt.input, got, tt.want)
+			}
+		}
+	}
+}
+
+func TestDurationUnitChosenAfterRounding(t *testing.T) {
+	tests := []struct {
+		input time.Duration
+		want  string
+	}{
+		{999 * time.Nanosecond, "999ns"},
+		{999_949 * time.Nanosecond, "999.9µs"},
+		{999_950 * time.Nanosecond, "1.0ms"},
+		{999_999 * time.Nanosecond, "1.0ms"},
+		{999_949 * time.Microsecond, "999.9ms"},
+		{999_950 * time.Microsecond, "1.00s"},
+		{999_999 * time.Microsecond, "1.00s"},
+		{59_994 * time.Millisecond, "59.99s"},
+		{59_995 * time.Millisecond, "1m"},
+		{59_999 * time.Millisecond, "1m"},
+		{60 * time.Second, "1m"},
+		{119 * time.Second, "1m59s"},
+	}
+	for _, tt := range tests {
+		if got := humanfmt.Duration(tt.input); got != tt.want {
+			t.Errorf("Duration(%v) = %q, want %q", tt.input, got, tt.want)
+		}
 	}
 }
 
