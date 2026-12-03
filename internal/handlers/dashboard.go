@@ -23,7 +23,10 @@ const dashboardFailedShown = 5
 type DashboardData struct {
 	// Total sums each configuration's latest loaded run; nil when none
 	// is loaded.
-	Total          *DashboardTotal
+	Total *DashboardTotal
+	// ListedAt is when discovery last listed the source; zero before
+	// the first listing.
+	ListedAt       time.Time
 	Disk           DashboardDisk
 	Title          string
 	DiscoveryError string
@@ -74,11 +77,14 @@ func (c DashboardConfig) NewerRun() bool {
 
 // DashboardTotal is the sum of each configuration's latest loaded run.
 type DashboardTotal struct {
-	ObjectsH string
-	BytesH   string
-	CostH    string // "" unless every summed run is priced
-	Configs  int
-	Buckets  int
+	ObjectsH  string
+	BytesH    string
+	CostH     string // "" unless every summed run is priced
+	Configs   int
+	Buckets   int
+	Objects   uint64
+	Bytes     uint64
+	CostMicro uint64 // zero unless CostH is set
 }
 
 // Label names what the total covers: "Latest loaded runs of 4
@@ -112,10 +118,18 @@ type DashboardDisk struct {
 	UsedPct     int
 	ReservedPct int
 	Pct         int
+	// Budget is the tracker's counters the figures above are made from.
+	Budget DiskBudgetResponse
 }
 
 // Dashboard renders the dashboard HTML page.
 func (h *Handlers) Dashboard(w http.ResponseWriter, r *http.Request) {
+	h.renderHTML(w, r, "dashboard.html", "failed to render dashboard", h.dashboard(r.Context()))
+}
+
+// dashboard reads what the dashboard shows. SummaryAPI serves the same
+// data as JSON, so the page and the API can't disagree.
+func (h *Handlers) dashboard(ctx context.Context) DashboardData {
 	data := DashboardData{
 		Title:           "Dashboard",
 		S3Source:        h.s3SourceURI,
@@ -124,18 +138,16 @@ func (h *Handlers) Dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	h.fillDisk(&data)
 	if !data.HasDiscovery {
-		h.renderHTML(w, r, "dashboard.html", "failed to render dashboard", data)
-
-		return
+		return data
 	}
 
-	ctx := r.Context()
 	views, fetchedAt, err := h.discovery.Snapshot(ctx)
 	if err != nil {
 		zerolog.Ctx(ctx).Error().Err(err).Msg("dashboard discovery failed")
 		data.DiscoveryError = "Failed to list discovered inventories. See server logs for details."
 	}
 	if !fetchedAt.IsZero() {
+		data.ListedAt = fetchedAt
 		data.SnapshotAge = templates.Span(time.Since(fetchedAt))
 		if h.discoveryRefreshInterval > 0 {
 			remaining := time.Until(fetchedAt.Add(h.discoveryRefreshInterval))
@@ -162,7 +174,7 @@ func (h *Handlers) Dashboard(w http.ResponseWriter, r *http.Request) {
 	data.Total = sumLatestLoaded(data.Configs)
 	h.fillAutoLoad(ctx, &data)
 
-	h.renderHTML(w, r, "dashboard.html", "failed to render dashboard", data)
+	return data
 }
 
 // tallyRuns counts one configuration's runs into the system status.
@@ -227,6 +239,7 @@ func (h *Handlers) deltaFromPrevious(ctx context.Context, older []DiscoveredRowV
 			return nil
 		}
 		d := newRunDelta(*prev.Stats, *loaded.Stats, prev.Run, now)
+		d.Since = prev.CompositeID()
 
 		return &d
 	}
@@ -256,8 +269,12 @@ func sumLatestLoaded(configs []DashboardConfig) *DashboardTotal {
 	if n == 0 {
 		return nil
 	}
-	t := &DashboardTotal{Configs: n, Buckets: len(buckets), ObjectsH: humanfmt.CountUint64(objects), BytesH: humanfmt.BytesUint64(bytes)}
+	t := &DashboardTotal{
+		Configs: n, Buckets: len(buckets), Objects: objects, Bytes: bytes,
+		ObjectsH: humanfmt.CountUint64(objects), BytesH: humanfmt.BytesUint64(bytes),
+	}
 	if priced {
+		t.CostMicro = cost
 		t.CostH = pricing.FormatCost(cost)
 	}
 
@@ -265,15 +282,16 @@ func sumLatestLoaded(configs []DashboardConfig) *DashboardTotal {
 }
 
 func (h *Handlers) fillDisk(data *DashboardData) {
-	used, capBytes := h.tracker.Used(), h.tracker.Cap()
-	data.Disk = DashboardDisk{UsedH: humanfmt.BytesUint64(used)}
+	b := h.diskBudget()
+	used, capBytes := b.UsedBytes, b.CapBytes
+	data.Disk = DashboardDisk{UsedH: humanfmt.BytesUint64(used), Budget: b}
 	if capBytes == 0 {
 		data.Disk.Detail = data.Disk.UsedH + " of loaded indexes on disk. No max_index_disk is set, " +
 			"so runs are never unloaded to free space."
 
 		return
 	}
-	reserved := h.tracker.Reserved()
+	reserved := b.ReservedBytes
 	d := &data.Disk
 	d.CapH = humanfmt.BytesUint64(capBytes)
 	if reserved > 0 {
@@ -287,8 +305,8 @@ func (h *Handlers) fillDisk(data *DashboardData) {
 		d.PctH = "<1%"
 	}
 	d.Detail = d.UsedH + " used + " + humanfmt.BytesUint64(reserved) + " reserved for builds of " +
-		d.CapH + " (" + humanfmt.BytesUint64(h.tracker.Available()) + " available, " +
-		humanfmt.BytesUint64(h.tracker.Headroom()) + " headroom)"
+		d.CapH + " (" + humanfmt.BytesUint64(b.AvailBytes) + " available, " +
+		humanfmt.BytesUint64(b.HeadroomBytes) + " headroom)"
 }
 
 func (h *Handlers) fillAutoLoad(ctx context.Context, data *DashboardData) {

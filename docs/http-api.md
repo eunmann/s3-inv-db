@@ -59,6 +59,7 @@ Read-only:
 | `GET /metrics` | Prometheus text format — request counters, latency histograms, queue counters. Mounted on the main router. |
 | `GET /api/discovered` | List discovered inventories (when discovery configured) |
 | `GET /api/stats?inventory_id=&prefix=` | Stats for one prefix in one inventory |
+| `GET /api/summary` | The dashboard's data as numbers: each configuration's latest loaded run, the change since the previous loaded run, the total and system status; see [Summary](#summary) |
 | `GET /api/configurations` | Inventory configurations grouped by `<src>/<inv>` with their runs |
 | `GET /api/browse?inventory_id=&prefix=&sort=&dir=&page=&page_size=` | Browse one prefix in one run; `sort` is `size`, `objects`, `cost` or `segment` (default `size`, `desc`) |
 | `GET /api/compare?from=&to=&prefix=&sort=&dir=&page=&page_size=&show_unchanged=` | Compare two runs at one prefix (includes PUT API one-time costs) |
@@ -97,6 +98,71 @@ rather than every progress tick. A reader too far behind is
 disconnected; it reconnects and resyncs from the snapshot. A `: ping`
 comment every 15s keeps idle connections honest. At most 8 streams per
 client IP (429 past that).
+
+## Summary
+
+`GET /api/summary` is the dashboard (`GET /`) as JSON; both are built
+by one function, so their figures always agree. Configurations are
+sorted by source bucket, then name.
+
+| Field | Meaning |
+|---|---|
+| `configurations[].source_bucket`, `inventory_name` | The configuration |
+| `configurations[].loaded` | Its newest loaded run, or `null`: `id` (the run's inventory ID, as `/api/browse` takes), `run`, `object_count`, `total_bytes`, `monthly_cost_microdollars` (`null` when the inventory has no storage-class column) |
+| `configurations[].loaded.change` | The change since the configuration's loaded run before it, or `null` when there is none: `since_id`, `since_run`, `objects_delta`, `bytes_delta`, `cost_delta_microdollars` (`null` unless both runs are priced) |
+| `configurations[].latest` | Its newest run, or `null` before the first: `id`, `run` and `state`, one of `loaded`, `building`, `failed`, `not_loaded` |
+| `total` | The latest loaded runs summed, or `null` when none is loaded: `configurations`, `buckets`, `object_count`, `total_bytes`, `monthly_cost_microdollars` (`null` unless every run is priced) |
+| `status` | `runs_discovered`, `runs_loaded`, `builds_in_progress`, `failed_builds`; `failed_runs`, the first 5 failed builds with a one-sentence `error`; `auto_load` (`running`, opted-in `configurations`, `issues`); `disk`, as `/api/disk-budget`; `discovery` (`enabled`, `source`, `listed_at`, `error`) |
+
+Costs are estimated monthly storage costs in microdollars (1,000,000 =
+$1). Deltas are newer minus older, so growth is positive.
+
+```json
+{
+  "configurations": [
+    {
+      "source_bucket": "prod-bucket",
+      "inventory_name": "daily",
+      "loaded": {
+        "id": "prod-bucket/daily/2026-11-30T01-00Z",
+        "run": "2026-11-30T01-00Z",
+        "object_count": 1500000,
+        "total_bytes": 603979776000,
+        "monthly_cost_microdollars": 13892000,
+        "change": {
+          "since_id": "prod-bucket/daily/2026-11-29T01-00Z",
+          "since_run": "2026-11-29T01-00Z",
+          "objects_delta": 1200,
+          "bytes_delta": 13314398617,
+          "cost_delta_microdollars": 306000
+        }
+      },
+      "latest": {
+        "id": "prod-bucket/daily/2026-12-01T01-00Z",
+        "run": "2026-12-01T01-00Z",
+        "state": "building"
+      }
+    }
+  ],
+  "total": {
+    "configurations": 1,
+    "buckets": 1,
+    "object_count": 1500000,
+    "total_bytes": 603979776000,
+    "monthly_cost_microdollars": 13892000
+  },
+  "status": {
+    "runs_discovered": 3,
+    "runs_loaded": 2,
+    "builds_in_progress": 1,
+    "failed_builds": 0,
+    "failed_runs": [],
+    "auto_load": {"running": true, "configurations": 1, "issues": 0},
+    "disk": {"cap_bytes": 200000000000, "used_bytes": 1811939328, "reserved_bytes": 905969664, "headroom_bytes": 40000000000, "available_bytes": 157282091008},
+    "discovery": {"enabled": true, "source": "s3://inventory-dest/inventory-data/", "listed_at": "2026-12-01T09:14:03Z"}
+  }
+}
+```
 
 ## Typed identifiers
 
