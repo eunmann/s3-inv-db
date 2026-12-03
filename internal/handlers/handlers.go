@@ -82,6 +82,10 @@ type Handlers struct {
 	discoverer inventory.Discoverer
 	indexBldr  inventory.IndexBuilder
 
+	// base prefixes every URL the handlers build: links, redirects and
+	// htmx headers.
+	base templates.BasePath
+
 	// sseConnsByIP counts open SSE connections per remote IP. An entry is
 	// deleted when its count returns to zero so the map tracks only IPs
 	// with live streams; the mutex makes that delete atomic with a
@@ -137,6 +141,12 @@ func WithDiscoverer(d inventory.Discoverer) Option {
 // the dashboard and inventories pages.
 func WithS3Source(uri string) Option {
 	return func(h *Handlers) { h.s3SourceURI = uri }
+}
+
+// WithBasePath sets the URL prefix the server is served under; pair it
+// with the renderer's templates.WithBasePath.
+func WithBasePath(base templates.BasePath) Option {
+	return func(h *Handlers) { h.base = base }
 }
 
 // WithManagedConfigs sets which configuration settings the config file

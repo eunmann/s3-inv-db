@@ -24,7 +24,7 @@
     data-live-inv="{{$composite}}"
     data-job-id="{{if .LatestJob}}{{.LatestJob.ID}}{{end}}"
     data-job-state="{{if .LatestJob}}{{.LatestJob.State}}{{end}}"
-    hx-get="/partials/discovered/{{.SourceBucket}}/{{.Name}}/{{.Run}}"
+    hx-get="{{path "/partials/discovered/"}}{{.SourceBucket}}/{{.Name}}/{{.Run}}"
     hx-trigger="live-refresh"
     hx-sync="this:drop"
     hx-disinherit="*"
@@ -75,11 +75,11 @@
         {{end}}
         {{if .Run}}
         <div class="mt-1.5">
-            <a href="/inventories#run={{$composite}}"
+            <a href="{{path "/inventories"}}#run={{$composite}}"
                id="run-{{$id}}-details"
                data-drawer-open="{{$composite}}"
                aria-haspopup="dialog"
-               hx-get="/partials/drawer/{{$composite}}"
+               hx-get="{{path "/partials/drawer/"}}{{$composite}}"
                hx-target="#run-drawer"
                hx-swap="outerHTML"
                class="inline-flex items-center gap-0.5 text-xs text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 hover:underline underline-offset-2">
@@ -98,7 +98,7 @@
         {{if $busy}}
             {{if .LatestJob}}
             <button type="button" id="run-{{$id}}-cancel"
-                hx-post="/api/jobs/{{.LatestJob.ID}}/cancel"
+                hx-post="{{path "/api/jobs/"}}{{.LatestJob.ID}}/cancel"
                 hx-swap="none"
                 hx-sync="closest tbody:replace"
                 hx-disabled-elt="this"
@@ -108,7 +108,7 @@
             {{end}}
         {{else if and .Run .State.CanLoad}}
         <button type="button" id="run-{{$id}}-load"
-            hx-post="/partials/discovered/{{.SourceBucket}}/{{.Name}}/{{.Run}}/load"
+            hx-post="{{path "/partials/discovered/"}}{{.SourceBucket}}/{{.Name}}/{{.Run}}/load"
             hx-target="closest tbody"
             hx-swap="outerHTML"
             hx-sync="closest tbody:replace"
@@ -130,7 +130,7 @@
         {{if and .State.IsLoaded (not $busy)}}
         <div class="flex items-center gap-4 text-xs font-normal">
         <button type="button" id="run-{{$id}}-pin"
-            hx-post="/partials/discovered/{{.SourceBucket}}/{{.Name}}/{{.Run}}/pin"
+            hx-post="{{path "/partials/discovered/"}}{{.SourceBucket}}/{{.Name}}/{{.Run}}/pin"
             {{if .Pinned}}hx-vals="{{hxValsJSON "pinned" "false"}}"{{else}}hx-vals="{{hxValsJSON "pinned" "true"}}"{{end}}
             hx-target="closest tbody"
             hx-swap="outerHTML"
@@ -141,7 +141,7 @@
             {{if .Pinned}}Unpin{{else}}Pin{{end}}
         </button>
         <button type="button" id="run-{{$id}}-unload"
-            hx-post="/partials/discovered/{{.SourceBucket}}/{{.Name}}/{{.Run}}/unload"
+            hx-post="{{path "/partials/discovered/"}}{{.SourceBucket}}/{{.Name}}/{{.Run}}/unload"
             hx-confirm="Unload this run? Its index is deleted from disk; loading it again rebuilds it."
             hx-target="closest tbody"
             hx-swap="outerHTML"

@@ -8,7 +8,7 @@
     <div class="bg-white dark:bg-gray-800 shadow sm:rounded-lg mb-6">
         <div class="px-4 py-5 sm:p-6">
             <!-- Plain HTML form — full nav so browser back/forward stays in sync with the URL. -->
-            <form id="browse-form" class="space-y-4" action="/browse" method="get">
+            <form id="browse-form" class="space-y-4" action="{{path "/browse"}}" method="get">
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div>
                         <label for="inventory_id" class="block text-sm font-medium text-gray-700 dark:text-gray-200">Inventory</label>
@@ -48,7 +48,7 @@
         {{else}}
         {{if .Unavailable}}
         <div class="bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-200 dark:border-yellow-900/50 rounded-md p-4 mb-6 text-sm text-yellow-800 dark:text-yellow-300">
-            That run isn't loaded. Pick a loaded run below, or load it on <a href="/inventories" class="underline">Inventories</a>.
+            That run isn't loaded. Pick a loaded run below, or load it on <a href="{{path "/inventories"}}" class="underline">Inventories</a>.
         </div>
         {{end}}
         {{if .InventoryGroups}}
@@ -77,7 +77,7 @@
         </section>
         {{else}}
         <div class="text-center py-12 text-sm text-gray-500 dark:text-gray-400">
-            No runs are loaded yet. <a href="/inventories" class="text-indigo-600 dark:text-indigo-400 hover:underline">Load one on the Inventories page</a> to browse it.
+            No runs are loaded yet. <a href="{{path "/inventories"}}" class="text-indigo-600 dark:text-indigo-400 hover:underline">Load one on the Inventories page</a> to browse it.
         </div>
         {{end}}
         {{end}}

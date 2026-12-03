@@ -8,6 +8,7 @@ import (
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
+	"github.com/eunmann/s3-inv-db/internal/templates"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
@@ -164,7 +165,9 @@ type DiscoveredRowView struct {
 	AutoLoadBackoffUntil string
 	// PrevLoaded is the loaded run of the same configuration just
 	// before this one: what "Compare with previous" diffs against.
-	PrevLoaded           inventory.ID
+	PrevLoaded inventory.ID
+	// base is the URL prefix BrowseHref and CompareHref are under.
+	base                 templates.BasePath
 	AutoLoadFailureCount uint32
 	Pinned               bool
 	UserUnloaded         bool
@@ -236,22 +239,22 @@ func (v DiscoveredRowView) prominent() bool {
 }
 
 // BrowseHref opens the run in Browse.
-func (v DiscoveredRowView) BrowseHref() string { return browseHref(v.CompositeID()) }
+func (v DiscoveredRowView) BrowseHref() string { return browseHref(v.base, v.CompositeID()) }
 
 // CompareHref compares the run with the loaded run before it, or opens
 // Compare with this run chosen when there is none.
 func (v DiscoveredRowView) CompareHref() string {
 	if v.PrevLoaded != "" {
-		return compareHref(v.PrevLoaded, v.CompositeID())
+		return compareHref(v.base, v.PrevLoaded, v.CompositeID())
 	}
 
-	return compareHref(v.CompositeID(), "")
+	return compareHref(v.base, v.CompositeID(), "")
 }
 
 // rowView builds one run's row from its discovery entry, the catalog's
 // live state and its latest job (nil when it never had one).
 func (h *Handlers) rowView(v inventory.MergedInventory, job *jobs.Job) DiscoveredRowView {
-	row := DiscoveredRowView{MergedInventory: v, LatestJob: job}
+	row := DiscoveredRowView{MergedInventory: v, LatestJob: job, base: h.base}
 	if row.State == "" {
 		row.State = inventory.StateNotLoaded
 	}

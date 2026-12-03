@@ -17,7 +17,7 @@
                the background refresher took); the server answers an htmx
                request with HX-Refresh, which reloads the page. */}}
         <button type="button" id="inventories-refresh"
-                hx-post="/api/indexes/refresh"
+                hx-post="{{path "/api/indexes/refresh"}}"
                 hx-swap="none"
                 hx-disabled-elt="this"
                 title="List the inventory source now instead of waiting for the next scheduled refresh"
@@ -48,7 +48,7 @@
                the background and swaps in only the groups' header
                summaries, which name each configuration's loaded run. */ -}}
         <div hidden data-live-any data-background-refresh
-             hx-get="/inventories" hx-trigger="live-refresh" hx-swap="none"
+             hx-get="{{path "/inventories"}}" hx-trigger="live-refresh" hx-swap="none"
              hx-select-oob="{{.SummarySelectors}}"></div>
         <div class="space-y-6">
             {{range .Groups}}
@@ -68,9 +68,9 @@
                 <div class="px-4 sm:px-6 py-3 bg-gray-50 dark:bg-gray-900/30 border-b border-gray-200 dark:border-gray-700">
                     <form class="flex items-center gap-x-5 gap-y-2 text-xs text-gray-600 dark:text-gray-300 flex-wrap"
                           data-autoload-form data-own-errors
-                          action="/api/configurations/{{.SourceBucket}}/{{.Name}}/auto-load"
+                          action="{{path "/api/configurations/"}}{{.SourceBucket}}/{{.Name}}/auto-load"
                           method="post"
-                          hx-post="/api/configurations/{{.SourceBucket}}/{{.Name}}/auto-load"
+                          hx-post="{{path "/api/configurations/"}}{{.SourceBucket}}/{{.Name}}/auto-load"
                           hx-trigger="change"
                           hx-swap="none"
                           hx-sync="this:replace"
@@ -270,7 +270,8 @@
             try { id = decodeURIComponent(hash.slice(4)); } catch (_) { return; }
             var parts = id.split('/');
             if (parts.length !== 3 || !parts.every(function (p) { return segment.test(p); })) return;
-            window.htmx.ajax('GET', '/partials/drawer/' + parts.map(encodeURIComponent).join('/') + '?refresh=1', {
+            var base = document.querySelector('meta[name="base-path"]').content;
+            window.htmx.ajax('GET', base + '/partials/drawer/' + parts.map(encodeURIComponent).join('/') + '?refresh=1', {
                 target: '#run-drawer',
                 swap: 'outerHTML',
             });

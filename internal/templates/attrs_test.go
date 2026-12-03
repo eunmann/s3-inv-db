@@ -90,7 +90,7 @@ func checkRowLinks(t *testing.T, id, other, prefix string) {
 	t.Helper()
 	for _, size := range []string{"", "7"} {
 		browse := queryURL("/browse", map[string]string{"inventory_id": id, "prefix": prefix, "page_size": size})
-		if got := templates.BrowseLink(id, prefix, size); got != browse {
+		if got := templates.BasePath("").BrowseLink(id, prefix, size); got != browse {
 			t.Fatalf("BrowseLink(%q, %q, %q)\n got %q\nwant %q", id, prefix, size, got, browse)
 		}
 		for _, show := range []bool{false, true} {
@@ -99,7 +99,7 @@ func checkRowLinks(t *testing.T, id, other, prefix string) {
 				params["show_unchanged"] = "true"
 			}
 			want := queryURL("/compare", params)
-			if got := templates.CompareLink(id, other, prefix, size, show); got != want {
+			if got := templates.BasePath("").CompareLink(id, other, prefix, size, show); got != want {
 				t.Fatalf("CompareLink(%q, %q, %q, %q, %v)\n got %q\nwant %q", id, other, prefix, size, show, got, want)
 			}
 		}

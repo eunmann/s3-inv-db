@@ -78,6 +78,12 @@ type Config struct {
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For
 	// entries determine the client IP. Empty: the TCP peer is the client.
 	TrustedProxies []netip.Prefix
+
+	// BasePath is the URL prefix every route is served under, such as
+	// "/admin/inventory" behind a reverse proxy; "" serves at the root.
+	// /healthz also answers at the root. New refuses a value
+	// templates.ParseBasePath rejects.
+	BasePath string
 }
 
 // DefaultDiscoveryRefreshInterval is the fallback cadence for the
@@ -109,12 +115,16 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.DB == nil {
 		return nil, errNoDB
 	}
+	base, err := templates.ParseBasePath(cfg.BasePath)
+	if err != nil {
+		return nil, fmt.Errorf("base_path: %w", err)
+	}
 	stores, err := newStores(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	renderer, err := templates.New()
+	renderer, err := templates.New(templates.WithBasePath(base))
 	if err != nil {
 		return nil, fmt.Errorf("create renderer: %w", err)
 	}
@@ -141,7 +151,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 			ConfigStore: stores.config,
 			Tracker:     tracker,
 		},
-		buildHandlerOptions(cfg, discovery, bldr)...,
+		buildHandlerOptions(cfg, base, discovery, bldr)...,
 	)
 	cfg.Logger.Info().Int64("level_cache_bytes", h.LevelCacheBytes()).Msg("level cache configured")
 
@@ -253,7 +263,7 @@ func newDiscovery(cfg Config, stores serverStores, gate *loadcontrol.Gate, wirin
 	return disc, wiring.Loader
 }
 
-func buildHandlerOptions(cfg Config, discovery *inventory.Discovery, bldr *loader.Loader) []handlers.Option {
+func buildHandlerOptions(cfg Config, base templates.BasePath, discovery *inventory.Discovery, bldr *loader.Loader) []handlers.Option {
 	refreshInterval := cfg.DiscoveryRefreshInterval
 	if refreshInterval <= 0 {
 		refreshInterval = DefaultDiscoveryRefreshInterval
@@ -261,6 +271,7 @@ func buildHandlerOptions(cfg Config, discovery *inventory.Discovery, bldr *loade
 	hopts := []handlers.Option{
 		handlers.WithDiscovery(discovery),
 		handlers.WithDiscoveryRefreshInterval(refreshInterval),
+		handlers.WithBasePath(base),
 	}
 	addIf := func(cond bool, opts ...handlers.Option) {
 		if cond {

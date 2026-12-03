@@ -141,8 +141,8 @@ func resolveCompareSides(picker ComparePicker, from, to inventory.ID) compareSid
 }
 
 // compareSuggestions offers, for each configuration with at least two
-// loaded runs, the comparison of its latest two.
-func compareSuggestions(picker ComparePicker) []CompareSuggestion {
+// loaded runs, the comparison of its latest two, linked under base.
+func compareSuggestions(picker ComparePicker, base templates.BasePath) []CompareSuggestion {
 	var out []CompareSuggestion
 	for _, g := range picker.Groups {
 		if len(g.Options) < 2 {
@@ -153,7 +153,7 @@ func compareSuggestions(picker ComparePicker) []CompareSuggestion {
 			ConfigLabel: g.ConfigLabel,
 			FromRun:     describeRun(from).RunLabel,
 			ToRun:       describeRun(to).RunLabel,
-			Href:        templates.CompareLink(string(from), string(to), "", "", false),
+			Href:        base.CompareLink(string(from), string(to), "", "", false),
 		})
 	}
 
@@ -282,7 +282,7 @@ func (h *Handlers) renderCompareFullPage(w http.ResponseWriter, r *http.Request,
 
 	switch {
 	case opts.from == "" && opts.to == "":
-		data.Suggestions = compareSuggestions(picker)
+		data.Suggestions = compareSuggestions(picker, h.base)
 	case opts.from == "" || opts.to == "":
 		// One side named and no run to pair it with: the picker explains.
 	case !sameConfig(opts.from, opts.to):
@@ -375,11 +375,11 @@ func (h *Handlers) computeCompareLevel(ctx context.Context, opts compareViewOpti
 	for i := range data.Children {
 		v := h.buildCompareChildView(&data.Children[i])
 		if v.HasChildren {
-			v.Href = templates.CompareLink(string(opts.from), string(opts.to), v.Prefix, pageSize, showUnchanged)
+			v.Href = h.base.CompareLink(string(opts.from), string(opts.to), v.Prefix, pageSize, showUnchanged)
 		}
 		view.Children = append(view.Children, v)
 	}
-	q := opts.levelQuery()
+	q := opts.levelQuery(h.base)
 	view.Nav = buildLevelNav(q, rootLabel(opts.from), view.SortLinks, sortLabel, view.Pagination)
 	toggle := q
 	toggle.keep = url.Values{paramFrom: {string(opts.from)}, paramTo: {string(opts.to)}}
@@ -392,9 +392,9 @@ func (h *Handlers) computeCompareLevel(ctx context.Context, opts compareViewOpti
 	return &view, nil
 }
 
-// levelQuery is the query of this compare view, for its links. The
-// show_unchanged filter carries over to every link.
-func (o compareViewOptions) levelQuery() levelQuery {
+// levelQuery is the query of this compare view, for its links under
+// base. The show_unchanged filter carries over to every link.
+func (o compareViewOptions) levelQuery(base templates.BasePath) levelQuery {
 	keep := url.Values{paramFrom: {string(o.from)}, paramTo: {string(o.to)}}
 	if !o.hideUnchanged {
 		keep.Set("show_unchanged", trueLiteral)
@@ -402,7 +402,7 @@ func (o compareViewOptions) levelQuery() levelQuery {
 
 	return levelQuery{
 		keep:     keep,
-		path:     "/compare",
+		path:     base.Path("/compare"),
 		target:   "#compare-target",
 		prefix:   o.prefix,
 		sortBy:   o.sortBy,

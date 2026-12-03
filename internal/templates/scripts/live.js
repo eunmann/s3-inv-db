@@ -35,6 +35,7 @@
     var BUILD_STAGES = ['downloading', 'building', 'finalizing'];
     var FETCH_STAGES = ['fetching'];
     var LIVE = { queued: true, running: true };
+    var base = document.querySelector('meta[name="base-path"]').content;
 
     var latest = {};     // inventory id -> newest job snapshot
     var receivedAt = {}; // inventory id -> when it arrived
@@ -320,7 +321,7 @@
     function connect() {
         retryTimer = null;
         if (paused) return;
-        var es = source = new EventSource('/api/jobs/stream');
+        var es = source = new EventSource(base + '/api/jobs/stream');
         es.addEventListener('open', function () {
             retryMs = 2000;
             snapshotIDs = {};

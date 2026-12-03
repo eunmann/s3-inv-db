@@ -11,7 +11,7 @@
        refresh off the Load buttons inside. */ -}}
 <div id="dashboard-live" class="px-4 py-6 sm:px-0 max-w-7xl mx-auto"
      data-live-jobs="while-visible" data-live-any data-background-refresh
-     hx-get="/" hx-select="#dashboard-live" hx-trigger="live-refresh" hx-swap="outerHTML"
+     hx-get="{{path "/"}}" hx-select="#dashboard-live" hx-trigger="live-refresh" hx-swap="outerHTML"
      hx-sync="this:queue last" hx-disinherit="*">
 
     <header class="flex flex-wrap items-end justify-between gap-4 mb-6">
@@ -26,9 +26,9 @@
             {{end}}
         </div>
         <div class="flex items-center gap-2 text-sm">
-            <a href="/inventories" class="inline-flex items-center px-3 py-1.5 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">All runs</a>
+            <a href="{{path "/inventories"}}" class="inline-flex items-center px-3 py-1.5 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">All runs</a>
             {{if .LoadedRuns}}
-            <a href="/browse" class="inline-flex items-center px-3 py-1.5 border border-transparent rounded-md bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white font-medium">Open Browse</a>
+            <a href="{{path "/browse"}}" class="inline-flex items-center px-3 py-1.5 border border-transparent rounded-md bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white font-medium">Open Browse</a>
             {{end}}
         </div>
     </header>
@@ -164,12 +164,12 @@
             <ul class="mt-1 space-y-1">
                 {{range .FailedRuns}}
                 <li class="text-red-800 dark:text-red-200">
-                    <a href="/inventories#run={{.CompositeID}}" class="font-medium underline underline-offset-2 hover:text-red-900 dark:hover:text-red-100">{{.SourceBucket}} / {{.Name}} · {{.RunLabel}}</a>
+                    <a href="{{path "/inventories"}}#run={{.CompositeID}}" class="font-medium underline underline-offset-2 hover:text-red-900 dark:hover:text-red-100">{{.SourceBucket}} / {{.Name}} · {{.RunLabel}}</a>
                     <span class="text-red-700 dark:text-red-300">{{.ErrorSummary}}</span>
                 </li>
                 {{end}}
             </ul>
-            {{if gt .MoreFailed 0}}<p class="mt-1"><a href="/inventories" class="text-red-800 dark:text-red-200 underline underline-offset-2">and {{.MoreFailed}} more</a></p>{{end}}
+            {{if gt .MoreFailed 0}}<p class="mt-1"><a href="{{path "/inventories"}}" class="text-red-800 dark:text-red-200 underline underline-offset-2">and {{.MoreFailed}} more</a></p>{{end}}
         </div>
         {{end}}
 
@@ -210,18 +210,18 @@
     <p class="text-red-700 dark:text-red-300">{{if .Loaded}}The newer run from {{.LatestDateH}} failed to load.{{else}}The latest run failed to load.{{end}} {{$r.ErrorSummary}}</p>
     <div class="flex flex-wrap items-center gap-3">
         <button type="button" id="dash-{{$id}}-load"
-                hx-post="/partials/discovered/{{$r.SourceBucket}}/{{$r.Name}}/{{$r.Run}}/load"
+                hx-post="{{path "/partials/discovered/"}}{{$r.SourceBucket}}/{{$r.Name}}/{{$r.Run}}/load"
                 hx-swap="none"
                 hx-disabled-elt="this"
                 class="inline-flex items-center px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white disabled:opacity-60">Retry</button>
-        <a href="/inventories#run={{$r.CompositeID}}" class="text-xs text-indigo-600 dark:text-indigo-400 hover:underline underline-offset-2">Details</a>
+        <a href="{{path "/inventories"}}#run={{$r.CompositeID}}" class="text-xs text-indigo-600 dark:text-indigo-400 hover:underline underline-offset-2">Details</a>
     </div>
 </div>
 {{else if and $r.Run $r.State.CanLoad}}
 <div class="flex flex-wrap items-center gap-3 text-sm">
     {{if .Loaded}}<p class="text-gray-600 dark:text-gray-300">A newer run from {{.LatestDateH}} is available.</p>{{end}}
     <button type="button" id="dash-{{$id}}-load"
-            hx-post="/partials/discovered/{{$r.SourceBucket}}/{{$r.Name}}/{{$r.Run}}/load"
+            hx-post="{{path "/partials/discovered/"}}{{$r.SourceBucket}}/{{$r.Name}}/{{$r.Run}}/load"
             hx-swap="none"
             hx-disabled-elt="this"
             class="inline-flex items-center px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white disabled:opacity-60">{{if .Loaded}}Load{{else}}Load latest run{{end}}</button>

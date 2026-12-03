@@ -114,7 +114,7 @@ func (h *Handlers) BrowsePage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) renderBrowsePage(w http.ResponseWriter, r *http.Request, opts browseViewOptions) {
-	groups := groupLoadedInventories(h.manager.List())
+	groups := groupLoadedInventories(h.manager.List(), h.base)
 	data := map[string]any{
 		"Title":           "Browse",
 		"InventoryGroups": groups,
@@ -132,7 +132,7 @@ func (h *Handlers) renderBrowsePage(w http.ResponseWriter, r *http.Request, opts
 		})
 		if err == nil {
 			level.QueryDurationH = humanfmt.Duration(time.Since(start))
-			finishBrowseHTML(&level, opts)
+			finishBrowseHTML(&level, opts, h.base)
 			data["InitialLevel"] = level
 			h.renderHTML(w, r, "browse.html", "failed to render browse page", data)
 
@@ -174,7 +174,7 @@ func (h *Handlers) renderBrowseLevelPartial(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	level.QueryDurationH = humanfmt.Duration(time.Since(start))
-	finishBrowseHTML(&level, opts)
+	finishBrowseHTML(&level, opts, h.base)
 	h.renderHTMLPartial(w, r, "browse_level.html", "failed to render browse level", level)
 }
 
@@ -189,11 +189,12 @@ func browseSortLabel(col string) string {
 
 // finishBrowseHTML sets what only the HTML views render: the level's
 // links, each row's formatted numbers and cost, and the link of each
-// row with children. The JSON API returns the numbers alone.
-func finishBrowseHTML(level *BrowseLevel, opts browseViewOptions) {
+// row with children, all under base. The JSON API returns the numbers
+// alone.
+func finishBrowseHTML(level *BrowseLevel, opts browseViewOptions, base templates.BasePath) {
 	q := levelQuery{
 		keep:     url.Values{"inventory_id": {string(opts.inventoryID)}},
-		path:     "/browse",
+		path:     base.Path("/browse"),
 		target:   "#browse-target",
 		prefix:   opts.prefix,
 		sortBy:   opts.sortBy,
@@ -215,7 +216,7 @@ func finishBrowseHTML(level *BrowseLevel, opts browseViewOptions) {
 			c.MonthlyCostFormatted = pricing.FormatCost(c.MonthlyCostMicrodollars)
 		}
 		if c.HasChildren {
-			c.Href = templates.BrowseLink(string(level.InventoryID), c.Prefix, pageSize)
+			c.Href = base.BrowseLink(string(level.InventoryID), c.Prefix, pageSize)
 		}
 	}
 }
@@ -486,14 +487,15 @@ func (h *Handlers) BrowseLevelAPI(w http.ResponseWriter, r *http.Request) {
 //
 // Composite IDs that don't split into the expected 3 parts (legacy
 // 2-part entries or hand-registered inventories) collapse into a
-// single "Other" group so they remain selectable.
-func groupLoadedInventories(all []inventory.Info) []BrowseInventoryGroup {
+// single "Other" group so they remain selectable. Each run's link is
+// under base.
+func groupLoadedInventories(all []inventory.Info, base templates.BasePath) []BrowseInventoryGroup {
 	groups := map[string]*BrowseInventoryGroup{}
 	for i := range all {
 		if all[i].State != inventory.StateLoaded {
 			continue
 		}
-		label, opt := splitForGroup(all[i])
+		label, opt := splitForGroup(all[i], base)
 		g, ok := groups[label]
 		if !ok {
 			g = &BrowseInventoryGroup{ConfigLabel: label}
@@ -515,8 +517,8 @@ func groupLoadedInventories(all []inventory.Info) []BrowseInventoryGroup {
 	return out
 }
 
-func splitForGroup(info inventory.Info) (string, BrowseInventoryOption) {
-	href := templates.BrowseLink(string(info.ID), "", "")
+func splitForGroup(info inventory.Info, base templates.BasePath) (string, BrowseInventoryOption) {
+	href := base.BrowseLink(string(info.ID), "", "")
 	if p := info.ID.Split(); p.OK {
 		config := p.Source + "/" + p.Inventory
 		run := humanfmt.RunTimestamp(p.Run)

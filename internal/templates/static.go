@@ -65,7 +65,7 @@ var assetVersions = sync.OnceValue(func() map[string]string {
 	return out
 })
 
-// assetURL is the URL of an embedded static asset, versioned by its
+// assetURL is the app path of an embedded static asset, versioned by its
 // content hash: a deploy that changes the asset changes its URL, so a
 // browser never pairs new pages with a cached old stylesheet or script,
 // and the server can let it cache each version for good.

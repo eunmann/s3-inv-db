@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
+	"github.com/eunmann/s3-inv-db/internal/templates"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
 )
@@ -96,19 +97,19 @@ func domID(s string) string {
 	return b.String()
 }
 
-func browseHref(id inventory.ID) string {
-	return "/browse?" + url.Values{"inventory_id": {string(id)}}.Encode()
+func browseHref(base templates.BasePath, id inventory.ID) string {
+	return base.Path("/browse?") + url.Values{"inventory_id": {string(id)}}.Encode()
 }
 
 // compareHref compares from with to; an empty to opens Compare with
 // only from chosen.
-func compareHref(from, to inventory.ID) string {
+func compareHref(base templates.BasePath, from, to inventory.ID) string {
 	q := url.Values{paramFrom: {string(from)}}
 	if to != "" {
 		q.Set(paramTo, string(to))
 	}
 
-	return "/compare?" + q.Encode()
+	return base.Path("/compare?") + q.Encode()
 }
 
 // sortRunsNewestFirst orders one configuration's runs newest first; run

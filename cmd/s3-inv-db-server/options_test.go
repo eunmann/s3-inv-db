@@ -163,6 +163,42 @@ func TestResolveRuntimeOptions_LevelCache(t *testing.T) {
 	}
 }
 
+// TestResolveRuntimeOptions_BasePath: --base-path wins over the file's
+// base_path, which wins over the default, the root.
+func TestResolveRuntimeOptions_BasePath(t *testing.T) {
+	str := func(s string) *string { return &s }
+	cases := []struct {
+		name string
+		args []string
+		file *appconfig.Config
+		want string
+	}{
+		{"default", nil, nil, ""},
+		{"file sets it", nil, &appconfig.Config{BasePath: str("/admin/inventory")}, "/admin/inventory"},
+		{"flag sets it", []string{"--base-path=/inv"}, nil, "/inv"},
+		{"flag over file", []string{"--base-path=/inv"}, &appconfig.Config{BasePath: str("/admin/inventory")}, "/inv"},
+		{"empty flag over file", []string{"--base-path="}, &appconfig.Config{BasePath: str("/admin/inventory")}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			f := defineFlags(fs)
+			if err := fs.Parse(c.args); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			explicit := map[string]bool{}
+			fs.Visit(func(fl *flag.Flag) { explicit[fl.Name] = true })
+			opts, err := resolveRuntimeOptions(f, c.file, explicit, zerolog.Nop())
+			if err != nil {
+				t.Fatalf("resolveRuntimeOptions: %v", err)
+			}
+			if opts.BasePath != c.want {
+				t.Errorf("BasePath = %q, want %q", opts.BasePath, c.want)
+			}
+		})
+	}
+}
+
 func TestResolveRuntimeOptions_LevelCacheRejectsBadSize(t *testing.T) {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	f := defineFlags(fs)

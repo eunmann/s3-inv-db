@@ -71,7 +71,19 @@ func noneMatch(fields []string, version string) bool {
 	return false
 }
 
-// setupRoutes configures all HTTP routes.
+// healthz is the liveness probe: independent of S3, discovery and
+// inventory state, so container orchestrators can tell the process is
+// up.
+func healthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok"))
+}
+
+// setupRoutes configures all HTTP routes: every route under the base
+// path, and /healthz at the root as well, so a load balancer's health
+// check needs no prefix.
 func (s *Server) setupRoutes() {
 	r := s.router
 
@@ -88,14 +100,21 @@ func (s *Server) setupRoutes() {
 	}
 	r.Use(sameOriginMiddleware)
 
-	// Liveness probe — independent of S3 / discovery / inventory state so
-	// container orchestrators can tell the process is up.
-	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
+	r.Get("/healthz", healthz)
+	if s.config.BasePath == "" {
+		s.appRoutes(r)
+
+		return
+	}
+	r.Route(s.config.BasePath, func(r chi.Router) {
+		r.Get("/healthz", healthz)
+		s.appRoutes(r)
 	})
+}
+
+// appRoutes registers the UI, API, static and metrics routes on r.
+func (s *Server) appRoutes(r chi.Router) {
+	base := templates.BasePath(s.config.BasePath)
 
 	// Embedded CSS and scripts; see staticAsset for caching.
 	r.Get("/static/tailwind.css", staticAsset("text/css; charset=utf-8", templates.TailwindCSS(), templates.AssetVersion("tailwind.css")))
@@ -111,7 +130,7 @@ func (s *Server) setupRoutes() {
 	r.Get("/help", s.handlers.HelpPage)
 	// /stats redirects to /browse so old bookmarks still resolve.
 	r.Get("/stats", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/browse", http.StatusMovedPermanently)
+		http.Redirect(w, r, base.Path("/browse"), http.StatusMovedPermanently)
 	})
 
 	// HTMX partials. Mutating partial routes return updated row HTML so

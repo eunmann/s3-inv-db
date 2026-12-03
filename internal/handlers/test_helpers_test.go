@@ -26,6 +26,13 @@ func newWiredHandlers(t *testing.T, mgr *inventory.Catalog, opts ...handlers.Opt
 // config store, for tests asserting on persisted configuration.
 func newWiredHandlersWithConfigs(tb testing.TB, mgr *inventory.Catalog, opts ...handlers.Option) (*handlers.Handlers, *inventory.ConfigStore) {
 	tb.Helper()
+
+	return newWiredHandlersAt(tb, "", mgr, opts...)
+}
+
+// newWiredHandlersAt is newWiredHandlersWithConfigs serving under base.
+func newWiredHandlersAt(tb testing.TB, base templates.BasePath, mgr *inventory.Catalog, opts ...handlers.Option) (*handlers.Handlers, *inventory.ConfigStore) {
+	tb.Helper()
 	db := dbtest.OpenMemDB(tb)
 	invStore, err := inventory.NewStore(db)
 	if err != nil {
@@ -37,7 +44,7 @@ func newWiredHandlersWithConfigs(tb testing.TB, mgr *inventory.Catalog, opts ...
 	} else {
 		mgr.AttachStoreForTest(invStore)
 	}
-	renderer, err := templates.New()
+	renderer, err := templates.New(templates.WithBasePath(base))
 	if err != nil {
 		tb.Fatalf("renderer: %v", err)
 	}
@@ -56,6 +63,6 @@ func newWiredHandlersWithConfigs(tb testing.TB, mgr *inventory.Catalog, opts ...
 			ConfigStore: configStore,
 			Tracker:     tracker,
 		},
-		opts...,
+		append([]handlers.Option{handlers.WithBasePath(base)}, opts...)...,
 	), configStore
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
+	"github.com/eunmann/s3-inv-db/internal/templates"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
@@ -44,6 +45,14 @@ type extraRun struct {
 // any extra runs.
 func newOverviewHandlers(t *testing.T, extra ...extraRun) *handlers.Handlers {
 	t.Helper()
+
+	return newOverviewHandlersAt(t, "", nil, extra...)
+}
+
+// newOverviewHandlersAt is newOverviewHandlers serving under base, with
+// opts.
+func newOverviewHandlersAt(t *testing.T, base templates.BasePath, opts []handlers.Option, extra ...extraRun) *handlers.Handlers {
+	t.Helper()
 	list := make([]inventory.Inventory, 0, len(overviewRuns)+len(extra))
 	for _, run := range overviewRuns {
 		list = append(list, inventory.Inventory{
@@ -62,9 +71,11 @@ func newOverviewHandlers(t *testing.T, extra ...extraRun) *handlers.Handlers {
 			registerCostIndex(t, mgr, e.inv.CompositeID(), e.objs)
 		}
 	}
-	h := newWiredHandlers(t, mgr,
+	opts = append([]handlers.Option{
 		handlers.WithDiscoverer(&fakeDiscoverer{listResp: list, bucket: "dst"}),
-		handlers.WithLoader(&fakeBuilder{}))
+		handlers.WithLoader(&fakeBuilder{}),
+	}, opts...)
+	h, _ := newWiredHandlersAt(t, base, mgr, opts...)
 	failed := runID(overviewRuns[3])
 	if err := mgr.Register(t.Context(), failed, "inv", "s3://dst/manifest.json"); err != nil {
 		t.Fatal(err)

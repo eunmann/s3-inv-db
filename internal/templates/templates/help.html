@@ -77,8 +77,8 @@
                 </p>
                 <p class="mt-3">To get started:</p>
                 <ol class="mt-2 list-decimal pl-5 space-y-1">
-                    <li>On the <a href="/" class="text-indigo-600 dark:text-indigo-400 hover:underline">Dashboard</a> or
-                        <a href="/inventories" class="text-indigo-600 dark:text-indigo-400 hover:underline">Inventories</a>, click
+                    <li>On the <a href="{{path "/"}}" class="text-indigo-600 dark:text-indigo-400 hover:underline">Dashboard</a> or
+                        <a href="{{path "/inventories"}}" class="text-indigo-600 dark:text-indigo-400 hover:underline">Inventories</a>, click
                         <strong>Load</strong> on a bucket's latest run. Building the index takes seconds to minutes.</li>
                     <li>Click <strong>Browse</strong> to see where the space is, largest folders first.</li>
                     <li>Load a second run of the same inventory and click <strong>Compare with previous</strong> to see what grew or shrank.</li>
@@ -92,7 +92,7 @@
                 <h2 class="text-2xl font-semibold text-gray-900 dark:text-gray-100 mb-3">Pages</h2>
 
                 <h3 id="p-dashboard" class="text-base font-semibold text-gray-900 dark:text-gray-100 mt-6 mb-2">
-                    <a href="/" class="hover:text-indigo-600 dark:hover:text-indigo-400">Dashboard</a>
+                    <a href="{{path "/"}}" class="hover:text-indigo-600 dark:hover:text-indigo-400">Dashboard</a>
                 </h3>
                 <p>
                     One card per inventory, bucket name first, showing its latest loaded run: objects, total size and
@@ -104,7 +104,7 @@
                 </p>
 
                 <h3 id="p-inventories" class="text-base font-semibold text-gray-900 dark:text-gray-100 mt-6 mb-2">
-                    <a href="/inventories" class="hover:text-indigo-600 dark:hover:text-indigo-400">Inventories</a>
+                    <a href="{{path "/inventories"}}" class="hover:text-indigo-600 dark:hover:text-indigo-400">Inventories</a>
                 </h3>
                 <p>
                     One card per inventory with its runs, newest first. The latest run and any run that is loaded,
@@ -117,7 +117,7 @@
                 </p>
 
                 <h3 id="p-browse" class="text-base font-semibold text-gray-900 dark:text-gray-100 mt-6 mb-2">
-                    <a href="/browse" class="hover:text-indigo-600 dark:hover:text-indigo-400">Browse</a>
+                    <a href="{{path "/browse"}}" class="hover:text-indigo-600 dark:hover:text-indigo-400">Browse</a>
                 </h3>
                 <p>
                     Explore one loaded run as a folder tree. The top shows the current prefix's size, objects and
@@ -128,7 +128,7 @@
                 </p>
 
                 <h3 id="p-compare" class="text-base font-semibold text-gray-900 dark:text-gray-100 mt-6 mb-2">
-                    <a href="/compare" class="hover:text-indigo-600 dark:hover:text-indigo-400">Compare</a>
+                    <a href="{{path "/compare"}}" class="hover:text-indigo-600 dark:hover:text-indigo-400">Compare</a>
                 </h3>
                 <p>
                     Put two loaded runs of the same inventory side by side. The top shows how much the size, the monthly
@@ -163,7 +163,7 @@
                 <h3 id="workflow-compare" class="text-base font-semibold text-gray-900 dark:text-gray-100 mt-6 mb-2">See what changed</h3>
                 <ol class="list-decimal pl-5 space-y-1.5">
                     <li>Load two runs of the same inventory, for example today's and last week's.</li>
-                    <li>Click <strong>Compare with previous</strong> on the newer run, or pick both runs on the <a href="/compare" class="text-indigo-600 dark:text-indigo-400 hover:underline">Compare</a> page.</li>
+                    <li>Click <strong>Compare with previous</strong> on the newer run, or pick both runs on the <a href="{{path "/compare"}}" class="text-indigo-600 dark:text-indigo-400 hover:underline">Compare</a> page.</li>
                     <li>The biggest changes are at the top. Click a prefix to see which of its children changed.</li>
                 </ol>
 

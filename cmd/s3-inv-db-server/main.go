@@ -70,6 +70,7 @@ type serverFlags struct {
 	queryBatchMax     *int
 	levelCache        *string
 	trustedProxies    *string
+	basePath          *string
 }
 
 func defineFlags(fs *flag.FlagSet) *serverFlags {
@@ -92,6 +93,7 @@ func defineFlags(fs *flag.FlagSet) *serverFlags {
 		queryBatchMax:     fs.Int("query-batch-max", 0, "max prefixes per batch stats request (0 = handler default)"),
 		levelCache:        fs.String("level-cache", "64MiB", "memory for the order of large browse/compare levels, so paging through one is O(page) (0 = off)"),
 		trustedProxies:    fs.String("trusted-proxies", "", "comma-separated CIDRs/IPs of reverse proxies whose X-Forwarded-For is trusted (default: none; the TCP peer is the client)"),
+		basePath:          fs.String("base-path", "", "URL prefix to serve every route under behind a reverse proxy, e.g. /admin/inventory (default: the root); /healthz also answers at the root"),
 	}
 }
 
@@ -135,6 +137,7 @@ func resolveRuntimeOptions(f *serverFlags, fileCfg *appconfig.Config, explicit m
 		QueryBatchMax:            appconfig.PickFile(*f.queryBatchMax, explicit["query-batch-max"], fileCfg, func(c *appconfig.Config) *int { return c.QueryBatchMax }),
 		LevelCacheBytes:          int64(min(levelCacheBytes, math.MaxInt64)),
 		TrustedProxies:           trustedProxies,
+		BasePath:                 appconfig.PickFile(*f.basePath, explicit["base-path"], fileCfg, func(c *appconfig.Config) *string { return c.BasePath }),
 		InventoryConfigs:         inventoryConfigsFromFile(fileCfg),
 		Logger:                   logger,
 	}, nil
