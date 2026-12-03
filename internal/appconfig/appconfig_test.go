@@ -45,6 +45,7 @@ func TestLoad_FullExample(t *testing.T) {
 		"max_index_disk": "200GB",
 		"max_concurrent_jobs": 2,
 		"auto_load_retention_default": 3,
+		"base_path": "/admin/inventory",
 		"inventories": [
 			{"source": "bkt", "name": "daily", "auto_load": true, "retention_count": 5}
 		]
@@ -61,6 +62,9 @@ func TestLoad_FullExample(t *testing.T) {
 	}
 	if cfg.MaxConcurrentJobs == nil || *cfg.MaxConcurrentJobs != 2 {
 		t.Errorf("MaxConcurrentJobs: %+v", cfg.MaxConcurrentJobs)
+	}
+	if cfg.BasePath == nil || *cfg.BasePath != "/admin/inventory" {
+		t.Errorf("BasePath: %+v", cfg.BasePath)
 	}
 	if len(cfg.Inventories) != 1 {
 		t.Fatalf("Inventories len = %d", len(cfg.Inventories))

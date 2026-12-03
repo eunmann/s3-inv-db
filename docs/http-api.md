@@ -11,6 +11,14 @@ exist, see [operations](operations.md).
 
 ## Routes
 
+Every route below is under `base_path`, which is empty unless set:
+with `base_path` `/admin/inventory`, the dashboard is
+`/admin/inventory/` and the job stream
+`/admin/inventory/api/jobs/stream`. `/healthz` also answers at the
+root. Links, redirects (`Location`) and htmx headers (`HX-Push-Url`,
+`HX-Replace-Url`) carry the prefix; scripts read it from the page's
+`<meta name="base-path">`.
+
 ### HTML pages
 
 | Route | Returns | Notes |
@@ -23,6 +31,7 @@ exist, see [operations](operations.md).
 | `GET /healthz` | text/plain `ok` | Liveness probe (no auth, no S3) |
 | `GET /static/tailwind.css` | text/css | Embedded compiled stylesheet, ETag-revalidated |
 | `GET /static/help.js` | application/javascript | Embedded help-page JS (TOC active-link + filter), ETag-revalidated |
+| `GET /static/live.js` | application/javascript | Embedded live job-update script, ETag-revalidated |
 | `GET /static/htmx.min.js` | application/javascript | Embedded htmx 1.9.10, so pages load no third-party script; ETag-revalidated |
 
 ### HTMX partials
@@ -120,4 +129,6 @@ key fully JSON-escaped.
 
 Mutating requests (POST / PUT / PATCH / DELETE) are rejected by a
 same-origin middleware if `Origin` or `Referer` doesn't match the
-request host. Reads are public.
+request host. Reads are public. A reverse proxy must forward the
+browser's `Host` unchanged (see
+[operations](operations.md#behind-a-reverse-proxy)).

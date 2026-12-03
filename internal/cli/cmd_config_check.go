@@ -76,6 +76,7 @@ func describeSetFields(c *appconfig.Config) map[string]any {
 	addIfSet(set, "build_event_log", c.BuildEventLog)
 	addIfSet(set, "query_batch_max", c.QueryBatchMax)
 	addIfSet(set, "level_cache", c.LevelCache)
+	addIfSet(set, "base_path", c.BasePath)
 	if len(c.Inventories) > 0 {
 		set["inventories"] = c.Inventories
 	}

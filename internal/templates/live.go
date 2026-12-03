@@ -121,14 +121,14 @@ type NavLink struct {
 	Page  string
 }
 
-// navLinks lists the primary navigation, in order.
-func navLinks() []NavLink {
+// navLinks lists the primary navigation under base, in order.
+func navLinks(base BasePath) []NavLink {
 	return []NavLink{
-		{Href: "/", Label: "Dashboard", Page: "Dashboard"},
-		{Href: "/inventories", Label: "Inventories", Page: "Inventories"},
-		{Href: "/browse", Label: "Browse", Page: "Browse"},
-		{Href: "/compare", Label: "Compare", Page: "Compare runs"},
-		{Href: "/help", Label: "Help", Page: "Help"},
+		{Href: base.Path("/"), Label: "Dashboard", Page: "Dashboard"},
+		{Href: base.Path("/inventories"), Label: "Inventories", Page: "Inventories"},
+		{Href: base.Path("/browse"), Label: "Browse", Page: "Browse"},
+		{Href: base.Path("/compare"), Label: "Compare", Page: "Compare runs"},
+		{Href: base.Path("/help"), Label: "Help", Page: "Help"},
 	}
 }
 

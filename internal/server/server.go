@@ -78,6 +78,12 @@ type Config struct {
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For
 	// entries determine the client IP. Empty: the TCP peer is the client.
 	TrustedProxies []netip.Prefix
+
+	// BasePath is the URL prefix every route is served under, such as
+	// "/admin/inventory" behind a reverse proxy; "" serves at the root.
+	// /healthz also answers at the root. New refuses a value
+	// templates.ParseBasePath rejects.
+	BasePath string
 }
 
 // DefaultDiscoveryRefreshInterval is the fallback cadence for the
@@ -88,6 +94,7 @@ const DefaultDiscoveryRefreshInterval = time.Minute
 // Server is the HTTP server.
 type Server struct {
 	config      Config
+	base        templates.BasePath
 	router      *chi.Mux
 	manager     *inventory.Catalog
 	invStore    *inventory.Store
@@ -109,12 +116,16 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.DB == nil {
 		return nil, errNoDB
 	}
+	base, err := templates.ParseBasePath(cfg.BasePath)
+	if err != nil {
+		return nil, fmt.Errorf("base_path: %w", err)
+	}
 	stores, err := newStores(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	renderer, err := templates.New()
+	renderer, err := templates.New(templates.WithBasePath(base))
 	if err != nil {
 		return nil, fmt.Errorf("create renderer: %w", err)
 	}
@@ -147,6 +158,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 
 	s := &Server{
 		config:      cfg,
+		base:        base,
 		router:      chi.NewRouter(),
 		manager:     stores.catalog,
 		invStore:    stores.inv,

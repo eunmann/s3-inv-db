@@ -82,6 +82,10 @@ type Handlers struct {
 	discoverer inventory.Discoverer
 	indexBldr  inventory.IndexBuilder
 
+	// base prefixes every URL the handlers build: links, redirects and
+	// htmx headers.
+	base templates.BasePath
+
 	// sseConnsByIP counts open SSE connections per remote IP. An entry is
 	// deleted when its count returns to zero so the map tracks only IPs
 	// with live streams; the mutex makes that delete atomic with a
@@ -310,6 +314,7 @@ func New(
 	h := &Handlers{
 		manager:     mgr,
 		renderer:    renderer,
+		base:        renderer.BasePath(),
 		priceTable:  priceTable,
 		prices:      pricing.Compile(priceTable),
 		levels:      inventory.NewLevelCache(DefaultLevelCacheBytes),

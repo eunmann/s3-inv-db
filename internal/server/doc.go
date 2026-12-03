@@ -39,12 +39,19 @@
 //
 // # Mounting under a prefix
 //
-// [Server.Router] returns the chi router so the server can be embedded
-// inside another HTTP application:
+// Set [Config.BasePath] to the prefix: the router then answers the
+// full paths under it, and every link, redirect and htmx header carries
+// it. [Server.Router] returns the chi router so the server can be
+// embedded inside another HTTP application, handed every path under the
+// prefix unchanged:
 //
 //	parent := chi.NewRouter()
 //	parent.Use(myAuthMiddleware)
-//	parent.Mount("/inv", srv.Router())
+//	parent.Handle("/inv", srv.Router())
+//	parent.Handle("/inv/*", srv.Router())
+//
+// chi's Mount strips the prefix before the router sees the path, so it
+// doesn't fit.
 //
 // # Configuration
 //

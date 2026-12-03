@@ -25,6 +25,37 @@ disk and memory, and what to watch. Settings are in
 There is no built-in authentication: put the server behind your own
 proxy or auth layer and list it in `trusted_proxies`.
 
+## Behind a reverse proxy
+
+- **At a sub-path.** To serve the server under a path of another site,
+  set `base_path` (`/admin/inventory`) and forward that path unchanged:
+  don't strip the prefix. Every page, partial, API route, the job
+  stream, `/static/*` and `/metrics` answer under it, and links,
+  redirects and htmx headers carry it. `/healthz` also answers at the
+  root, so a load balancer's or container's health check needs no
+  prefix.
+- **Keep `Host`.** A browser's POST, PUT, PATCH or DELETE is refused
+  (403) unless its `Origin`, or else `Referer`, names the request's
+  `Host`: the cross-site request forgery check. Forward the browser's
+  `Host` header unchanged. nginx replaces it unless told
+  `proxy_set_header Host $host;`.
+- **Client IP.** List the proxy in `trusted_proxies`, so logs and the
+  limit of 8 job streams per client IP use the client's address from
+  `X-Forwarded-For` rather than the proxy's.
+- **Streaming.** The job stream (`<base_path>/api/jobs/stream`) is
+  server-sent events with a comment every 15s. It sends
+  `X-Accel-Buffering: no`, which turns off nginx's buffering; other
+  proxies must not buffer `text/event-stream` responses or time out
+  reads in under 15s.
+
+```nginx
+location /admin/inventory/ {
+    proxy_pass http://s3-inv-db:8080;  # no URI: the path is passed as is
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
 ## Disk budget
 
 `max_index_disk` caps the bytes of loaded indexes; a fifth of it is

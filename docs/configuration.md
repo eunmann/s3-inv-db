@@ -10,8 +10,8 @@ the `Config` struct in
 then the file, then the default. Unknown keys are an error. Each binary
 ignores keys it doesn't use: the CLI reads only `verbose`,
 `pretty_logs`, `price_table` and `build_event_log`. Check a file with
-`s3-inv-db config-check --config <path>` (it doesn't parse sizes or
-durations; those fail at server start).
+`s3-inv-db config-check --config <path>` (it doesn't parse sizes,
+durations or `base_path`; those fail at server start).
 
 ```json
 {
@@ -48,6 +48,7 @@ durations; those fail at server start).
 | `query_batch_max` | `--query-batch-max` | `1000` | Most prefixes in one batch stats request. |
 | `level_cache` | `--level-cache` | `64MiB` | Memory for the full order of levels with 4096+ children, so paging through them reads only the page. `0` turns it off. |
 | `trusted_proxies` | `--trusted-proxies` | none | CIDRs or IPs whose `X-Forwarded-For` is believed; otherwise the client IP is the TCP peer. |
+| `base_path` | `--base-path` | empty (the root) | URL prefix every route is served under, for a reverse proxy that serves the server at a sub-path, e.g. `/admin/inventory`. `/` plus segments of letters, digits, `-`, `.`, `_` and `~`, with no trailing `/`; any other value refuses to start. `/healthz` also answers at the root. See [operations](operations.md#behind-a-reverse-proxy). |
 | `price_table` | `--price-table` | built-in us-east-1 | JSON price table for cost estimates (server and `query`). |
 | `build_event_log` | `--event-log` (`build`) | off | `s3-inv-db build` appends its events here as JSON lines. |
 | `verbose` | `--verbose` | `false` | Debug-level logs. |

@@ -49,6 +49,10 @@ type Config struct {
 	// is trusted and the client IP is the TCP peer address.
 	TrustedProxies []string `json:"trusted_proxies,omitempty"`
 
+	// BasePath is the URL prefix the server is served under behind a
+	// reverse proxy ("/admin/inventory"); the server validates it.
+	BasePath *string `json:"base_path,omitempty"`
+
 	Inventories []InventoryEntry `json:"inventories,omitempty"`
 }
 

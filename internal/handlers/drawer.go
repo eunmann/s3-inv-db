@@ -78,7 +78,7 @@ func (h *Handlers) RunDrawer(w http.ResponseWriter, r *http.Request) {
 	// of the open drawer, or reopening it from the URL's #run= on a
 	// reload, Back or Forward, asks with refresh=1.
 	if r.URL.Query().Get("refresh") == "" {
-		w.Header().Set("HX-Push-Url", "/inventories#run="+string(composite))
+		w.Header().Set("HX-Push-Url", h.base.Path("/inventories")+"#run="+string(composite))
 	}
 
 	view.LatestJob = h.latestJobOrNil(ctx, composite)
@@ -134,7 +134,7 @@ func (h *Handlers) RunDrawer(w http.ResponseWriter, r *http.Request) {
 // RunDrawerClose replaces the drawer's history entry rather than adding
 // one, so opening and closing it doesn't pile up entries for Back.
 func (h *Handlers) RunDrawerClose(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("HX-Replace-Url", "/inventories")
+	w.Header().Set("HX-Replace-Url", h.base.Path("/inventories"))
 	h.renderHTMLPartial(w, r, "run_drawer_closed.html", "render drawer closed", nil)
 }
 

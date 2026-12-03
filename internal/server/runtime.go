@@ -83,6 +83,10 @@ type RuntimeOptions struct {
 	// entries determine the client IP. Empty: the TCP peer is the client.
 	TrustedProxies []netip.Prefix
 
+	// BasePath is the URL prefix the server is served under; see
+	// Config.BasePath.
+	BasePath string
+
 	// InventoryConfigs declares per-configuration auto-load + retention
 	// settings to upsert at startup. Typically populated from the JSON
 	// config file.
@@ -191,6 +195,7 @@ func Bootstrap(ctx context.Context, opts RuntimeOptions) (*Server, func(), error
 		LevelCacheBytes:          opts.LevelCacheBytes,
 		ManagedConfigs:           managedConfigs(opts.InventoryConfigs),
 		TrustedProxies:           opts.TrustedProxies,
+		BasePath:                 opts.BasePath,
 	})
 	if err != nil {
 		cleanup()

@@ -160,27 +160,28 @@ func fastHxValsJSON(pairs []any) (string, bool) {
 // three encodes, empty values left out. Handlers set it per row as the
 // link's href and hx-get, so a table row costs no template func calls
 // for its link.
-func BrowseLink(inventoryID, prefix, pageSize string) string {
-	return linkURL("/browse", [][2]string{{"inventory_id", inventoryID}, {"page_size", pageSize}, {"prefix", prefix}})
+func (b BasePath) BrowseLink(inventoryID, prefix, pageSize string) string {
+	return linkURL(b, "/browse", [][2]string{{"inventory_id", inventoryID}, {"page_size", pageSize}, {"prefix", prefix}})
 }
 
 // CompareLink returns the URL of a compare drill-down link: what a
 // url.Values of from, to, prefix, pageSize and, when set,
 // show_unchanged=true encodes, empty values left out.
-func CompareLink(from, to, prefix, pageSize string, showUnchanged bool) string {
+func (b BasePath) CompareLink(from, to, prefix, pageSize string, showUnchanged bool) string {
 	show := ""
 	if showUnchanged {
 		show = "true"
 	}
 
-	return linkURL("/compare", [][2]string{{"from", from}, {"page_size", pageSize}, {"prefix", prefix}, {"show_unchanged", show}, {"to", to}})
+	return linkURL(b, "/compare", [][2]string{{"from", from}, {"page_size", pageSize}, {"prefix", prefix}, {"show_unchanged", show}, {"to", to}})
 }
 
-// linkURL builds path plus the query of kvs, which are in key order and
-// whose keys need no escaping; empty values are left out.
-func linkURL(path string, kvs [][2]string) string {
+// linkURL builds path under base plus the query of kvs, which are in key
+// order and whose keys need no escaping; empty values are left out.
+func linkURL(base BasePath, path string, kvs [][2]string) string {
 	var buf [256]byte
-	dst := append(buf[:0], path...)
+	dst := append(buf[:0], base...)
+	dst = append(dst, path...)
 	sep := byte('?')
 	for _, kv := range kvs {
 		if kv[1] == "" {

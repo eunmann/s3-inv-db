@@ -24,7 +24,7 @@
      data-job-id="{{if .LatestJob}}{{.LatestJob.ID}}{{end}}"
      data-job-state="{{if .LatestJob}}{{.LatestJob.State}}{{end}}"
      data-live-stage="{{if .LatestJob}}{{.LatestJob.Stage}}{{end}}"
-     hx-get="/partials/drawer/{{.CompositePath}}?refresh=1"
+     hx-get="{{path "/partials/drawer/"}}{{.CompositePath}}?refresh=1"
      hx-select="#run-drawer-body"
      hx-trigger="live-refresh{{if .Live}}, every 3s{{end}}"
      hx-sync="this:queue last"
@@ -38,7 +38,7 @@
             </div>
             <button type="button" id="drawer-close"
                     data-drawer-close
-                    hx-get="/partials/drawer-close"
+                    hx-get="{{path "/partials/drawer-close"}}"
                     hx-target="#run-drawer"
                     hx-swap="outerHTML"
                     aria-label="Close drawer"
@@ -168,7 +168,7 @@
         {{if $busy}}
             {{if .LatestJob}}
             <button type="button" id="drawer-cancel"
-                    hx-post="/api/jobs/{{.LatestJob.ID}}/cancel"
+                    hx-post="{{path "/api/jobs/"}}{{.LatestJob.ID}}/cancel"
                     hx-swap="none"
                     hx-disabled-elt="this"
                     class="inline-flex items-center px-2.5 py-1 rounded border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-60">
@@ -180,7 +180,7 @@
             <a href="{{$run.CompareHref}}" class="inline-flex items-center px-2.5 py-1 rounded border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">{{if $run.PrevLoaded}}Compare with previous{{else}}Compare{{end}}</a>
         {{else if and .LatestJob $run.CanRetry}}
             <button type="button" id="drawer-retry"
-                    hx-post="/api/jobs/{{.LatestJob.ID}}/retry"
+                    hx-post="{{path "/api/jobs/"}}{{.LatestJob.ID}}/retry"
                     hx-swap="none"
                     hx-disabled-elt="this"
                     class="inline-flex items-center px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white disabled:opacity-60">
@@ -188,7 +188,7 @@
             </button>
         {{else if and $run.Run $run.State.CanLoad}}
             <button type="button" id="drawer-load"
-                    hx-post="/partials/discovered/{{$run.SourceBucket}}/{{$run.Name}}/{{$run.Run}}/load"
+                    hx-post="{{path "/partials/discovered/"}}{{$run.SourceBucket}}/{{$run.Name}}/{{$run.Run}}/load"
                     hx-swap="none"
                     hx-disabled-elt="this"
                     class="inline-flex items-center px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white disabled:opacity-60">
@@ -199,7 +199,7 @@
         {{if and $run.State.IsLoaded (not $busy)}}
         <div class="flex items-center gap-4 text-xs">
             <button type="button" id="drawer-pin"
-                    hx-post="/partials/discovered/{{$run.SourceBucket}}/{{$run.Name}}/{{$run.Run}}/pin"
+                    hx-post="{{path "/partials/discovered/"}}{{$run.SourceBucket}}/{{$run.Name}}/{{$run.Run}}/pin"
                     {{if $run.Pinned}}hx-vals="{{hxValsJSON "pinned" "false"}}"{{else}}hx-vals="{{hxValsJSON "pinned" "true"}}"{{end}}
                     hx-swap="none"
                     hx-disabled-elt="this"
@@ -208,7 +208,7 @@
                 {{if $run.Pinned}}Unpin{{else}}Pin{{end}}
             </button>
             <button type="button" id="drawer-unload"
-                    hx-post="/partials/discovered/{{$run.SourceBucket}}/{{$run.Name}}/{{$run.Run}}/unload"
+                    hx-post="{{path "/partials/discovered/"}}{{$run.SourceBucket}}/{{$run.Name}}/{{$run.Run}}/unload"
                     hx-confirm="Unload this run? Its index is deleted from disk; loading it again rebuilds it."
                     hx-swap="none"
                     hx-disabled-elt="this"

@@ -266,10 +266,16 @@ type Renderer struct {
 	partials *template.Template
 	funcMap  template.FuncMap
 	now      func() time.Time
+	base     BasePath
 }
 
 // Option configures a Renderer at construction time.
 type Option func(*Renderer)
+
+// WithBasePath serves every URL the templates write under base.
+func WithBasePath(base BasePath) Option {
+	return func(r *Renderer) { r.base = base }
+}
 
 // New creates a new template renderer with the embedded templates parsed.
 // HTML hot-reload during local development is handled by Air watching
@@ -295,6 +301,7 @@ func (r *Renderer) buildFuncMap() template.FuncMap {
 	out := template.FuncMap{}
 	for _, sub := range []template.FuncMap{
 		r.formatFuncs(),
+		r.urlFuncs(),
 		stateFuncs(),
 		compareFuncs(),
 		arithFuncs(),
@@ -306,21 +313,23 @@ func (r *Renderer) buildFuncMap() template.FuncMap {
 	return out
 }
 
-// FuncMap returns a default-clock function map. Kept for tests and
-// callers that don't need the time-injection plumbing.
+// FuncMap returns a default-clock, root-served function map. Kept for
+// tests and callers that don't need the time-injection plumbing.
 func FuncMap() template.FuncMap {
-	out := template.FuncMap{}
-	for _, sub := range []template.FuncMap{
-		(&Renderer{now: time.Now}).formatFuncs(),
-		stateFuncs(),
-		compareFuncs(),
-		arithFuncs(),
-		htmxFuncs(),
-	} {
-		maps.Copy(out, sub)
-	}
+	return (&Renderer{now: time.Now}).buildFuncMap()
+}
 
-	return out
+// urlFuncs build every URL a template writes, under the renderer's base
+// path. Templates write a literal app path as {{path "/browse"}}.
+func (r *Renderer) urlFuncs() template.FuncMap {
+	base := r.base
+
+	return template.FuncMap{
+		"path":     base.Path,
+		"basePath": func() string { return string(base) },
+		"assetURL": func(name string) string { return base.Path(assetURL(name)) },
+		"navLinks": func() []NavLink { return navLinks(base) },
+	}
 }
 
 // formatFuncs covers byte / count / time / cost / tier label
@@ -367,8 +376,6 @@ func stateFuncs() template.FuncMap {
 		"elapsedSince":     elapsedSince,
 		"liveSegments":     liveSegments,
 		"rfc3339":          rfc3339,
-		"assetURL":         assetURL,
-		"navLinks":         navLinks,
 		"stateClass": func(state string) string {
 			switch state {
 			case stateLoaded:
@@ -609,6 +616,9 @@ func readDirFiles(src fs.FS, dir string, basenameKey bool) (map[string]string, e
 
 	return out, nil
 }
+
+// BasePath is the URL prefix the templates write every URL under.
+func (r *Renderer) BasePath() BasePath { return r.base }
 
 // Render renders a full page template.
 func (r *Renderer) Render(w io.Writer, name string, data any) error {

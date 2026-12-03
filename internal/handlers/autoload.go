@@ -78,7 +78,7 @@ func (h *Handlers) SetAutoLoadConfigAPI(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if formNavigation(r) {
-		http.Redirect(w, r, "/inventories", http.StatusSeeOther)
+		http.Redirect(w, r, h.base.Path("/inventories"), http.StatusSeeOther)
 
 		return
 	}
