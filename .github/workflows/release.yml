@@ -79,8 +79,18 @@ jobs:
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "ref '$REF' did not resolve to a commit"
           echo "ref $REF is $sha"
 
-          tags=$(gh api "repos/$REPO/git/matching-refs/tags/$VERSION" --jq '.[].ref')
-          if grep -qxF "refs/tags/$VERSION" <<<"$tags"; then fail "tag $VERSION already exists"; fi
+          for tag in "$VERSION" "client/$VERSION"; do
+            tags=$(gh api "repos/$REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+            if grep -qxF "refs/tags/$tag" <<<"$tags"; then fail "tag $tag already exists"; fi
+          done
+
+          # The root module requires the client module at the version
+          # being released, so a caller of both resolves this release's
+          # client.
+          gh api -H "Accept: application/vnd.github.raw+json""repos/$REPO/contents/go.mod?ref=$sha" > "$RUNNER_TEMP/go.mod"
+          required=$(sed -nE 's#^[[:space:]]*(require[[:space:]]+)?github\.com/eunmann/s3-inv-db/client[[:space:]]+(v[^[:space:]]+).*#\2#p' "$RUNNER_TEMP/go.mod")
+          [ "$required" = "$VERSION" ] ||
+            fail "go.mod requires github.com/eunmann/s3-inv-db/client '${required:-nothing}', not $VERSION: set the requirement to $VERSION in the PR that prepares the release"
 
           on_main=$(gh api "repos/$REPO/compare/$sha...main" --jq .status)
           [[ "$on_main" == identical || "$on_main" == ahead ]] || fail "$sha is not on main"
@@ -114,6 +124,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Release $VERSION"
+            echo "- tags: \`$VERSION\` and \`client/$VERSION\`"
             echo "- commit: \`$sha\` ($date), squash merge of #$pr"
             echo "- PR Validation passed on head \`$head\`"
             echo "- pre-release: $prerelease, dry run: $DRY_RUN"
@@ -307,8 +318,10 @@ jobs:
         run: sha256sum --check --strict SHA256SUMS
       # The tag is created by the release, at the validated commit, only
       # now that every artifact exists. gh uploads the assets to a draft
-      # and publishes it last, so a failed upload leaves no tag.
-      - name: Create the tag and release
+      # and publishes it last, so a failed upload leaves no tag. The
+      # client module's tag follows at the same commit, so a client
+      # version is never published for a release that failed.
+      - name: Create the tags and release
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -318,8 +331,10 @@ jobs:
           PRERELEASE: ${{ needs.validate.outputs.prerelease }}
         run: |
           set -euo pipefail
-          tags=$(gh api "repos/$REPO/git/matching-refs/tags/$VERSION" --jq '.[].ref')
-          if grep -qxF "refs/tags/$VERSION" <<<"$tags"; then echo "::error::tag $VERSION already exists"; exit 1; fi
+          for tag in "$VERSION" "client/$VERSION"; do
+            tags=$(gh api "repos/$REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+            if grep -qxF "refs/tags/$tag" <<<"$tags"; then echo "::error::tag $tag already exists"; exit 1; fi
+          done
           args=(--repo "$REPO" --target "$SHA" --title "$VERSION" --generate-notes)
           if [ -n "$NOTES" ]; then
             printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
@@ -327,3 +342,4 @@ jobs:
           fi
           if [ "$PRERELEASE" = true ]; then args+=(--prerelease); fi
           gh release create "$VERSION" "${args[@]}" dist/*.tar.gz dist/SHA256SUMS
+          gh api "repos/$REPO/git/refs" -f ref="refs/tags/client/$VERSION" -f sha="$SHA" --silent
