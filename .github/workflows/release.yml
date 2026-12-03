@@ -87,7 +87,7 @@ jobs:
           # The root module requires the client module at the version
           # being released, so a caller of both resolves this release's
           # client.
-          gh api -H "Accept: application/vnd.github.raw+json""repos/$REPO/contents/go.mod?ref=$sha" > "$RUNNER_TEMP/go.mod"
+          gh api -H "Accept: application/vnd.github.raw+json" "repos/$REPO/contents/go.mod?ref=$sha" > "$RUNNER_TEMP/go.mod"
           required=$(sed -nE 's#^[[:space:]]*(require[[:space:]]+)?github\.com/eunmann/s3-inv-db/client[[:space:]]+(v[^[:space:]]+).*#\2#p' "$RUNNER_TEMP/go.mod")
           [ "$required" = "$VERSION" ] ||
             fail "go.mod requires github.com/eunmann/s3-inv-db/client '${required:-nothing}', not $VERSION: set the requirement to $VERSION in the PR that prepares the release"
