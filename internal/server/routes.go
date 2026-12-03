@@ -101,12 +101,12 @@ func (s *Server) setupRoutes() {
 	r.Use(sameOriginMiddleware)
 
 	r.Get("/healthz", healthz)
-	if s.config.BasePath == "" {
+	if s.base == "" {
 		s.appRoutes(r)
 
 		return
 	}
-	r.Route(s.config.BasePath, func(r chi.Router) {
+	r.Route(string(s.base), func(r chi.Router) {
 		r.Get("/healthz", healthz)
 		s.appRoutes(r)
 	})
@@ -114,8 +114,6 @@ func (s *Server) setupRoutes() {
 
 // appRoutes registers the UI, API, static and metrics routes on r.
 func (s *Server) appRoutes(r chi.Router) {
-	base := templates.BasePath(s.config.BasePath)
-
 	// Embedded CSS and scripts; see staticAsset for caching.
 	r.Get("/static/tailwind.css", staticAsset("text/css; charset=utf-8", templates.TailwindCSS(), templates.AssetVersion("tailwind.css")))
 	r.Get("/static/help.js", staticAsset("application/javascript; charset=utf-8", templates.HelpJS(), templates.AssetVersion("help.js")))
@@ -130,7 +128,7 @@ func (s *Server) appRoutes(r chi.Router) {
 	r.Get("/help", s.handlers.HelpPage)
 	// /stats redirects to /browse so old bookmarks still resolve.
 	r.Get("/stats", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, base.Path("/browse"), http.StatusMovedPermanently)
+		http.Redirect(w, r, s.base.Path("/browse"), http.StatusMovedPermanently)
 	})
 
 	// HTMX partials. Mutating partial routes return updated row HTML so

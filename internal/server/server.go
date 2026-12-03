@@ -94,6 +94,7 @@ const DefaultDiscoveryRefreshInterval = time.Minute
 // Server is the HTTP server.
 type Server struct {
 	config      Config
+	base        templates.BasePath
 	router      *chi.Mux
 	manager     *inventory.Catalog
 	invStore    *inventory.Store
@@ -151,12 +152,13 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 			ConfigStore: stores.config,
 			Tracker:     tracker,
 		},
-		buildHandlerOptions(cfg, base, discovery, bldr)...,
+		buildHandlerOptions(cfg, discovery, bldr)...,
 	)
 	cfg.Logger.Info().Int64("level_cache_bytes", h.LevelCacheBytes()).Msg("level cache configured")
 
 	s := &Server{
 		config:      cfg,
+		base:        base,
 		router:      chi.NewRouter(),
 		manager:     stores.catalog,
 		invStore:    stores.inv,
@@ -263,7 +265,7 @@ func newDiscovery(cfg Config, stores serverStores, gate *loadcontrol.Gate, wirin
 	return disc, wiring.Loader
 }
 
-func buildHandlerOptions(cfg Config, base templates.BasePath, discovery *inventory.Discovery, bldr *loader.Loader) []handlers.Option {
+func buildHandlerOptions(cfg Config, discovery *inventory.Discovery, bldr *loader.Loader) []handlers.Option {
 	refreshInterval := cfg.DiscoveryRefreshInterval
 	if refreshInterval <= 0 {
 		refreshInterval = DefaultDiscoveryRefreshInterval
@@ -271,7 +273,6 @@ func buildHandlerOptions(cfg Config, base templates.BasePath, discovery *invento
 	hopts := []handlers.Option{
 		handlers.WithDiscovery(discovery),
 		handlers.WithDiscoveryRefreshInterval(refreshInterval),
-		handlers.WithBasePath(base),
 	}
 	addIf := func(cond bool, opts ...handlers.Option) {
 		if cond {

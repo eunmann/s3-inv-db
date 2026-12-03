@@ -143,12 +143,6 @@ func WithS3Source(uri string) Option {
 	return func(h *Handlers) { h.s3SourceURI = uri }
 }
 
-// WithBasePath sets the URL prefix the server is served under; pair it
-// with the renderer's templates.WithBasePath.
-func WithBasePath(base templates.BasePath) Option {
-	return func(h *Handlers) { h.base = base }
-}
-
 // WithManagedConfigs sets which configuration settings the config file
 // manages: the UI and API show them but refuse to change them.
 func WithManagedConfigs(m inventory.ManagedConfigs) Option {
@@ -320,6 +314,7 @@ func New(
 	h := &Handlers{
 		manager:     mgr,
 		renderer:    renderer,
+		base:        renderer.BasePath(),
 		priceTable:  priceTable,
 		prices:      pricing.Compile(priceTable),
 		levels:      inventory.NewLevelCache(DefaultLevelCacheBytes),

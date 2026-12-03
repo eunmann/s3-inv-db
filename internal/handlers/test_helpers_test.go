@@ -63,6 +63,6 @@ func newWiredHandlersAt(tb testing.TB, base templates.BasePath, mgr *inventory.C
 			ConfigStore: configStore,
 			Tracker:     tracker,
 		},
-		append([]handlers.Option{handlers.WithBasePath(base)}, opts...)...,
+		opts...,
 	), configStore
 }

@@ -617,6 +617,9 @@ func readDirFiles(src fs.FS, dir string, basenameKey bool) (map[string]string, e
 	return out, nil
 }
 
+// BasePath is the URL prefix the templates write every URL under.
+func (r *Renderer) BasePath() BasePath { return r.base }
+
 // Render renders a full page template.
 func (r *Renderer) Render(w io.Writer, name string, data any) error {
 	t, ok := r.pages[name]
