@@ -5,8 +5,8 @@ built index. Other `pkg/*` packages (`format`, `extsort`, `s3fetch`,
 …) are importable but their surfaces target the internal build
 pipeline rather than third-party callers — expect churn.
 
-The HTTP server lives in `internal/server` and is not currently
-importable.
+The HTTP server lives in `internal/server` and is not importable. To
+call a running server from Go, use the [Go client](client.md).
 
 For the full signature surface use `go doc` or
 [pkg.go.dev](https://pkg.go.dev/github.com/eunmann/s3-inv-db/pkg/indexread).

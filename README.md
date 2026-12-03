@@ -67,8 +67,8 @@ Estimated monthly cost:
 - [How it works](docs/how-it-works.md): the build, the queries and the data structures behind them.
 - [Operations](docs/operations.md): running the server: disk and memory budgets, monitoring.
 - Reference: [configuration](docs/configuration.md), [CLI](docs/cli.md),
-  [HTTP API](docs/http-api.md), [Go library](docs/library-api.md),
-  [index format](docs/index-format.md).
+  [HTTP API](docs/http-api.md), [Go client](docs/client.md),
+  [Go library](docs/library-api.md), [index format](docs/index-format.md).
 - Contributing: [development](docs/dev.md), [seeding](docs/seeding.md),
   [releasing](docs/releasing.md), [benchmarks](bench/README.md).
 

@@ -5,8 +5,8 @@ Releases are published only by the `Release` workflow
 dispatched by hand. Pushing a tag releases nothing.
 
 A release is two Go modules at one commit: the server (`vX.Y.Z`) and
-the Go client (`client/vX.Y.Z`, the tag Go uses for the module in
-`client/`).
+the [Go client](client.md) (`client/vX.Y.Z`, the tag Go uses for the
+module in `client/`).
 
 ## Prepare: the client requirement
 

@@ -48,6 +48,9 @@ These mutate state and return HTML for the swapped row.
 
 ### JSON APIs
 
+A Go program can call these routes with the [Go client](client.md),
+which owns their request and response types.
+
 Read-only:
 
 | Route | Notes |
@@ -77,7 +80,8 @@ Mutating:
 | `/api/inventories/{id}/pin` | POST | Toggle pin state (`pinned=true|false`); pinned runs are never auto-evicted |
 | `/api/configurations/{src}/{name}/auto-load` | POST | Set auto-load + retention for a configuration (`auto_load=on|off`, `retention=N`). **409** when the request changes a setting the config file's `inventories[]` entry sets. Returns JSON, except a non-htmx request whose `Accept` includes `text/html` (a script-free form submit) gets a 303 to `/inventories` on success and a plain-text error otherwise |
 | `/api/indexes/refresh` | POST | List the inventory or index source now and start an auto-load poll, instead of waiting for the next interval. Returns `{"auto_load": bool}`, plus `HX-Refresh: true` for an htmx request (the inventories page's Refresh); 503 with no source configured |
-| `/api/jobs/{id}/cancel` | POST | Cancel an in-flight job |
+| `/api/jobs/{id}/cancel` | POST | Cancel an in-flight job: **202**, or 404 when it is no longer running |
+| `/api/jobs/{id}/retry` | POST | Start a new build of a failed or cancelled build job's run: **202**; 404 for no such job, 409 for a job that isn't a failed or cancelled build. The job routes answer errors in plain text |
 
 ### Server-Sent Events
 
@@ -100,8 +104,9 @@ client IP (429 past that).
 
 ## Typed identifiers
 
-Two named string types flow through the API for compile-time safety
-on the Go side; both serialise as plain JSON strings.
+Two named string types carry identifiers through the server for
+compile-time safety; the JSON and the Go client carry both as plain
+strings.
 
 - `inventory.ID` — `<source-bucket>/<inventory-name>/<run-timestamp>`,
   primary key for one inventory run. As `{id}` in a path it is one
