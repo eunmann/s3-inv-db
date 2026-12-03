@@ -6,9 +6,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
+	"github.com/eunmann/s3-inv-db/internal/inventory"
+	"github.com/eunmann/s3-inv-db/internal/jobs"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/pricing"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
@@ -129,6 +132,50 @@ func TestSummaryAPI_MatchesDashboard(t *testing.T) {
 	}
 	if got := squash(doc.Find(`dt:contains("Index disk")`).Next().Text()); got != humanfmt.BytesUint64(st.Disk.UsedBytes) {
 		t.Errorf("dashboard index disk %q, summary %d bytes", got, st.Disk.UsedBytes)
+	}
+}
+
+// TestSummaryAPI_LatestStatesAndUnpricedChange: a configuration's
+// latest run reads building while its build runs and failed once it
+// fails, and a change from a run without storage-class data to a priced
+// one has a null cost change.
+func TestSummaryAPI_LatestStatesAndUnpricedChange(t *testing.T) {
+	run := func(bucket, name, run string) inventory.Inventory {
+		return inventory.Inventory{SourceBucket: bucket, Name: name, Run: run, ManifestKey: bucket + "/" + name + "/" + run + "/manifest.json"}
+	}
+	building, failed := run("bld", "nightly", "2026-10-20T03-00Z"), run("bad", "hourly", "2026-10-20T03-00Z")
+	priced, unpriced := run("mix", "monthly", "2026-10-20T03-00Z"), run("mix", "monthly", "2026-10-19T03-00Z")
+	h := newOverviewHandlers(t,
+		extraRun{inv: building}, extraRun{inv: failed},
+		extraRun{inv: priced, objs: []costObj{{"a/x", gib, tiers.Standard}}}, extraRun{inv: unpriced})
+	registerCostIndex(t, h.ManagerForTest(), unpriced.CompositeID(), nil)
+	for _, job := range []jobs.Job{
+		{ID: "job-building", InventoryID: building.CompositeID(), Kind: jobs.KindBuild, State: jobs.StateRunning, Stage: "downloading", StartedAt: time.Now()},
+		{ID: "job-failed-latest", InventoryID: failed.CompositeID(), Kind: jobs.KindBuild, State: jobs.StateFailed, Error: missingChunkErr, StartedAt: time.Unix(5, 0), FinishedAt: time.Unix(10, 0)},
+	} {
+		if err := h.ManagerForTest().Register(t.Context(), job.InventoryID, "inv", "s3://dst/manifest.json"); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.JobStoreForTest().Upsert(t.Context(), job); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	configs := map[string]handlers.SummaryConfiguration{}
+	for _, c := range decodeSummary(t, getSummary(t, h)).Configurations {
+		configs[c.SourceBucket+"/"+c.Name] = c
+	}
+	for name, want := range map[string]string{"bld/nightly": "building", "bad/hourly": "failed"} {
+		if latest := configs[name].Latest; latest == nil || latest.State != want {
+			t.Errorf("%s latest %+v, want state %s", name, latest, want)
+		}
+	}
+	mix := configs["mix/monthly"].Loaded
+	if mix == nil || mix.MonthlyCostMicrodollars == nil || mix.Change == nil || mix.Change.SinceRun != unpriced.Run {
+		t.Fatalf("mix/monthly loaded %+v, want the priced run with a change since the unpriced one", mix)
+	}
+	if c := mix.Change.CostDeltaMicrodollars; c != nil {
+		t.Errorf("cost change %d, want null: the older run has no storage-class data", *c)
 	}
 }
 
