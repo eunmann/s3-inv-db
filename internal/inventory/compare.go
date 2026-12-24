@@ -231,18 +231,10 @@ type comparedLevel struct {
 
 // CompareLevel compares two indexes at one prefix and returns the
 // self-delta plus the requested page of children present in either side.
-// Both child lists are walked in place and merged into one slim row per
-// child, so the cost of a page view does not include building a string,
-// tier map or stats copy per child. Cost prices every child only when
-// sorting by cost.
-func CompareLevel(a, b *indexread.Index, prefix string, q CompareQuery, cost CompareCostFunc) (CompareLevelData, error) {
-	return (*LevelCache)(nil).CompareLevel(a, b, prefix, q, cost)
-}
-
-// CompareLevel is the package CompareLevel, keeping a large level's
-// merged rows and each order of them viewed (see LevelCache): both
-// indexes' children are read once per level, and a view of an order seen
-// before is O(log n + page).
+// A large level's merged rows and each order of them viewed are kept (see
+// LevelCache): both indexes' children are read once per level, and a view
+// of an order seen before is O(log n + page). Cost prices every child
+// only when sorting by cost.
 func (c *LevelCache) CompareLevel(a, b *indexread.Index, prefix string, q CompareQuery, cost CompareCostFunc) (CompareLevelData, error) {
 	posA, okA := a.Lookup(prefix)
 	posB, okB := b.Lookup(prefix)
