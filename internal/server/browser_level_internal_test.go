@@ -140,8 +140,6 @@ func TestBrowser_FocusFollowsTheLevel(t *testing.T) {
 	}
 }
 
-// Back with the server gone is the browser's own error, not a page that
-// silently stays where it was.
 // TestBrowser_BreadcrumbOpensTheWholeLevel: the title and totals follow a
 // breadcrumb, not only the children.
 func TestBrowser_BreadcrumbOpensTheWholeLevel(t *testing.T) {
@@ -157,6 +155,8 @@ func TestBrowser_BreadcrumbOpensTheWholeLevel(t *testing.T) {
 	}
 }
 
+// Back with the server gone is the browser's own error, not a page that
+// silently stays where it was.
 func TestBrowser_BackReportsAnUnreachableServer(t *testing.T) {
 	u := levelServer(t, wideObjects())
 	tb := newTab(t)

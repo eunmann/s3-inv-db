@@ -5,7 +5,7 @@
 {{if .Rows}}
 <section class="hero t" aria-label="Total">
     {{- with .Total}}
-    {{if .CostKnown}}<span><b>{{.CostH.HTML}}</b> est./mo{{with .NoCost}} <span class="m">without {{plural . "inventory" "inventories"}} whose cost is unknown</span>{{end}}{{with .Change}}{{template "since" .Cost}} <span class="m">since the runs before</span>{{end}}</span>{{end}}
+    {{if .CostKnown}}<span><b>{{.CostH.HTML}}</b> est./mo{{with .Change}}{{template "since" .Cost}}{{if .Cost.By}} <span class="m">since the runs before</span>{{end}}{{end}}{{with .NoCost}} <span class="m">without {{plural . "inventory" "inventories"}} whose cost is unknown</span>{{end}}</span>{{end}}
     <span><b>{{.SizeH.HTML}}</b>{{with .Change}}{{template "since" .Size}}{{end}}</span>
     {{end}}
     <span class="m">{{.Scope}}</span>

@@ -184,8 +184,6 @@ func TestResolveRuntimeOptions_LevelCache(t *testing.T) {
 	}
 }
 
-// TestResolveRuntimeOptions_BasePath: --base-path wins over the file's
-// base_path, which wins over the default, the root.
 // Unset stays unset, so the server can turn auto-load on with a disk cap.
 func TestResolveRuntimeOptions_AutoLoad(t *testing.T) {
 	on, off := &appconfig.Config{AutoLoad: new(true)}, &appconfig.Config{AutoLoad: new(false)}
@@ -222,6 +220,8 @@ func TestResolveRuntimeOptions_AutoLoad(t *testing.T) {
 	}
 }
 
+// TestResolveRuntimeOptions_BasePath: --base-path wins over the file's
+// base_path, which wins over the default, the root.
 func TestResolveRuntimeOptions_BasePath(t *testing.T) {
 	str := func(s string) *string { return &s }
 	cases := []struct {

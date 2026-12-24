@@ -209,3 +209,24 @@ func BenchmarkOverview(b *testing.B) {
 		}
 	}
 }
+
+// TestOverview_TotalWithUnknownCost: the total costs what is known, says
+// what it leaves out, and mentions no change where it knows of none.
+func TestOverview_TotalWithUnknownCost(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	t.Cleanup(func() { _ = mgr.Close() })
+	for id, classes := range map[inventory.ID]bool{
+		"a/inv/2026-10-02T00-00Z": true,
+		"b/inv/2026-10-01T00-00Z": false,
+		"b/inv/2026-10-02T00-00Z": false,
+	} {
+		dir := buildTestIndex(t, []costObj{{"x", 100 * gib, tiers.Standard}}, classes)
+		if err := mgr.Hydrate(t.Context(), inventory.Info{ID: id, State: inventory.StateLoaded}, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := squash(visibleText(getOverview(t, newWiredHandlers(t, mgr)).Find(".hero")))
+	if want := "$2.30 est./mo without 1 inventory whose cost is unknown 200.00 GiB"; !strings.HasPrefix(got, want) {
+		t.Errorf("total %q, want %q", got, want)
+	}
+}
