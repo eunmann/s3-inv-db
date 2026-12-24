@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"unsafe"
@@ -221,12 +222,35 @@ type compareRow struct {
 	status     CompareStatus
 }
 
+// packedRow is a compareRow as kept for a whole level: positions as
+// offsets into each side's span of children, absentChild when missing.
+type packedRow struct {
+	a, b   uint32
+	status CompareStatus
+}
+
+const absentChild = math.MaxUint32
+
 // comparedLevel is every child of a level in name order, whatever order
 // or filter a view asks for.
 type comparedLevel struct {
-	rows             []compareRow
+	rows             []packedRow
+	loA, loB         uint64 // each side's first child
 	counts           CompareStatusCounts
 	directA, directB indexread.Direct
+}
+
+func (l *comparedLevel) row(i uint32) compareRow {
+	p := l.rows[i]
+	r := compareRow{status: p.status, inA: p.a != absentChild, inB: p.b != absentChild}
+	if r.inA {
+		r.posA = l.loA + uint64(p.a)
+	}
+	if r.inB {
+		r.posB = l.loB + uint64(p.b)
+	}
+
+	return r
 }
 
 // CompareLevel compares two indexes at one prefix and returns the
@@ -253,12 +277,12 @@ func (c *LevelCache) CompareLevel(a, b *indexread.Index, prefix string, q Compar
 			return nil, err
 		}
 
-		return &levelEntry{compared: l, children: len(l.rows), bytes: int64(cap(l.rows)) * int64(unsafe.Sizeof(compareRow{}))}, nil
+		return &levelEntry{compared: l, children: len(l.rows), bytes: int64(cap(l.rows)) * int64(unsafe.Sizeof(packedRow{}))}, nil
 	})
 	if err != nil {
 		return out, err
 	}
-	rows := level.compared.rows
+	compared := level.compared
 	out.Counts = level.compared.counts
 	out.DirectA, out.DirectB = level.compared.directA, level.compared.directB
 	if cost == nil {
@@ -267,9 +291,9 @@ func (c *LevelCache) CompareLevel(a, b *indexread.Index, prefix string, q Compar
 
 	key.view, key.sortBy, key.dir, key.hideUnchanged = viewCompareOrder, q.SortBy, q.Dir, q.HideUnchanged
 	ordered, err := c.level(key, func() (*levelEntry, error) {
-		order := compareOrder(a, b, rows, q, cost)
+		order := compareOrder(a, b, compared, q, cost)
 
-		return &levelEntry{order: order, children: len(rows), bytes: int64(cap(order)) * int64(unsafe.Sizeof(order[0]))}, nil
+		return &levelEntry{order: order, children: len(compared.rows), bytes: int64(cap(order)) * int64(unsafe.Sizeof(order[0]))}, nil
 	})
 	if err != nil {
 		return out, err
@@ -280,7 +304,8 @@ func (c *LevelCache) CompareLevel(a, b *indexread.Index, prefix string, q Compar
 	if p := out.Pagination; p.FirstRow > 0 {
 		out.Children = make([]CompareChild, 0, p.LastRow-p.FirstRow+1)
 		for _, i := range ordered.order[p.FirstRow-1 : p.LastRow] {
-			child, err := buildCompareChild(a, b, &rows[i], cost)
+			row := compared.row(i)
+			child, err := buildCompareChild(a, b, &row, cost)
 			if err != nil {
 				return out, err
 			}
@@ -348,13 +373,18 @@ func childSpan(idx *indexread.Index, parent uint64, ok bool) (format.Span, error
 	return span, nil
 }
 
+func addStats(sum *indexread.Stats, st indexread.Stats) {
+	sum.ObjectCount += st.ObjectCount
+	sum.TotalBytes += st.TotalBytes
+}
+
 // directObjects is parent's direct objects, none when the prefix is
-// missing on that side.
-func directObjects(idx *indexread.Index, parent uint64, ok bool) (indexread.Direct, error) {
+// missing on that side; children is its children's stats added up.
+func directObjects(idx *indexread.Index, parent uint64, ok bool, children indexread.Stats) (indexread.Direct, error) {
 	if !ok {
 		return indexread.Direct{}, nil
 	}
-	d, err := idx.DirectObjects(parent)
+	d, err := idx.DirectObjectsBeside(parent, children)
 	if err != nil {
 		return indexread.Direct{}, fmt.Errorf("direct objects: %w", err)
 	}
@@ -378,19 +408,16 @@ func mergeLevel(a, b *indexread.Index, posA uint64, okA bool, posB uint64, okB b
 	if err != nil {
 		return nil, err
 	}
-	if out.directA, err = directObjects(a, posA, okA); err != nil {
-		return nil, err
-	}
-	if out.directB, err = directObjects(b, posB, okB); err != nil {
-		return nil, err
-	}
+	out.loA, out.loB = sa.Lo, sb.Lo
 
+	var sumA, sumB indexread.Stats
 	var tiers tierScratch
 	na, nb := sa.Len(), sb.Len()
-	out.rows = make([]compareRow, 0, max(na, nb))
+	out.rows = make([]packedRow, 0, max(na, nb))
 	var i, j uint64
 	for i < na || j < nb {
 		var r compareRow
+		p := packedRow{a: absentChild, b: absentChild}
 		if i < na {
 			r.posA = a.SpanPosition(sa, i)
 		}
@@ -406,19 +433,28 @@ func mergeLevel(a, b *indexread.Index, posA uint64, okA bool, posB uint64, okB b
 		default:
 			c = indexread.CompareChildNames(a, r.posA, b, r.posB)
 		}
+		var stA, stB indexread.Stats
 		if r.inA = c <= 0; r.inA {
+			p.a = uint32(i)
+			stA = a.Stats(r.posA)
+			addStats(&sumA, stA)
 			i++
-		} else {
-			r.posA = 0
 		}
 		if r.inB = c >= 0; r.inB {
+			p.b = uint32(j)
+			stB = b.Stats(r.posB)
+			addStats(&sumB, stB)
 			j++
-		} else {
-			r.posB = 0
 		}
-		r.status = classifyRow(a, b, &r, &tiers)
-		out.counts.add(r.status)
-		out.rows = append(out.rows, r)
+		p.status = classifyRow(a, b, &r, stA == stB, &tiers)
+		out.counts.add(p.status)
+		out.rows = append(out.rows, p)
+	}
+	if out.directA, err = directObjects(a, posA, okA, sumA); err != nil {
+		return nil, err
+	}
+	if out.directB, err = directObjects(b, posB, okB, sumB); err != nil {
+		return nil, err
 	}
 
 	return out, nil
@@ -428,17 +464,18 @@ func mergeLevel(a, b *indexread.Index, posA uint64, okA bool, posB uint64, okB b
 // With no explicit column the biggest absolute byte movers come first.
 // Names, and ties in every column, sort in S3 key order, ascending
 // ("2024-01" before "2024").
-func compareOrder(a, b *indexread.Index, rows []compareRow, q CompareQuery, cost CompareCostFunc) []uint32 {
+func compareOrder(a, b *indexread.Index, l *comparedLevel, q CompareQuery, cost CompareCostFunc) []uint32 {
 	desc := q.Dir == SortDirDesc
 	if !slices.Contains([]string{SortColCompareStatus, SortColObjects, SortColSize, SortColCost, SortColSegment}, q.SortBy) {
 		desc = true
 	}
-	keys := make([]childKey, 0, len(rows))
-	for i := range rows {
-		if q.HideUnchanged && rows[i].status == CompareUnchanged {
+	keys := make([]childKey, 0, len(l.rows))
+	for i := range l.rows {
+		if q.HideUnchanged && l.rows[i].status == CompareUnchanged {
 			continue
 		}
-		keys = append(keys, childKey{pos: uint64(i), metric: compareSortKey(a, b, &rows[i], q.SortBy, cost)})
+		r := l.row(uint32(i))
+		keys = append(keys, childKey{pos: uint64(i), metric: compareSortKey(a, b, &r, q.SortBy, cost)})
 	}
 	if q.SortBy == SortColSegment {
 		if desc {
@@ -524,13 +561,13 @@ type tierScratch struct {
 // classifyRow: present on one side only is Added/Removed; present on
 // both is Changed if objects, bytes or the tier mix, where both know
 // it, moved. The tier mix is read only when objects and bytes are equal.
-func classifyRow(a, b *indexread.Index, r *compareRow, tiers *tierScratch) CompareStatus {
+func classifyRow(a, b *indexread.Index, r *compareRow, sameStats bool, tiers *tierScratch) CompareStatus {
 	switch {
 	case !r.inA:
 		return CompareAdded
 	case !r.inB:
 		return CompareRemoved
-	case a.Stats(r.posA) != b.Stats(r.posB):
+	case !sameStats:
 		return CompareChanged
 	case a.NoStorageClass() || b.NoStorageClass():
 		return CompareUnchanged

@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"container/list"
+	"fmt"
 	"math"
 	"sync"
 	"unsafe"
@@ -186,9 +187,9 @@ func (c *LevelCache) DirectObjects(idx *indexread.Index, pos uint64) (indexread.
 	}
 	key := levelKey{view: viewDirect, a: idx.Identity(), posA: pos, okA: true}
 	e, err := c.level(key, func() (*levelEntry, error) {
-		d, err := directObjects(idx, pos, true)
+		d, err := idx.DirectObjects(pos)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("direct objects: %w", err)
 		}
 
 		return &levelEntry{direct: d, children: int(span.Len()), bytes: int64(len(d.Tiers)) * int64(unsafe.Sizeof(indexread.TierBreakdown{}))}, nil

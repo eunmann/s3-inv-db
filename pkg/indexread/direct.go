@@ -22,19 +22,31 @@ func (idx *Index) DirectObjects(pos uint64) (Direct, error) {
 	if err != nil {
 		return Direct{}, err
 	}
-	total := idx.Stats(pos)
 	var children Stats
 	for p := span.Lo; p < span.Hi; p++ {
 		st := idx.Stats(p)
 		children.ObjectCount += st.ObjectCount
 		children.TotalBytes += st.TotalBytes
 	}
+
+	return idx.DirectObjectsBeside(pos, children)
+}
+
+// DirectObjectsBeside is DirectObjects for a caller that has added up
+// the children's stats. It reads their tiers only when the prefix has
+// direct objects.
+func (idx *Index) DirectObjectsBeside(pos uint64, children Stats) (Direct, error) {
+	total := idx.Stats(pos)
 	if children.ObjectCount > total.ObjectCount || children.TotalBytes > total.TotalBytes {
 		return Direct{}, fmt.Errorf("%w: row %d holds %+v, its children %+v", ErrIndexInconsistent, pos, total, children)
 	}
 	d := Direct{ObjectCount: total.ObjectCount - children.ObjectCount, TotalBytes: total.TotalBytes - children.TotalBytes}
 	if d.ObjectCount == 0 || !idx.HasTierData() {
 		return d, nil
+	}
+	span, err := idx.DescendantSpan(pos, 1)
+	if err != nil {
+		return Direct{}, err
 	}
 	var buf []TierBreakdown
 	var counts, bytes [tiers.NumTiers]uint64
