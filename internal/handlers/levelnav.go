@@ -1,11 +1,16 @@
 package handlers
 
 import (
+	"fmt"
+	"html/template"
 	"maps"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
+	"github.com/eunmann/s3-inv-db/internal/templates"
+	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 )
 
 // LevelNav is the navigation around one Browse or Compare level, which
@@ -14,17 +19,36 @@ import (
 // it works without htmx and opens in a new tab, and its hx-get.
 type LevelNav struct {
 	Sort    map[string]NavSort
+	Form    LevelForm
 	Target  string
 	PrevURL string
 	NextURL string
-	Crumbs  []NavCrumb
-	Page    int
-	Pages   int
+	// Announce says which level is shown and in what order, for the
+	// status region screen readers read after a swap.
+	Announce string
+	Crumbs   []NavCrumb
+	Page     int
+	Pages    int
+}
+
+// LevelForm is what the page's form keeps of the level shown: the text
+// of its prefix box and, as hidden inputs of the form ID names, the
+// view's other parameters. It is rendered inside the level, so a swap
+// replaces it.
+type LevelForm struct {
+	ID     string
+	Prefix string
+	Fields []FormField
+}
+
+// FormField is one hidden input.
+type FormField struct {
+	Name, Value string
 }
 
 // NavCrumb is one breadcrumb; the last is the level shown.
 type NavCrumb struct {
-	Label   string
+	Label   template.HTML
 	URL     string
 	Current bool
 }
@@ -33,6 +57,7 @@ type NavCrumb struct {
 // level swaps into, repeated here because a template "define" takes
 // one value.
 type NavSort struct {
+	ID        string
 	Label     string
 	URL       string
 	Indicator string
@@ -44,13 +69,40 @@ type NavSort struct {
 // link of the level keeps (the run or runs, the filter, the page size)
 // and the prefix, order and page each link sets.
 type levelQuery struct {
-	keep     url.Values
-	path     string
-	target   string
-	prefix   string
-	sortBy   string
-	dir      string
-	pageSize int
+	keep   url.Values
+	path   string
+	target string
+	form   string
+	prefix string
+	sortBy string
+	dir    string
+	// defaultSort is the sort a request without one gets.
+	defaultSort string
+	pageSize    int
+}
+
+// levelForm is the page form's share of the view. A prefix a text box
+// can't hold (it drops line breaks and invalid UTF-8) is escaped, and
+// the form says so, so that submitting it asks for the same prefix.
+func (q levelQuery) levelForm() LevelForm {
+	f := LevelForm{ID: q.form}
+	add := func(name, value string) {
+		if value != "" {
+			f.Fields = append(f.Fields, FormField{Name: name, Value: value})
+		}
+	}
+	var escaped bool
+	if f.Prefix, escaped = humanfmt.EscapeKey(q.prefix); escaped {
+		add(paramEscaped, trueLiteral)
+	}
+	if q.sortBy != q.defaultSort || q.dir != inventory.SortDirDesc {
+		add("sort", q.sortBy)
+		add("dir", q.dir)
+	}
+	add("page_size", pageSizeParam(q.pageSize))
+	add(paramShowUnchanged, q.keep.Get(paramShowUnchanged))
+
+	return f
 }
 
 func (q levelQuery) url(prefix, sortBy, dir string, page int) string {
@@ -83,19 +135,34 @@ func pageSizeParam(size int) string {
 
 // buildLevelNav builds a level's links. Breadcrumbs open their level in
 // its default order; sort headers keep the prefix and start at page 1;
-// the pager keeps the order. The root crumb is labelled rootLabel, each
-// column by label.
-func buildLevelNav(q levelQuery, rootLabel string, sortLinks map[string]inventory.BrowseSortLink, label func(col string) string, p inventory.BrowsePagination) LevelNav {
+// the pager keeps the order. The root crumb is labelled rootLabel.
+func buildLevelNav(q levelQuery, rootLabel string, sortLinks map[string]inventory.BrowseSortLink, p inventory.BrowsePagination) LevelNav {
 	nav := LevelNav{Target: q.target, Page: p.Page, Pages: p.Pages}
+	nav.Form = q.levelForm()
 	crumbs := inventory.Breadcrumbs(q.prefix)
 	nav.Crumbs = make([]NavCrumb, len(crumbs))
 	for i, c := range crumbs {
-		nav.Crumbs[i] = NavCrumb{Label: c.Label, URL: q.url(c.Prefix, "", "", 1), Current: i == len(crumbs)-1}
+		nav.Crumbs[i] = NavCrumb{Label: templates.KeyHTML(c.Label), URL: q.url(c.Prefix, "", "", 1), Current: i == len(crumbs)-1}
 	}
-	nav.Crumbs[0].Label = rootLabel
+	nav.Crumbs[0].Label = templates.KeyHTML(rootLabel)
+	name, _ := humanfmt.EscapeKey(q.prefix)
+	if name == "" {
+		name = rootLabel
+	}
+	nav.Announce = "Showing " + name
+	if link, ok := sortLinks[q.sortBy]; ok && link.Indicator != "" {
+		order := "descending"
+		if q.dir == inventory.SortDirAsc {
+			order = "ascending"
+		}
+		nav.Announce += ", sorted by " + strings.ToLower(sortLabel(q.sortBy)) + ", " + order
+	}
+	if p.Pages > 1 {
+		nav.Announce += fmt.Sprintf(", page %d of %d", p.Page, p.Pages)
+	}
 	nav.Sort = make(map[string]NavSort, len(sortLinks))
 	for col, link := range sortLinks {
-		s := NavSort{Label: label(col), URL: q.url(q.prefix, link.Sort, link.Dir, 1), Indicator: link.Indicator, Target: q.target}
+		s := NavSort{ID: "sort-" + col, Label: sortLabel(col), URL: q.url(q.prefix, link.Sort, link.Dir, 1), Indicator: link.Indicator, Target: q.target}
 		if col == q.sortBy {
 			s.AriaSort = "descending"
 			if q.dir == inventory.SortDirAsc {
@@ -120,13 +187,13 @@ func sortLabel(col string) string {
 	case inventory.SortColCompareStatus:
 		return "Status"
 	case inventory.SortColSegment:
-		return "Segment"
+		return "Name"
 	case inventory.SortColSize:
 		return "Size"
 	case inventory.SortColObjects:
 		return "Objects"
 	case inventory.SortColCost:
-		return "Cost / mo"
+		return "Est. cost / month"
 	}
 
 	return col

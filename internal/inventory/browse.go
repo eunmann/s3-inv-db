@@ -39,24 +39,13 @@ type BrowseCrumb struct {
 
 // BrowseChild is one immediate-child prefix shown in the explorer.
 type BrowseChild struct {
-	Segment              string
-	Prefix               string
-	ObjectCountH         string
-	TotalBytesH          string
-	MonthlyCostFormatted string
-	// Href is the drill-down link's URL, set for rows with children on
-	// the HTML views only.
-	Href string
-	// ShareH and ShareWidth are the row's bytes as a share of the
-	// level's, as a label ("42.1%") and a bar width in percent ("42.1");
-	// HTML views only.
-	ShareH                  string
-	ShareWidth              string
+	Segment                 string
+	Prefix                  string
 	ObjectCount             uint64
 	TotalBytes              uint64
 	MonthlyCostMicrodollars uint64
 	HasChildren             bool
-	// Priced is set when the row has a tier breakdown to price.
+	// Priced is set when the row holds a storage class with a price.
 	Priced bool
 }
 
@@ -221,8 +210,23 @@ func Breadcrumbs(prefix string) []BrowseCrumb {
 	return crumbs
 }
 
-// SegmentOf returns the child segment, with the parent prefix and
-// trailing slash trimmed.
-func SegmentOf(parent, child string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(child, parent), "/")
+// ResolvePrefix returns the prefix meant by what someone typed: as it
+// is, with the trailing slash it lacks, or without the s3:// URL of
+// bucket, the inventoried one, in front. The first form that exists
+// wins; when none does, the last is returned.
+func ResolvePrefix(typed, bucket string, exists func(prefix string) bool) string {
+	forms := []string{typed}
+	if path, ok := strings.CutPrefix(typed, "s3://"+bucket); ok && bucket != "" && (path == "" || path[0] == '/') {
+		forms = append(forms, strings.TrimPrefix(path, "/"))
+	}
+	for _, f := range forms {
+		if exists(f) {
+			return f
+		}
+		if !strings.HasSuffix(f, "/") && exists(f+"/") {
+			return f + "/"
+		}
+	}
+
+	return forms[len(forms)-1]
 }

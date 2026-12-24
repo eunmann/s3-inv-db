@@ -9,6 +9,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
+	"github.com/eunmann/s3-inv-db/internal/templates"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
@@ -55,8 +56,8 @@ func TestBrowsePage_EmptyStateListsLoadedRuns(t *testing.T) {
 		if href, _ := a.Attr("href"); href != wantHref {
 			t.Errorf("run %d href = %q, want %q", i, href, wantHref)
 		}
-		text := strings.Join(strings.Fields(a.Text()), " ")
-		wantText := humanfmt.RunTimestamp(w.id.Split().Run) + " " + humanfmt.BytesUint64(w.size) + " · " + humanfmt.CountUint64(w.objects) + " objects"
+		text := strings.Join(strings.Fields(visibleText(a)), " ")
+		wantText := humanfmt.RunTimestamp(w.id.Split().Run) + " " + humanfmt.BytesUint64(w.size) + " · " + templates.Plural(int(w.objects), "object", "objects")
 		if text != wantText {
 			t.Errorf("run %d text = %q, want %q", i, text, wantText)
 		}
@@ -105,7 +106,7 @@ func TestBrowsePage_UnavailableRunListsLoadedRuns(t *testing.T) {
 		t.Fatalf("runs listed = %d, want 1", runs.Length())
 	}
 	want := humanfmt.RunTimestamp(loaded.Split().Run) + " " + humanfmt.BytesUint64(3*gib+1) + " · 2 objects"
-	if text := strings.Join(strings.Fields(runs.Text()), " "); text != want {
+	if text := strings.Join(strings.Fields(visibleText(runs)), " "); text != want {
 		t.Errorf("run = %q, want %q", text, want)
 	}
 }

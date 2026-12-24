@@ -28,7 +28,10 @@ func (q BrowseQuery) values() url.Values {
 
 // BrowseResponse is a prefix in one run and one page of its children.
 type BrowseResponse struct {
-	Stats         BrowseStats   `json:"stats"`
+	Stats BrowseStats `json:"stats"`
+	// Direct is the objects directly at the prefix; with every child they
+	// add up to Stats.
+	Direct        DirectObjects `json:"direct"`
 	InventoryID   string        `json:"inventory_id"`
 	Prefix        string        `json:"prefix"`
 	Sort          string        `json:"sort"`
@@ -39,6 +42,14 @@ type BrowseResponse struct {
 	TotalChildren int           `json:"total_children"`
 	// NotFound is set when the run has no such prefix.
 	NotFound bool `json:"not_found,omitempty"`
+}
+
+// DirectObjects is the objects directly at a prefix: in none of its
+// child prefixes.
+type DirectObjects struct {
+	ObjectCount             uint64 `json:"object_count"`
+	TotalBytes              uint64 `json:"total_bytes"`
+	MonthlyCostMicrodollars uint64 `json:"monthly_cost_microdollars,omitempty"`
 }
 
 // Breadcrumb is one step of the path from the root to a prefix.
@@ -116,14 +127,18 @@ const (
 // HasCost; the API costs are the one-time PUT requests to write each
 // side's objects.
 type CompareResponse struct {
-	Sort          string              `json:"sort"`
-	To            string              `json:"to"`
-	Prefix        string              `json:"prefix"`
-	From          string              `json:"from"`
-	Dir           string              `json:"dir"`
-	Breadcrumbs   []Breadcrumb        `json:"breadcrumbs"`
-	Children      []CompareChild      `json:"children"`
-	Self          CompareSelf         `json:"self"`
+	Sort        string         `json:"sort"`
+	To          string         `json:"to"`
+	Prefix      string         `json:"prefix"`
+	From        string         `json:"from"`
+	Dir         string         `json:"dir"`
+	Breadcrumbs []Breadcrumb   `json:"breadcrumbs"`
+	Children    []CompareChild `json:"children"`
+	Self        CompareSelf    `json:"self"`
+	// DirectFrom and DirectTo are each side's objects directly at the
+	// prefix.
+	DirectFrom    DirectObjects       `json:"direct_from"`
+	DirectTo      DirectObjects       `json:"direct_to"`
 	StatusCounts  CompareStatusCounts `json:"status_counts"`
 	Pagination    Pagination          `json:"pagination"`
 	TotalChildren int                 `json:"total_children"`

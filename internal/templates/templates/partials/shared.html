@@ -1,0 +1,4 @@
+{{- /* Markup several pages share. */ -}}
+
+{{- /* A loaded run's monthly cost: takes a handlers.RunStats. */}}
+{{define "run_cost"}}{{if .HasTiers}}{{.CostH.HTML}}{{else}}<span class="text-sm font-normal text-gray-600 dark:text-gray-400">no storage class data</span>{{end}}{{end}}

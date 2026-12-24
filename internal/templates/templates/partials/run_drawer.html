@@ -64,40 +64,39 @@
         <dl class="grid grid-cols-2 gap-x-4 gap-y-3">
             <div>
                 <dt class="text-xs text-gray-500 dark:text-gray-400">Objects</dt>
-                <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{.ObjectsH}}</dd>
+                <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{.ObjectsH.HTML}}</dd>
             </div>
             <div>
                 <dt class="text-xs text-gray-500 dark:text-gray-400">Size</dt>
-                <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{.BytesH}}</dd>
+                <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{.BytesH.HTML}}</dd>
             </div>
             <div>
-                <dt class="text-xs text-gray-500 dark:text-gray-400">Est. cost per month</dt>
-                <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{if .CostH}}{{.CostH}}{{else}}<span class="text-sm font-normal text-gray-500 dark:text-gray-400" title="This run's inventory has no storage-class column">—</span>{{end}}</dd>
+                <dt class="text-xs text-gray-500 dark:text-gray-400">Est. cost / month</dt>
+                <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{template "run_cost" .}}</dd>
             </div>
             <div>
                 <dt class="text-xs text-gray-500 dark:text-gray-400">Prefixes</dt>
-                <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{.PrefixesH}}</dd>
+                <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{.PrefixesH.HTML}}</dd>
             </div>
         </dl>
-        {{if .Tiers}}
-        {{$est := .CostEstimate}}
+        {{if .TierRows}}
         <table class="w-full text-xs">
             <caption class="sr-only">Storage classes</caption>
             <thead>
-                <tr class="text-left text-gray-500 dark:text-gray-400">
-                    <th class="py-1 pr-2 font-medium">Storage class</th>
-                    <th class="py-1 pl-3 font-medium text-right whitespace-nowrap">Size</th>
-                    <th class="py-1 pl-3 font-medium text-right whitespace-nowrap">Objects</th>
-                    {{if $est}}<th class="py-1 pl-3 font-medium text-right whitespace-nowrap">$/mo</th>{{end}}
+                <tr class="text-left text-gray-600 dark:text-gray-400">
+                    <th scope="col" class="py-1 pr-2 font-medium">Storage class</th>
+                    <th scope="col" class="py-1 pl-3 font-medium text-right whitespace-nowrap">Size</th>
+                    <th scope="col" class="py-1 pl-3 font-medium text-right whitespace-nowrap">Objects</th>
+                    <th scope="col" class="py-1 pl-3 font-medium text-right">Est. cost / month</th>
                 </tr>
             </thead>
             <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
-                {{range .Tiers}}
+                {{range .TierRows}}
                 <tr>
-                    <td class="py-1 pr-2 align-top break-words text-gray-800 dark:text-gray-100" title="{{.TierName}}">{{tierLabel .TierName}}</td>
-                    <td class="py-1 pl-3 align-top text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-200">{{.BytesHuman}}</td>
-                    <td class="py-1 pl-3 align-top text-right tabular-nums whitespace-nowrap text-gray-500 dark:text-gray-400">{{.ObjectCountHuman}}</td>
-                    {{if $est}}<td class="py-1 pl-3 align-top text-right tabular-nums whitespace-nowrap text-gray-500 dark:text-gray-400">{{index $est.PerTierFormatted .TierName}}</td>{{end}}
+                    <td class="py-1 pr-2 align-top break-words text-gray-800 dark:text-gray-100">{{tierLabel .Name}}</td>
+                    <td class="py-1 pl-3 align-top text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-200">{{.Size.HTML}}</td>
+                    <td class="py-1 pl-3 align-top text-right tabular-nums whitespace-nowrap text-gray-600 dark:text-gray-400">{{.Objects.HTML}}</td>
+                    <td class="py-1 pl-3 align-top text-right tabular-nums whitespace-nowrap text-gray-600 dark:text-gray-400">{{.Cost.HTML}}</td>
                 </tr>
                 {{end}}
             </tbody>

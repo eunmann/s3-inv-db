@@ -155,10 +155,10 @@ func TestInventoriesPage_ShowsWhatEachRunHolds(t *testing.T) {
 
 	newer := doc.Find(rowSel(overviewRuns[1]))
 	newerLine := "2 objects · " + humanfmt.BytesUint64(3*gib) + " · est. $"
-	if !strings.Contains(newer.Text(), newerLine) || !strings.Contains(newer.Text(), "/mo") {
-		t.Errorf("loaded row lacks %q…/mo: %q", newerLine, strings.Join(strings.Fields(newer.Text()), " "))
+	if !strings.Contains(visibleText(newer), newerLine) || !strings.Contains(newer.Text(), "/month") {
+		t.Errorf("loaded row lacks %q…/month: %q", newerLine, squash(visibleText(newer)))
 	}
-	summary := strings.Join(strings.Fields(sec.Find("#grp-sum-src_2finv").Text()), " ")
+	summary := squash(visibleText(sec.Find("#grp-sum-src_2finv")))
 	if !strings.Contains(summary, newerLine) || !strings.Contains(summary, "2026-10-26 03:00 UTC") {
 		t.Errorf("header summary %q doesn't name the newest loaded run", summary)
 	}

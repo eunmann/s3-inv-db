@@ -1,6 +1,7 @@
 package handlers_test
 
 import (
+	"html/template"
 	"regexp"
 	"testing"
 
@@ -24,11 +25,11 @@ func TestDomID_SafeAndDistinct(t *testing.T) {
 }
 
 func TestRunStatsLine(t *testing.T) {
-	s := handlers.RunStats{ObjectsH: "1.5M", BytesH: "549.43 TiB", CostH: "$7.4K", Objects: 1_500_000}
-	if got, want := s.Line(), "1.5M objects · 549.43 TiB · est. $7.4K/mo"; got != want {
+	s := handlers.RunStats{Objects: 999, Bytes: 12, CostMicro: 7_412_000, HasTiers: true, Priced: true}
+	if got, want := s.Line(), template.HTML("999 objects · 12 B · est. $7.42/month"); got != want {
 		t.Errorf("Line = %q, want %q", got, want)
 	}
-	if got, want := (handlers.RunStats{ObjectsH: "1", BytesH: "10 B", Objects: 1}).Line(), "1 object · 10 B"; got != want {
+	if got, want := (handlers.RunStats{Bytes: 10, Objects: 1}).Line(), template.HTML("1 object · 10 B"); got != want {
 		t.Errorf("unpriced Line = %q, want %q", got, want)
 	}
 }

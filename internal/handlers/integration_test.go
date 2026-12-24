@@ -275,15 +275,15 @@ func TestBrowsePage_PartialSuccess(t *testing.T) {
 	}
 
 	body := w.Body.String()
-	// At root, breadcrumb shows "Root" and there should be a Children section.
+	// At root, breadcrumb shows "Root" and there should be a prefixes section.
 	if !strings.Contains(body, "Root") {
 		t.Errorf("rendered partial missing Root breadcrumb: %s", body)
 	}
-	if !strings.Contains(body, "Children") {
-		t.Errorf("rendered partial missing Children section")
+	if !strings.Contains(body, "Prefixes at this level") {
+		t.Errorf("rendered partial missing the prefixes section")
 	}
 	// The seeded inventory has tier data, so the breakdown should appear.
-	if !strings.Contains(body, "Storage tier breakdown") {
+	if !strings.Contains(body, "Storage classes") {
 		t.Errorf("rendered partial missing tier breakdown: %s", body)
 	}
 }

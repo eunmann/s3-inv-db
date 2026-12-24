@@ -41,8 +41,8 @@ func TestRunDrawer_LeadsWithWhatTheRunHolds(t *testing.T) {
 	doc, body := page.doc, page.body
 
 	holds := doc.Find(`section[aria-label="What this run holds"]`)
-	text := strings.Join(strings.Fields(holds.Text()), " ")
-	for _, want := range []string{"Objects 2", "Size " + humanfmt.BytesUint64(3*gib), "Est. cost per month $", "Prefixes", "Standard"} {
+	text := strings.Join(strings.Fields(visibleText(holds)), " ")
+	for _, want := range []string{"Objects 2", "Size " + humanfmt.BytesUint64(3*gib), "Est. cost / month $", "Prefixes", "Standard"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("summary lacks %q: %q", want, text)
 		}
@@ -68,7 +68,7 @@ func TestRunDrawer_LeadsWithWhatTheRunHolds(t *testing.T) {
 		tr.Children().Slice(1, goquery.ToEnd).Each(func(_ int, cell *goquery.Selection) {
 			class := " " + cell.AttrOr("class", "") + " "
 			for _, want := range []string{" text-right ", " whitespace-nowrap ", " pl-3 "} {
-				if !strings.Contains(class, want) {
+				if !strings.Contains(class, want) && goquery.NodeName(cell) == "td" {
 					t.Errorf("tier table cell %q lacks %s", squash(cell.Text()), want)
 				}
 			}

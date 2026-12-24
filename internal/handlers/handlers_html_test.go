@@ -60,6 +60,15 @@ func parseHTMLFragment(t *testing.T, body string) *goquery.Document {
 	return doc
 }
 
+// visibleText is sel's text as a wide screen shows it: without what is
+// for screen readers or narrow screens only.
+func visibleText(sel *goquery.Selection) string {
+	c := sel.Clone()
+	c.Find(`.sr-only, .sm\:hidden, .md\:hidden`).Remove()
+
+	return c.Text()
+}
+
 // assertElementExists checks selector finds at least one element.
 func assertElementExists(t *testing.T, doc *goquery.Document, selector string) {
 	t.Helper()

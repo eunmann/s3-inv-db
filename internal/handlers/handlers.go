@@ -252,6 +252,11 @@ func addVary(hdr http.Header, name string) {
 // failure. Renders into a buffer first so a mid-template error leaves
 // the response uncommitted and http.Error can emit a clean 500.
 func (h *Handlers) renderHTML(w http.ResponseWriter, r *http.Request, name, logMsg string, data any) {
+	h.renderHTMLStatus(w, r, http.StatusOK, name, logMsg, data)
+}
+
+// renderHTMLStatus is renderHTML with a status other than 200.
+func (h *Handlers) renderHTMLStatus(w http.ResponseWriter, r *http.Request, status int, name, logMsg string, data any) {
 	var buf bytes.Buffer
 	if err := h.renderer.Render(&buf, name, data); err != nil {
 		zerolog.Ctx(r.Context()).Error().Err(err).Msg(logMsg)
@@ -260,6 +265,7 @@ func (h *Handlers) renderHTML(w http.ResponseWriter, r *http.Request, name, logM
 		return
 	}
 	setHTMLHeaders(w)
+	w.WriteHeader(status)
 	_, _ = buf.WriteTo(w)
 }
 
@@ -281,9 +287,7 @@ func (h *Handlers) renderHTMLPartialStatus(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	setHTMLHeaders(w)
-	if status != http.StatusOK {
-		w.WriteHeader(status)
-	}
+	w.WriteHeader(status)
 	_, _ = buf.WriteTo(w)
 }
 

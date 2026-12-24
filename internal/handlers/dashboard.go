@@ -10,7 +10,6 @@ import (
 
 	"github.com/eunmann/s3-inv-db/internal/templates"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
-	"github.com/eunmann/s3-inv-db/pkg/pricing"
 	"github.com/rs/zerolog"
 )
 
@@ -21,8 +20,7 @@ const dashboardFailedShown = 5
 // DashboardData contains data for the dashboard page: what each
 // inventory configuration holds first, the system's state after.
 type DashboardData struct {
-	// Total sums each configuration's latest loaded run; nil when none
-	// is loaded.
+	// Total sums each bucket's latest loaded run; nil when none is loaded.
 	Total          *DashboardTotal
 	Disk           DashboardDisk
 	Title          string
@@ -72,27 +70,15 @@ func (c DashboardConfig) NewerRun() bool {
 	return c.Loaded != nil && c.Latest.Run != "" && c.Latest.Run != c.Loaded.Run
 }
 
-// DashboardTotal is the sum of each configuration's latest loaded run.
+// DashboardTotal is the sum of each bucket's latest loaded run.
 type DashboardTotal struct {
-	ObjectsH string
-	BytesH   string
-	CostH    string // "" unless every summed run is priced
-	Configs  int
-	Buckets  int
+	Stats   RunStats
+	Buckets int
 }
 
-// Label names what the total covers: "Latest loaded runs of 4
-// inventories in 2 buckets".
+// Label names what the total covers.
 func (t DashboardTotal) Label() string {
-	return "Latest loaded runs of " + plural(t.Configs, "inventory", "inventories") + " in " + plural(t.Buckets, "bucket", "buckets")
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return "1 " + one
-	}
-
-	return strconv.Itoa(n) + " " + many
+	return "Latest loaded runs of " + templates.Plural(t.Buckets, "bucket", "buckets")
 }
 
 // DashboardDisk is the disk the loaded indexes use, against the
@@ -234,31 +220,29 @@ func (h *Handlers) deltaFromPrevious(ctx context.Context, older []DiscoveredRowV
 	return nil
 }
 
-// sumLatestLoaded totals each configuration's newest loaded run once:
-// older loaded runs of a configuration are earlier views of the same
-// bucket, not more data.
+// sumLatestLoaded totals the loaded data once: each configuration's
+// newest loaded run, and of a bucket with several configurations, whose
+// inventories may list the same objects, the one with the most objects.
 func sumLatestLoaded(configs []DashboardConfig) *DashboardTotal {
-	var objects, bytes, cost uint64
-	n, priced := 0, true
-	buckets := map[string]struct{}{}
+	largest := map[string]*RunStats{}
 	for i := range configs {
 		l := configs[i].Loaded
 		if l == nil {
 			continue
 		}
-		n++
-		buckets[configs[i].SourceBucket] = struct{}{}
-		objects += l.Stats.Objects
-		bytes += l.Stats.Bytes
-		cost += l.Stats.CostMicro
-		priced = priced && l.Stats.CostH != ""
+		if cur, ok := largest[configs[i].SourceBucket]; !ok || l.Stats.Objects > cur.Objects {
+			largest[configs[i].SourceBucket] = l.Stats
+		}
 	}
-	if n == 0 {
+	if len(largest) == 0 {
 		return nil
 	}
-	t := &DashboardTotal{Configs: n, Buckets: len(buckets), ObjectsH: humanfmt.CountUint64(objects), BytesH: humanfmt.BytesUint64(bytes)}
-	if priced {
-		t.CostH = pricing.FormatCost(cost)
+	t := &DashboardTotal{Buckets: len(largest), Stats: RunStats{HasTiers: true, Priced: true}}
+	for _, st := range largest {
+		t.Stats.Objects += st.Objects
+		t.Stats.Bytes += st.Bytes
+		t.Stats.CostMicro += st.CostMicro
+		t.Stats.Priced = t.Stats.Priced && st.HasTiers && st.Priced
 	}
 
 	return t

@@ -111,6 +111,14 @@ type uiServer struct {
 	ts   *httptest.Server
 }
 
+// intercept runs hook before each request; returning true means it
+// answered. Use it to delay, count, record or fail requests.
+func (u *uiServer) intercept(hook func(w http.ResponseWriter, r *http.Request) bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.hook = hook
+}
+
 // load builds and loads a listed run, as a user's Load click does.
 func (u *uiServer) load(id inventory.ID) {
 	u.src.t.Helper()
@@ -271,6 +279,12 @@ func (tb *tab) click(selector string, opts ...chromedp.MouseOption) {
 		tb.t.Fatalf("find %s: %v", selector, err)
 	}
 	tb.do(chromedp.MouseClickNode(nodes[0], opts...))
+}
+
+// press sends keys to the focused element; kb names the special ones.
+func (tb *tab) press(keys string) {
+	tb.t.Helper()
+	tb.do(chromedp.KeyEvent(keys))
 }
 
 // wait polls a JavaScript expression until it is truthy. It survives

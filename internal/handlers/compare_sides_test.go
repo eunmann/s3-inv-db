@@ -52,6 +52,9 @@ func TestResolveCompareSides(t *testing.T) {
 		{"run of no loaded configuration is dropped", "d/inv/2026-01-01T00-00Z", "", "", "", false, false, true},
 		{"unparseable run is dropped", "not-a-run", "", "", "", false, false, true},
 		{"both given are left alone", sideRun3, sideRun1, sideRun3, sideRun1, false, false, false},
+		{"a run against itself is paired with its neighbour", sideRun1, sideRun1, sideRun1, sideRun2, true, false, false},
+		{"another configuration's run gives way to the baseline's neighbour", sideRun2, sideLone, sideRun2, sideRun3, true, false, false},
+		{"another configuration's run and a lone baseline", sideLone, sideRun1, sideLone, "", false, true, false},
 		{"neither given", "", "", "", "", false, false, false},
 	}
 	picker := sidesPicker()
@@ -95,7 +98,7 @@ func TestComparePage_OneSideComparesWithItsNeighbour(t *testing.T) {
 		if from != string(sideRun1) || to != string(sideRun2) {
 			t.Errorf("%v: selected %q → %q, want %q → %q", q, from, to, sideRun1, sideRun2)
 		}
-		if doc.Find("#compare-level-title").Length() != 1 {
+		if doc.Find("#level-title").Length() != 1 {
 			t.Errorf("%v: no comparison rendered", q)
 		}
 	}
@@ -192,7 +195,7 @@ func TestComparePage_PickersGroupByConfiguration(t *testing.T) {
 	if got := strings.Join(optgroupLabels(doc, "#from"), ","); got != "b/inv,c/inv" {
 		t.Errorf("from optgroups = %s, want b/inv,c/inv", got)
 	}
-	if got := strings.Join(optgroupLabels(doc, "#to"), ","); got != "b/inv" {
-		t.Errorf("to optgroups = %s, want only the baseline's b/inv", got)
+	if got := strings.Join(optgroupLabels(doc, "#to"), ","); got != "b/inv,c/inv" {
+		t.Errorf("to optgroups = %s, want b/inv,c/inv", got)
 	}
 }

@@ -137,7 +137,7 @@ func TestBrowsePartial_RowsShowFormattedNumbers(t *testing.T) {
 				t.Fatalf("row %q not in index", seg)
 			}
 			st := idx.Stats(pos)
-			// Segment, Size, % of parent, Objects, Est. cost.
+			// Name, Size, % of level, Objects, Est. cost / month.
 			want := []string{
 				humanfmt.BytesUint64(st.TotalBytes),
 				fmt.Sprintf("%.1f%%", float64(st.TotalBytes)/float64(rootBytes)*100),
@@ -145,7 +145,7 @@ func TestBrowsePartial_RowsShowFormattedNumbers(t *testing.T) {
 				pricing.FormatCost(pricing.ComputeMonthlyCost(idx.TierBreakdown(pos), prices).TotalMicrodollars),
 			}
 			for i, w := range want {
-				if got := strings.TrimSpace(cells.Eq(i + 1).Text()); got != w {
+				if got := strings.TrimSpace(visibleText(cells.Eq(i + 1))); got != w {
 					t.Errorf("row %q cell %d = %q, want %q", seg, i+1, got, w)
 				}
 			}
@@ -155,5 +155,51 @@ func TestBrowsePartial_RowsShowFormattedNumbers(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestBrowse_DirectObjectsCompleteTheLevel: the objects directly at a
+// prefix are shown first on every page, and with every child they add
+// up to the level.
+func TestBrowse_DirectObjectsCompleteTheLevel(t *testing.T) {
+	const id = "src/inv/2026-01-01T00-00Z"
+	h := newWiredHandlers(t, loadCostIndex(t, id, []costObj{
+		{"p/a/x", 6 * gib, tiers.Standard},
+		{"p/b/x", 3 * gib, tiers.GlacierFR},
+		{"p/x", 1 * gib, tiers.StandardIA},
+	}))
+	get := func(q url.Values) client.BrowseResponse {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.BrowseLevelAPI(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/browse?"+q.Encode(), http.NoBody))
+		var resp client.BrowseResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+
+		return resp
+	}
+	level := get(url.Values{"inventory_id": {id}, "prefix": {"p/"}})
+	sum := level.Direct
+	for _, c := range level.Children {
+		sum.ObjectCount += c.ObjectCount
+		sum.TotalBytes += c.TotalBytes
+		sum.MonthlyCostMicrodollars += c.MonthlyCostMicrodollars
+	}
+	want := client.DirectObjects{ObjectCount: level.Stats.ObjectCount, TotalBytes: level.Stats.TotalBytes, MonthlyCostMicrodollars: level.Stats.CostEstimate.TotalMicrodollars}
+	if level.Direct.ObjectCount != 1 || sum != want {
+		t.Errorf("direct %+v and the children add up to %+v, want %+v", level.Direct, sum, want)
+	}
+
+	for _, page := range []string{"1", "2"} {
+		w := httptest.NewRecorder()
+		h.BrowsePage(w, newHXRequest(t, http.MethodGet, "/browse?"+url.Values{"inventory_id": {id}, "prefix": {"p/"}, "page_size": {"1"}, "page": {page}}.Encode()))
+		rows := parseHTMLFragment(t, w.Body.String()).Find("table").Last().Find("tbody tr")
+		if _, ok := rows.First().Attr("data-direct"); rows.Length() != 2 || !ok {
+			t.Fatalf("page %s: %d rows (first is direct: %v), want the direct objects and one child", page, rows.Length(), ok)
+		}
+		if got := strings.TrimSpace(visibleText(rows.First().Find("td").Eq(2))); got != "10.0%" {
+			t.Errorf("page %s: direct share = %q, want 10.0%%", page, got)
+		}
 	}
 }

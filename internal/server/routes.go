@@ -171,6 +171,7 @@ func (s *Server) appRoutes(r chi.Router) {
 	// Embedded CSS and scripts; see staticAsset for caching.
 	r.Get("/static/tailwind.css", staticAsset("text/css; charset=utf-8", templates.TailwindCSS(), templates.AssetVersion("tailwind.css")))
 	r.Get("/static/help.js", staticAsset("application/javascript; charset=utf-8", templates.HelpJS(), templates.AssetVersion("help.js")))
+	r.Get("/static/levels.js", staticAsset("application/javascript; charset=utf-8", templates.LevelsJS(), templates.AssetVersion("levels.js")))
 	r.Get("/static/live.js", staticAsset("application/javascript; charset=utf-8", templates.LiveJS(), templates.AssetVersion("live.js")))
 	r.Get("/static/htmx.min.js", staticAsset("application/javascript; charset=utf-8", templates.HtmxJS(), templates.AssetVersion("htmx.min.js")))
 

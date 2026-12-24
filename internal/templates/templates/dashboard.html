@@ -46,9 +46,9 @@
     </section>
     {{end}}
 
-    {{with .Total}}{{if gt .Configs 1}}
-    <p class="mb-4 text-sm text-gray-600 dark:text-gray-300 tabular-nums" title="The sum of each inventory's latest loaded run; older runs of the same inventory aren't added again">
-        {{.Label}}: <span class="font-medium text-gray-900 dark:text-gray-100">{{.ObjectsH}} objects · {{.BytesH}}{{if .CostH}} · est. {{.CostH}}/mo{{end}}</span>
+    {{with .Total}}{{if gt .Buckets 1}}
+    <p class="mb-4 text-sm text-gray-600 dark:text-gray-300 tabular-nums" title="Each bucket once, from its latest loaded run. Of a bucket with several inventories, the one listing the most objects counts.">
+        {{.Label}}: <span class="font-medium text-gray-900 dark:text-gray-100">{{.Stats.Line}}</span>
     </p>
     {{end}}{{end}}
 
@@ -67,15 +67,15 @@
             <dl class="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
                     <dt class="text-xs text-gray-500 dark:text-gray-400">Objects</dt>
-                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{.Stats.ObjectsH}}</dd>
+                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{.Stats.ObjectsH.HTML}}</dd>
                 </div>
                 <div>
                     <dt class="text-xs text-gray-500 dark:text-gray-400">Size</dt>
-                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{.Stats.BytesH}}</dd>
+                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{.Stats.BytesH.HTML}}</dd>
                 </div>
                 <div>
-                    <dt class="text-xs text-gray-500 dark:text-gray-400">Est. cost</dt>
-                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{if .Stats.CostH}}{{.Stats.CostH}}<span class="text-sm font-normal text-gray-500 dark:text-gray-400">/mo</span>{{else}}<span class="text-sm font-normal text-gray-500 dark:text-gray-400" title="This run's inventory has no storage-class column">—</span>{{end}}</dd>
+                    <dt class="text-xs text-gray-500 dark:text-gray-400">Est. cost / month</dt>
+                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{template "run_cost" .Stats}}</dd>
                 </div>
             </dl>
             <p class="text-xs text-gray-500 dark:text-gray-400 tabular-nums">

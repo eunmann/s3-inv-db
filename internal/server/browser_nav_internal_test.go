@@ -52,7 +52,7 @@ func TestBrowser_SortKeepsAVisibleLevelInPlace(t *testing.T) {
 	tb.open(u.url + "/browse?inventory_id=src%2Finv%2F2026-10-24T03-00Z")
 	eval[bool](tb, `(window.scrollTo(0, 200), true)`)
 	before := eval[float64](tb, `window.scrollY`)
-	tb.click(`#browse-target th a[href*="sort=objects"]`)
+	tb.click(`#sort-objects`)
 	tb.wait(`location.search.includes('sort=objects') && !document.querySelector('.htmx-request')`)
 	tb.frames()
 	if after := eval[float64](tb, `window.scrollY`); after != before {

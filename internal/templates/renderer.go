@@ -366,6 +366,7 @@ func (r *Renderer) formatFuncs() template.FuncMap {
 		},
 		"progressPct":    progressPct,
 		"tierLabel":      tierLabel,
+		"plural":         Plural,
 		"truncate":       truncate,
 		"firstLine":      firstLine,
 		"throughputRate": throughputRate,
@@ -425,6 +426,8 @@ func compareFuncs() template.FuncMap {
 				return "bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300"
 			case "removed":
 				return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
+			case "changed":
+				return "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
 			default:
 				return "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300"
 			}
@@ -443,7 +446,7 @@ func deltaClass(sign int) string {
 	case sign < 0:
 		return "text-emerald-700 dark:text-emerald-400"
 	default:
-		return "text-gray-500 dark:text-gray-400"
+		return "text-gray-600 dark:text-gray-400"
 	}
 }
 

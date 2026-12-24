@@ -28,24 +28,20 @@
     </script>
 
     <link rel="stylesheet" href="{{assetURL "tailwind.css"}}">
-    {{- /* historyCacheSize 0: Back and Forward refetch the page (the
-           server answers HX-History-Restore-Request with the full page)
-           rather than restore a snapshot of live-updated rows. */}}
-    <meta name="htmx-config" content='{"selfRequestsOnly":true,"allowEval":false,"historyCacheSize":0}'>
+    {{- /* historyCacheSize 0: Back and Forward never restore a snapshot
+           of live-updated rows. refreshOnHistoryMiss: they reload the
+           page instead, so the browser itself reports a server that can't
+           be reached and ends requests still in flight. */}}
+    <meta name="htmx-config" content='{"selfRequestsOnly":true,"allowEval":false,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
     <script src="{{assetURL "htmx.min.js"}}"></script>
     <script src="{{assetURL "live.js"}}" defer></script>
     <script>
-        // After a level swap in Browse or Compare: bring the new level into
-        // view if it starts above the viewport (in afterSwap, before the
-        // browser paints), and copy the address bar's prefix to the input.
-        document.addEventListener('htmx:afterSwap', function (event) {
-            if (!event.target) return;
-            if (event.target.id !== 'browse-target' && event.target.id !== 'compare-target') return;
-            if (event.target.getBoundingClientRect().top < 0) event.target.scrollIntoView({ block: 'start' });
-            var el = document.getElementById('prefix');
-            if (!el) return;
-            el.value = new URLSearchParams(window.location.search).get('prefix') || '';
-        });
+        // htmx takes every click on a link; leave the ones that open a new
+        // tab or window, or download, to the browser.
+        document.addEventListener('click', function (e) {
+            if (!(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button)) return;
+            if (e.target.closest && e.target.closest('a[href]')) e.stopImmediatePropagation();
+        }, true);
 
         // Issues banner: its 30s poll must not collapse a banner the user
         // expanded, nor re-render when nothing changed.
@@ -107,9 +103,6 @@
             }
             document.addEventListener('htmx:responseError', function (e) {
                 if (!ownErrors(e)) show(reason(e.detail.xhr));
-            });
-            document.addEventListener('htmx:historyCacheMissLoadError', function (e) {
-                show(reason(e.detail.xhr));
             });
             document.addEventListener('htmx:sendError', function (e) {
                 if (!ownErrors(e)) show("Couldn't reach the server. Check your connection and try again.");

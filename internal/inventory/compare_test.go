@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
@@ -79,7 +80,7 @@ func compareFixture(t *testing.T) comparePair {
 func TestCompareLevel_Statuses(t *testing.T) {
 	f := compareFixture(t)
 	before, after := f.before, f.after
-	got := inventory.CompareLevel(before, after, "", inventory.CompareQuery{SortBy: inventory.SortColSegment, Page: 1, PageSize: 50}, nil)
+	got := compareLevel(t, before, after, "", inventory.CompareQuery{SortBy: inventory.SortColSegment, Page: 1, PageSize: 50}, nil)
 
 	want := map[string]inventory.CompareStatus{
 		"gone": inventory.CompareRemoved,
@@ -106,7 +107,7 @@ func TestCompareLevel_FilterSortPage(t *testing.T) {
 	f := compareFixture(t)
 	before, after := f.before, f.after
 	q := inventory.CompareQuery{SortBy: inventory.SortColSegment, Dir: inventory.SortDirDesc, HideUnchanged: true, Page: 2, PageSize: 2}
-	got := inventory.CompareLevel(before, after, "", q, nil)
+	got := compareLevel(t, before, after, "", q, nil)
 
 	if got.Total != 4 {
 		t.Errorf("Total = %d, want 4 (unchanged hidden)", got.Total)
@@ -128,14 +129,14 @@ func TestCompareLevel_CostSortUsesCostFunc(t *testing.T) {
 	f := compareFixture(t)
 	before, after := f.before, f.after
 	// Make "same" the biggest cost grower although nothing else moved.
-	cost := func(idx *indexread.Index, pos uint64) uint64 {
+	cost := func(idx *indexread.Index, pos uint64) (uint64, bool) {
 		if idx == after && idx.ChildSegment(pos) == "same" {
-			return 1000
+			return 1000, true
 		}
 
-		return 0
+		return 0, true
 	}
-	got := inventory.CompareLevel(before, after, "", inventory.CompareQuery{SortBy: inventory.SortColCost, Dir: inventory.SortDirDesc, Page: 1, PageSize: 1}, cost)
+	got := compareLevel(t, before, after, "", inventory.CompareQuery{SortBy: inventory.SortColCost, Dir: inventory.SortDirDesc, Page: 1, PageSize: 1}, cost)
 	if len(got.Children) != 1 || got.Children[0].Segment != "same" {
 		t.Errorf("top cost mover = %+v, want same", got.Children)
 	}
@@ -145,7 +146,7 @@ func TestCompareLevel_AgainstSeededIndexes(t *testing.T) {
 	a := openSeededIndex(t, 42, 100)
 	b := openSeededIndex(t, 42, 200) // same shape, twice as many objects
 
-	got := inventory.CompareLevel(a, b, "", inventory.CompareQuery{Page: 1, PageSize: 500}, nil)
+	got := compareLevel(t, a, b, "", inventory.CompareQuery{Page: 1, PageSize: 500}, nil)
 	if got.Self.NotFoundInA || got.Self.NotFoundInB {
 		t.Fatalf("root must exist in both indexes; got %+v", got.Self)
 	}
@@ -172,7 +173,7 @@ func TestCompareLevel_AgainstSeededIndexes(t *testing.T) {
 
 func TestCompareLevel_OneSideMissingPrefix(t *testing.T) {
 	a := openSeededIndex(t, 42, 100)
-	got := inventory.CompareLevel(a, a, "this/does/not/exist/", inventory.CompareQuery{Page: 1, PageSize: 500}, nil)
+	got := compareLevel(t, a, a, "this/does/not/exist/", inventory.CompareQuery{Page: 1, PageSize: 500}, nil)
 	if !got.Self.NotFoundInA || !got.Self.NotFoundInB {
 		t.Errorf("missing prefix should mark both sides not-found: %+v", got.Self)
 	}
@@ -322,7 +323,7 @@ func TestCompareLevel_PunctuatedSiblingsMergeOnce(t *testing.T) {
 	before := openKeysIndex(t, "2024-archive/a", "2024/a", "2024.old/a", "2024 copy/a", "2024!/a")
 	after := openKeysIndex(t, "2024/a", "2024/b", "2024 copy/a", "2025/a")
 
-	got := inventory.CompareLevel(before, after, "", inventory.CompareQuery{Page: 1, PageSize: 500}, nil)
+	got := compareLevel(t, before, after, "", inventory.CompareQuery{Page: 1, PageSize: 500}, nil)
 
 	want := map[string]inventory.CompareStatus{
 		"2024-archive": inventory.CompareRemoved,
@@ -359,7 +360,7 @@ func TestCompareLevel_MergeAllocsDoNotGrowWithTheLevel(t *testing.T) {
 		before, after := openKeysIndex(t, keys...), openKeysIndex(t, keys...)
 		q := inventory.CompareQuery{Page: 1, PageSize: 50, HideUnchanged: true}
 
-		return testing.AllocsPerRun(20, func() { _ = inventory.CompareLevel(before, after, "", q, nil) })
+		return testing.AllocsPerRun(20, func() { _ = compareLevel(t, before, after, "", q, nil) })
 	}
 	narrow, wide := allocs(20), allocs(2000)
 	if wide > narrow+2 {
@@ -369,7 +370,7 @@ func TestCompareLevel_MergeAllocsDoNotGrowWithTheLevel(t *testing.T) {
 
 func compareOrder(t *testing.T, before, after *indexread.Index, sortBy, dir string) []string {
 	t.Helper()
-	got := inventory.CompareLevel(before, after, "", inventory.CompareQuery{SortBy: sortBy, Dir: dir, Page: 1, PageSize: 50}, nil)
+	got := compareLevel(t, before, after, "", inventory.CompareQuery{SortBy: sortBy, Dir: dir, Page: 1, PageSize: 50}, nil)
 	names := make([]string, len(got.Children))
 	for i, c := range got.Children {
 		names[i] = c.Segment
@@ -425,11 +426,15 @@ func referenceSelf(a, b *indexread.Index, cost inventory.CompareCostFunc) invent
 	rootA, _ := a.Lookup("")
 	rootB, _ := b.Lookup("")
 	sa, sb := a.Stats(rootA), b.Stats(rootB)
+	costA, pricedA := cost(a, rootA)
+	costB, pricedB := cost(b, rootB)
 	return inventory.CompareSelf{
 		Objects:      inventory.CompareNumeric{Before: sa.ObjectCount, After: sb.ObjectCount, Delta: int64(sb.ObjectCount) - int64(sa.ObjectCount)},
 		Bytes:        inventory.CompareNumeric{Before: sa.TotalBytes, After: sb.TotalBytes, Delta: int64(sb.TotalBytes) - int64(sa.TotalBytes)},
-		CostBefore:   cost(a, rootA),
-		CostAfter:    cost(b, rootB),
+		CostBefore:   costA,
+		CostAfter:    costB,
+		PricedA:      pricedA,
+		PricedB:      pricedB,
 		HasTierDataA: true,
 		HasTierDataB: true,
 	}
@@ -461,30 +466,27 @@ func referenceCompare(a, b *indexread.Index, q inventory.CompareQuery, cost inve
 		var hasChildren, pricedA, pricedB bool
 		if e[0].ok {
 			st := a.Stats(e[0].pos)
-			oa, ba, ca = st.ObjectCount, st.TotalBytes, cost(a, e[0].pos)
+			oa, ba = st.ObjectCount, st.TotalBytes
+			ca, pricedA = cost(a, e[0].pos)
 			hasChildren = a.HasChildren(e[0].pos)
-			pricedA = len(a.TierBreakdown(e[0].pos)) > 0
 		}
 		if e[1].ok {
 			st := b.Stats(e[1].pos)
-			ob, bb, cbb = st.ObjectCount, st.TotalBytes, cost(b, e[1].pos)
+			ob, bb = st.ObjectCount, st.TotalBytes
+			cbb, pricedB = cost(b, e[1].pos)
 			hasChildren = hasChildren || b.HasChildren(e[1].pos)
-			pricedB = len(b.TierBreakdown(e[1].pos)) > 0
 		}
-		r := refCompareRow{name: inventory.SegmentOf("", full), objDelta: int64(ob) - int64(oa), byteDelta: int64(bb) - int64(ba), costDelta: int64(cbb) - int64(ca)}
+		r := refCompareRow{name: strings.TrimSuffix(full, "/"), objDelta: int64(ob) - int64(oa), byteDelta: int64(bb) - int64(ba), costDelta: int64(cbb) - int64(ca)}
 		r.child = inventory.CompareChild{
 			Segment:     r.name,
 			Prefix:      full,
 			Objects:     inventory.CompareNumeric{Before: oa, After: ob, Delta: r.objDelta},
 			Bytes:       inventory.CompareNumeric{Before: ba, After: bb, Delta: r.byteDelta},
 			HasChildren: hasChildren,
-			HasCost:     pricedA || pricedB,
-		}
-		if pricedA {
-			r.child.CostBefore = ca
-		}
-		if pricedB {
-			r.child.CostAfter = cbb
+			CostBefore:  ca,
+			CostAfter:   cbb,
+			PricedA:     pricedA,
+			PricedB:     pricedB,
 		}
 		switch {
 		case !e[0].ok:
@@ -553,7 +555,7 @@ func abs64(v int64) int64 {
 }
 
 func TestCompareLevel_MatchesMaterialisingReference(t *testing.T) {
-	cost := func(idx *indexread.Index, p uint64) uint64 { return idx.Stats(p).TotalBytes * 2 }
+	cost := func(idx *indexread.Index, p uint64) (uint64, bool) { return idx.Stats(p).TotalBytes * 2, p%3 != 0 }
 	for trial := range 15 {
 		before := randomTieredIndex(t, int64(100+trial), 250, false)
 		after := randomTieredIndex(t, int64(100+trial), 250, true)
@@ -566,7 +568,7 @@ func TestCompareLevel_MatchesMaterialisingReference(t *testing.T) {
 					var data inventory.CompareLevelData
 					for page := 1; ; page++ {
 						q.Page = page
-						data = inventory.CompareLevel(before, after, "", q, cost)
+						data = compareLevel(t, before, after, "", q, cost)
 						got = append(got, data.Children...)
 						if len(got) >= data.Total || len(data.Children) == 0 {
 							break
@@ -585,4 +587,20 @@ func TestCompareLevel_MatchesMaterialisingReference(t *testing.T) {
 			}
 		}
 	}
+}
+
+func compareLevel(tb testing.TB, a, b *indexread.Index, prefix string, q inventory.CompareQuery, cost inventory.CompareCostFunc) inventory.CompareLevelData {
+	tb.Helper()
+
+	return cachedLevel(tb, nil, a, b, prefix, q, cost)
+}
+
+func cachedLevel(tb testing.TB, c *inventory.LevelCache, a, b *indexread.Index, prefix string, q inventory.CompareQuery, cost inventory.CompareCostFunc) inventory.CompareLevelData {
+	tb.Helper()
+	data, err := c.CompareLevel(a, b, prefix, q, cost)
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	return data
 }

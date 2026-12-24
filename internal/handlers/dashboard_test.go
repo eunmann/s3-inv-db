@@ -2,6 +2,7 @@ package handlers_test
 
 import (
 	"bytes"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,10 +58,10 @@ func TestDashboard_LeadsWithEachBucket(t *testing.T) {
 	}
 
 	src := doc.Find("article").Eq(3)
-	text := squash(src.Text())
+	text := squash(visibleText(src))
 	for _, want := range []string{
-		"Objects 2", "Size " + humanfmt.BytesUint64(3*gib), "Est. cost $",
-		"+" + humanfmt.BytesUint64(2*gib) + " · +1 object · +$", "/mo since Oct 23",
+		"Objects 2", "Size " + humanfmt.BytesUint64(3*gib), "Est. cost / month $",
+		"+" + humanfmt.BytesUint64(2*gib) + " · +1 object · +$", "/month since Oct 23",
 		"A newer run from Oct 27 is available.",
 	} {
 		if !strings.Contains(text, want) {
@@ -94,9 +95,9 @@ func TestDashboard_LeadsWithEachBucket(t *testing.T) {
 		t.Errorf("unloaded configuration %q lacks Not loaded / Load latest run", unused)
 	}
 
-	total := squash(doc.Find(`p:contains("Latest loaded runs of")`).Text())
-	if want := "Latest loaded runs of 3 inventories in 2 buckets: 4 objects · " + humanfmt.BytesUint64(9*gib); !strings.HasPrefix(total, want) {
-		t.Errorf("total %q, want %q… (each configuration's newest loaded run once)", total, want)
+	total := squash(visibleText(doc.Find(`p:contains("Latest loaded runs of")`)))
+	if want := "Latest loaded runs of 2 buckets: 3 objects · " + humanfmt.BytesUint64(8*gib); !strings.HasPrefix(total, want) {
+		t.Errorf("total %q, want %q… (each bucket's newest loaded run once; logs/daily and logs/hourly list the same objects)", total, want)
 	}
 
 	alert := doc.Find(`[role="alert"]`)
@@ -285,11 +286,11 @@ func TestRunDateLabelAndDelta(t *testing.T) {
 			t.Errorf("runDateLabel(%q) = %q, want %q", in, got, want)
 		}
 	}
-	d := handlers.RunDelta{BytesH: "+12.4 GiB", CostH: "+$3.10/mo", SinceH: "Oct 25"}
-	if got, want := d.Line(), "+12.4 GiB · +$3.10/mo since Oct 25"; got != want {
+	d := handlers.RunDelta{Changes: []template.HTML{"+12.4 GiB", "+$3.10/month"}, SinceH: "Oct 25"}
+	if got, want := d.Line(), template.HTML("+12.4 GiB · +$3.10/month since Oct 25"); got != want {
 		t.Errorf("delta Line = %q, want %q", got, want)
 	}
-	if got, want := (handlers.RunDelta{SinceH: "Oct 25"}).Line(), "No change since Oct 25"; got != want {
+	if got, want := (handlers.RunDelta{SinceH: "Oct 25"}).Line(), template.HTML("No change since Oct 25"); got != want {
 		t.Errorf("unchanged delta Line = %q, want %q", got, want)
 	}
 }
@@ -300,37 +301,22 @@ func TestRunDateLabelAndDelta(t *testing.T) {
 func TestNewRunDelta(t *testing.T) {
 	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 	priced := func(objects, bytes, costMicro uint64) handlers.RunStats {
-		return handlers.RunStats{Objects: objects, Bytes: bytes, CostMicro: costMicro, CostH: "priced"}
+		return handlers.RunStats{Objects: objects, Bytes: bytes, CostMicro: costMicro, HasTiers: true, Priced: true}
 	}
 	for _, tc := range []struct {
 		name      string
 		prev, cur handlers.RunStats
-		want      string
+		want      template.HTML
 	}{
 		{"nothing moved", priced(10, 100, 5), priced(10, 100, 5), "No change since Oct 25"},
 		{"only objects moved", priced(10, 100, 5), priced(12, 100, 5), "+2 objects since Oct 25"},
 		{"one object fewer", priced(10, 100, 5), priced(9, 100, 5), "−1 object since Oct 25"},
-		{"only bytes moved", priced(10, 100, 5), priced(10, 2148, 5), "+2.00 KiB since Oct 25"},
-		{"everything moved", priced(12, 2148, 0), priced(10, 100, 2_000_000), "−2.00 KiB · −2 objects · +$2.00/mo since Oct 25"},
+		{"only bytes moved", priced(10, 100, 5), priced(10, 2148, 5), `<span title="+2,048 bytes"><span aria-hidden="true">+2.00 KiB</span><span class="sr-only">+2,048 bytes</span></span> since Oct 25`},
+		{"everything moved", priced(12, 200, 0), priced(10, 100, 2_000_000), "−100 B · −2 objects · +$2.00/month since Oct 25"},
 		{"cost without prices", handlers.RunStats{Objects: 1, Bytes: 1, CostMicro: 1}, handlers.RunStats{Objects: 1, Bytes: 1, CostMicro: 2}, "No change since Oct 25"},
 	} {
 		if got := handlers.NewRunDeltaForTest(tc.prev, tc.cur, "2026-10-25T20-50Z", now).Line(); got != tc.want {
 			t.Errorf("%s: Line = %q, want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestDashboardTotalLabel(t *testing.T) {
-	for _, tc := range []struct {
-		total handlers.DashboardTotal
-		want  string
-	}{
-		{handlers.DashboardTotal{Configs: 4, Buckets: 2}, "Latest loaded runs of 4 inventories in 2 buckets"},
-		{handlers.DashboardTotal{Configs: 2, Buckets: 1}, "Latest loaded runs of 2 inventories in 1 bucket"},
-		{handlers.DashboardTotal{Configs: 1, Buckets: 1}, "Latest loaded runs of 1 inventory in 1 bucket"},
-	} {
-		if got := tc.total.Label(); got != tc.want {
-			t.Errorf("Label() = %q, want %q", got, tc.want)
 		}
 	}
 }

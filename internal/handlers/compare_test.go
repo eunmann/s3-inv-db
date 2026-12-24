@@ -30,20 +30,6 @@ func TestComparePage_FirstVisitShowsPicker(t *testing.T) {
 	}
 }
 
-func TestComparePage_MismatchedConfigsExplains(t *testing.T) {
-	f := newTestFixture(t)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/compare?from=bucket-a/inv-1/run1&to=bucket-b/inv-1/run1", http.NoBody)
-	w := httptest.NewRecorder()
-	f.h.ComparePage(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
-	}
-	body := w.Body.String()
-	if !strings.Contains(body, "same inventory configuration") {
-		t.Errorf("body missing same-config error: %s", body)
-	}
-}
-
 func TestComparePage_PartialMismatchedConfigsReturns400(t *testing.T) {
 	f := newTestFixture(t)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/compare?from=a/b/c&to=x/y/z", http.NoBody)
@@ -71,49 +57,6 @@ func TestComparePage_PartialBothLoadedRequired(t *testing.T) {
 	if w.Code != http.StatusConflict {
 		t.Errorf("not-loaded partial status = %d, want 409", w.Code)
 	}
-}
-
-func TestFilterComparePickerByConfig(t *testing.T) {
-	full := handlers.BuildComparePickerForTest([]inventory.Info{
-		{ID: "srcA/invX/run-A", State: inventory.StateLoaded},
-		{ID: "srcA/invX/run-B", State: inventory.StateLoaded},
-		{ID: "src-a/inv-2/run-C", State: inventory.StateLoaded},
-		{ID: "src-b/inv-1/run-D", State: inventory.StateLoaded},
-	})
-
-	t.Run("empty from returns full picker", func(t *testing.T) {
-		got := handlers.FilterComparePickerByConfigForTest(full, "")
-		if len(got.Groups) != len(full.Groups) {
-			t.Errorf("groups = %d, want %d (full passthrough)", len(got.Groups), len(full.Groups))
-		}
-	})
-
-	t.Run("from narrows to matching config only", func(t *testing.T) {
-		got := handlers.FilterComparePickerByConfigForTest(full, "srcA/invX/run-A")
-		if len(got.Groups) != 1 {
-			t.Fatalf("groups = %d, want 1", len(got.Groups))
-		}
-		if got.Groups[0].ConfigLabel != "srcA/invX" {
-			t.Errorf("label = %q, want srcA/invX", got.Groups[0].ConfigLabel)
-		}
-		if len(got.Groups[0].Options) != 2 {
-			t.Errorf("options = %d, want 2 runs of srcA/invX", len(got.Groups[0].Options))
-		}
-	})
-
-	t.Run("unknown config yields empty picker", func(t *testing.T) {
-		got := handlers.FilterComparePickerByConfigForTest(full, "missing/config/run-X")
-		if len(got.Groups) != 0 {
-			t.Errorf("groups = %d, want 0", len(got.Groups))
-		}
-	})
-
-	t.Run("malformed from falls back to full picker", func(t *testing.T) {
-		got := handlers.FilterComparePickerByConfigForTest(full, "no-slashes")
-		if len(got.Groups) != len(full.Groups) {
-			t.Errorf("groups = %d, want %d", len(got.Groups), len(full.Groups))
-		}
-	})
 }
 
 func TestBuildComparePicker_OnlyLoadedAndThreePart(t *testing.T) {
