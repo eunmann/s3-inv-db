@@ -87,7 +87,7 @@ fields little-endian:
 | Offset | Size | Field | Description |
 |--------|------|-------|-------------|
 | 0 | 4 | Magic | `0x53334944` ("S3ID" in ASCII) |
-| 4 | 4 | Version | Format version (currently `16`) |
+| 4 | 4 | Version | Format version (currently `17`) |
 | 8 | 8 | Count | Number of rows |
 | 16 | 4 | Width | Row stride in bytes |
 
@@ -242,7 +242,7 @@ starts, plus stats bounds per block of rows:
 | File | Description |
 |------|-------------|
 | `depth_offsets.u64` | `depth_offsets[d]` = the first position at depth `d`; a trailing sentinel holds the total |
-| `depth_blocks.u64` | Per block of 64 consecutive positions of one depth, bounds on their object counts and bytes |
+| `depth_blocks.u64` | Per block of 64 consecutive positions of one depth, bounds on their object counts and bytes; then levels of bounds over 64 blocks, 4096 and so on |
 
 The prefixes at depth 2 are positions `[depth_offsets[2],
 depth_offsets[3])`. A reader keeps the offsets in memory (one per
@@ -264,6 +264,19 @@ top 6 bits are an exponent `e ≥ 1` and the value is
 `(1024 | low 10 bits) << (e − 1)`, saturating at `2^64 − 1`. Minimums
 round down and maximums up, so a block's bounds hold every entry, at
 most 0.1% wider than its true extremes. 0.125 B per prefix.
+
+After the last depth's blocks come the levels: for each depth in turn
+with more than 64 blocks, a level of words that each merge the bounds
+of up to 64 blocks, then a level merging 64 words of that one, until a
+level has at most 64 words. The offsets alone give every size, so the
+file is still checked exactly on open. The levels add 1/64 of the
+blocks' size (0.002 B per prefix).
+
+A search for a depth's rows of at least some size reads down the levels
+from the lowest with few words over its span, so it reads the bounds
+and blocks around the rows it finds, not one bound per 64 rows. The
+splits behind "Where the space is" and "What changed" find a prefix's
+large children this way.
 
 Ranked queries (top-N, early size and objects pages) and filtered
 descendant pages read the bounds first and skip blocks that can't
@@ -538,4 +551,4 @@ from the file-header format version.
 
 ## Versioning
 
-The format version in file headers lets a reader refuse files it would mis-decode. Version 16 is the current format; readers accept only that version, and an index written by any other version is rebuilt.
+The format version in file headers lets a reader refuse files it would mis-decode. Version 17 is the current format; readers accept only that version, and an index written by any other version is rebuilt.

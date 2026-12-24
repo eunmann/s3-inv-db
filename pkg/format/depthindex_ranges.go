@@ -20,6 +20,7 @@ type DepthIndexRanges struct {
 	sizes, blockBase []uint64
 	offsetsPath      string
 	blocksPath       string
+	levels           blockLevelsBuilder
 	// The depth and the row within it the parts merged reach.
 	depth  int
 	local  uint64
@@ -47,13 +48,16 @@ func NewDepthIndexRanges(outDir string, sizes []uint64, sums *Checksums) (*Depth
 	}
 	var rows uint64
 	for d, size := range w.sizes {
-		w.blockBase[d+1] = w.blockBase[d] + (size+DepthBlockSize-1)/DepthBlockSize
+		w.blockBase[d+1] = w.blockBase[d] + blockCount(size)
 		rows += size
 	}
 	if err := writeDepthOffsets(w.offsetsPath, w.sizes, rows, sums); err != nil {
 		return nil, err
 	}
 	blocks := w.blockBase[n]
+	for d := range w.sizes {
+		blocks += blockLevelWords(w.blockBase[d+1] - w.blockBase[d])
+	}
 	head := EncodeHeader(Header{Magic: MagicNumber, Version: Version, Count: blocks, Width: 8})
 	f, err := createSizedFile(w.blocksPath, head, HeaderSize+8*int64(blocks), sums)
 	if err != nil {
@@ -90,8 +94,10 @@ func writeDepthOffsets(path string, sizes []uint64, rows uint64, sums *Checksums
 }
 
 // DepthIndexPart is what a range leaves for Merge: its depth, its first
-// row within the depth and its rows.
+// row within the depth, its rows and, per run of its blocks that share
+// a word of the level above, their merged bounds.
 type DepthIndexPart struct {
+	runs        []uint64
 	depth       int
 	first, rows uint64
 }
@@ -116,7 +122,7 @@ func (r *DepthIndexRange) Start(depth int, local uint64, part *DepthIndexPart) e
 	if depth >= len(r.w.sizes) || local > r.w.sizes[depth] || local%DepthBlockSize != 0 {
 		return fmt.Errorf("%w: range at row %d of depth %d", ErrDepthOrder, local, depth)
 	}
-	*part = DepthIndexPart{depth: depth, first: local}
+	*part = DepthIndexPart{runs: part.runs[:0], depth: depth, first: local}
 	r.part, r.open = part, blockAcc{}
 
 	return r.buf.seek(HeaderSize + 8*int64(r.w.blockBase[depth]+local/DepthBlockSize))
@@ -143,7 +149,14 @@ func (r *DepthIndexRange) writeBlock() error {
 	if err != nil {
 		return err
 	}
-	binary.LittleEndian.PutUint64(dst, packBlockBounds(r.open.bounds))
+	packed := packBlockBounds(r.open.bounds)
+	binary.LittleEndian.PutUint64(dst, packed)
+	p := r.part
+	if block := (p.first + p.rows - 1) / DepthBlockSize; len(p.runs) == 0 || block%blockFanout == 0 {
+		p.runs = append(p.runs, packed)
+	} else {
+		p.runs[len(p.runs)-1] = mergePackedBounds(p.runs[len(p.runs)-1], packed)
+	}
 	r.open = blockAcc{}
 
 	return nil
@@ -169,14 +182,36 @@ func (w *DepthIndexRanges) Merge(p *DepthIndexPart) error {
 	if p.rows == 0 {
 		return nil
 	}
-	for w.depth < len(w.sizes) && w.local == w.sizes[w.depth] {
-		w.depth, w.local = w.depth+1, 0
-	}
+	w.skipFullDepths()
 	if p.depth != w.depth || p.first != w.local {
 		return fmt.Errorf("%w: depth range at row %d of depth %d after row %d of depth %d",
 			errRangeOrder, p.first, p.depth, w.local, w.depth)
 	}
 	w.local += p.rows
+	w.levels.addRange(p.runs, blockCount(p.rows))
+
+	return nil
+}
+
+func (w *DepthIndexRanges) skipFullDepths() {
+	for w.depth < len(w.sizes) && w.local == w.sizes[w.depth] {
+		w.depth, w.local = w.depth+1, 0
+		w.levels.endDepth()
+	}
+}
+
+// writeLevels writes the levels above the blocks, after every block.
+func (w *DepthIndexRanges) writeLevels() error {
+	if len(w.levels.words) == 0 {
+		return nil
+	}
+	data := make([]byte, 0, 8*len(w.levels.words))
+	for _, packed := range w.levels.words {
+		data = binary.LittleEndian.AppendUint64(data, packed)
+	}
+	if _, err := w.blocks.WriteAt(data, HeaderSize+8*int64(w.blockBase[len(w.sizes)])); err != nil {
+		return fmt.Errorf("write depth block levels: %w", err)
+	}
 
 	return nil
 }
@@ -184,12 +219,13 @@ func (w *DepthIndexRanges) Merge(p *DepthIndexPart) error {
 // Close finishes the files once every row is merged. On an error it
 // removes them.
 func (w *DepthIndexRanges) Close() error {
-	for w.depth < len(w.sizes) && w.local == w.sizes[w.depth] {
-		w.depth, w.local = w.depth+1, 0
-	}
+	w.skipFullDepths()
 	if w.depth != len(w.sizes) {
 		return errors.Join(fmt.Errorf("%w: rows merged up to row %d of depth %d of %d",
 			ErrDepthOrder, w.local, w.depth, len(w.sizes)), w.Abort())
+	}
+	if err := w.writeLevels(); err != nil {
+		return errors.Join(err, w.Abort())
 	}
 	err := closeSized(w.blocks)
 	w.blocks = nil

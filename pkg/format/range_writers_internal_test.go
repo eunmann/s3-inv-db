@@ -499,6 +499,8 @@ func TestDepthIndexRangesMatchWriter(t *testing.T) {
 		"wide":                 {1, 40, 5000, 300},
 		"deep":                 {1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233},
 		"trailing empty depth": {1, 70, 0},
+		"one block level":      {1, 64 * 64, 64*64 + 1, 3*64*64 + 100},
+		"two block levels":     {1, 64*64*64 + 70, 5000},
 	}
 	for name, sizes := range cases {
 		for _, split := range rangeSplits {
