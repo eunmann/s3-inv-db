@@ -10,15 +10,24 @@ import (
 // between reads when NewBus is given no limit.
 const defaultMaxPending = 256
 
-// Event is one change a Bus carries: a job's newest snapshot, or a
-// notice that an inventory's catalog state changed (loaded, unloaded,
-// evicted, pinned) outside any job.
+// Event is one change a Bus carries: a job's newest snapshot, a notice
+// that an inventory's catalog state changed (loaded, unloaded, evicted,
+// pinned) outside any job, or a notice that the S3 listing changed.
 type Event struct {
-	// Job is the job's snapshot; nil for an inventory notice.
+	// Job is the job's snapshot; nil for a notice.
 	Job *Job
+	// Listing is set for a listing notice.
+	Listing *ListingChange
 	// Inventory is the inventory the change is about: the job's
 	// inventory, or the one whose catalog state changed.
 	Inventory inventory.ID
+}
+
+// ListingChange says what a new S3 listing changed.
+type ListingChange struct {
+	// Config is the "<source>/<name>" whose runs changed; "" when
+	// configurations came or went or listing started or stopped failing.
+	Config string
 }
 
 // key identifies what an Event is about, so a newer event for the same
@@ -26,6 +35,9 @@ type Event struct {
 func (e Event) key() string {
 	if e.Job != nil {
 		return "job:" + string(e.Job.ID)
+	}
+	if e.Listing != nil {
+		return "listing:" + e.Listing.Config
 	}
 
 	return "inv:" + string(e.Inventory)
@@ -91,6 +103,14 @@ func (b *Bus) Publish(j Job) {
 // changed outside a job, e.g. the auto-loader evicted it.
 func (b *Bus) PublishInventory(id inventory.ID) {
 	b.publish(Event{Inventory: id})
+}
+
+// PublishListing tells every subscriber which configurations' runs a new
+// S3 listing changed (see ListingChange).
+func (b *Bus) PublishListing(configs []string) {
+	for _, c := range configs {
+		b.publish(Event{Listing: &ListingChange{Config: c}})
+	}
 }
 
 func (b *Bus) publish(ev Event) {

@@ -116,15 +116,15 @@ func (h *Handlers) Dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	views, fetchedAt, err := h.discovery.Snapshot(ctx)
+	views, listing, err := h.discovery.Snapshot(ctx)
 	if err != nil {
 		zerolog.Ctx(ctx).Error().Err(err).Msg("dashboard discovery failed")
 		data.DiscoveryError = "Failed to list discovered inventories. See server logs for details."
 	}
-	if !fetchedAt.IsZero() {
-		data.SnapshotAge = templates.Span(time.Since(fetchedAt))
+	if !listing.At.IsZero() {
+		data.SnapshotAge = templates.Span(time.Since(listing.At))
 		if h.discoveryRefreshInterval > 0 {
-			remaining := time.Until(fetchedAt.Add(h.discoveryRefreshInterval))
+			remaining := time.Until(listing.At.Add(h.discoveryRefreshInterval))
 			if remaining <= 0 {
 				data.NextRefreshIn = "due now"
 			} else {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -64,7 +65,7 @@ func discoveredJSON(v *inventory.MergedInventory) client.DiscoveredInventory {
 func (h *Handlers) ListConfigurationsAPI(w http.ResponseWriter, r *http.Request) {
 	resp := client.ConfigurationsResponse{DiscoveryEnabled: h.discovery.Enabled()}
 	if h.discovery.Enabled() {
-		views, _, err := h.discovery.Snapshot(r.Context())
+		views, err := h.listedRuns(r.Context())
 		if err != nil {
 			zerolog.Ctx(r.Context()).Error().Err(err).Msg("api configurations discovery")
 			WriteJSONError(w, http.StatusBadGateway, "failed to list discovered inventories")
@@ -259,12 +260,7 @@ func (h *Handlers) LoadInventoryAPI(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) UnloadInventoryAPI(w http.ResponseWriter, r *http.Request) {
 	id := inventory.ID(pathParam(r, "id"))
 	h.runInventoryOp(w, r, id, "unload", func(ctx context.Context) error {
-		if err := h.manager.Unload(ctx, id); err != nil {
-			return err //nolint:wrapcheck // runInventoryOp maps the manager's sentinel errors
-		}
-		h.freeRunCache(ctx, id)
-
-		return nil
+		return h.manager.Unload(ctx, id)
 	})
 }
 
@@ -312,7 +308,6 @@ func (h *Handlers) DeleteInventoryAPI(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
-	h.freeRunCache(r.Context(), id)
 
 	WriteJSON(w, http.StatusOK, client.DeleteResponse{Status: "deleted"})
 }
@@ -490,11 +485,31 @@ func (h *Handlers) annotateGroupsFromConfig(ctx context.Context, groups []Invent
 	}
 }
 
+// errNotListed: S3 hasn't been listed yet.
+var errNotListed = errors.New("the inventory source hasn't been listed yet")
+
+// listedRuns is the snapshot's runs for the JSON API, which has no
+// place for a notice: until there is a good listing it is an error, not
+// a short list.
+func (h *Handlers) listedRuns(ctx context.Context) ([]inventory.MergedInventory, error) {
+	views, listing, err := h.discovery.Snapshot(ctx)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("discovery snapshot: %w", err)
+	case !listing.At.IsZero():
+		return views, nil
+	case listing.Err != nil:
+		return nil, listing.Err
+	}
+
+	return nil, errNotListed
+}
+
 // ListDiscoveredAPI lists inventories under the configured S3 source,
 // merging in any current load state. Returns 503 when discovery is not
 // configured (server started without --s3-source or --index-source).
 func (h *Handlers) ListDiscoveredAPI(w http.ResponseWriter, r *http.Request) {
-	views, _, err := h.discovery.Snapshot(r.Context())
+	views, err := h.listedRuns(r.Context())
 	if err != nil {
 		if errors.Is(err, inventory.ErrDiscoveryDisabled) {
 			WriteJSONError(w, http.StatusServiceUnavailable, "discovery not configured (start the server with --s3-source or --index-source)")
