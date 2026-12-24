@@ -33,16 +33,11 @@ func (e *BudgetRefusedError) Error() string {
 	return "load refused by disk-budget planner: " + e.Plan.Refusal
 }
 
-// CacheRemover deletes an evicted run's on-disk index. Nil when the
-// server has no cache (no --s3-source or --index-source).
-type CacheRemover func(id inventory.ID) error
-
 // Gate orchestrates one load lifecycle.
 type Gate struct {
-	manager     *inventory.Catalog
-	tracker     *budget.Tracker
-	planner     *budget.Planner
-	removeCache CacheRemover
+	manager *inventory.Catalog
+	tracker *budget.Tracker
+	planner *budget.Planner
 	// admit serializes plan, evict and reserve (not the build), so two
 	// loads never plan against the same free space and evict for a
 	// reservation one of them then can't get.
@@ -58,14 +53,13 @@ type Gate struct {
 
 // New constructs a Gate. The tracker's used bytes must come from the
 // catalog (Catalog.LoadedBytes); the gate never adjusts them itself.
-func New(manager *inventory.Catalog, tracker *budget.Tracker, planner *budget.Planner, removeCache CacheRemover) *Gate {
+func New(manager *inventory.Catalog, tracker *budget.Tracker, planner *budget.Planner) *Gate {
 	return &Gate{
-		manager:     manager,
-		tracker:     tracker,
-		planner:     planner,
-		removeCache: removeCache,
-		retiring:    make(map[inventory.ID]int),
-		measured:    make(map[inventory.ID]uint64),
+		manager:  manager,
+		tracker:  tracker,
+		planner:  planner,
+		retiring: make(map[inventory.ID]int),
+		measured: make(map[inventory.ID]uint64),
 	}
 }
 
@@ -165,7 +159,7 @@ func (g *Gate) retiringLocked() map[inventory.ID]bool {
 // settle swaps the load's reservation for its built index, which the
 // catalog now counts at its measured size, and evicts for whatever an
 // estimate that fell short leaves over the cap. An index that can't be
-// made to fit is retracted and its cache removed, unless forced.
+// made to fit is retracted, unless forced.
 func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, force bool) error {
 	g.admit.Lock()
 	defer g.admit.Unlock()
@@ -199,18 +193,13 @@ func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, force 
 }
 
 // retract unloads id, whose built index is over the cap by over bytes
-// that evictions can't free, and removes its cache. Caller holds admit.
+// that evictions can't free. Caller holds admit.
 func (g *Gate) retract(ctx context.Context, id inventory.ID, over uint64, plan budget.Plan) error {
 	info, _ := g.manager.Get(id)
 	if err := g.manager.Retract(ctx, id); err != nil {
 		return fmt.Errorf("retract %s: %w", id, err)
 	}
 	g.measured[id] = info.IndexBytes
-	if g.removeCache != nil {
-		if err := g.removeCache(id); err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Stringer("id", id).Msg("remove retracted run's cache")
-		}
-	}
 	plan.Refusal = fmt.Sprintf("the built index is %d bytes, %d over the disk budget: %s", info.IndexBytes, over, plan.Refusal)
 
 	return &BudgetRefusedError{Plan: plan}
@@ -228,7 +217,7 @@ func (g *Gate) unmarkRetiring(victims []inventory.ID) {
 	}
 }
 
-// evict unloads victim and deletes its cache. A run already unloaded or
+// evict unloads victim, which deletes its index. A run already unloaded or
 // removed by someone else, or pinned since planning, frees nothing and
 // isn't an error: the reservation that follows refuses a load the space
 // is then short for.
@@ -239,13 +228,6 @@ func (g *Gate) evict(ctx context.Context, victim inventory.ID) error {
 		return nil
 	case err != nil:
 		return fmt.Errorf("evict %s: %w", victim, err)
-	}
-	// The eviction only frees disk once the cache is gone; leaving it
-	// would let unloaded runs pile up outside the budget.
-	if g.removeCache != nil {
-		if err := g.removeCache(victim); err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Stringer("id", victim).Msg("remove evicted run's cache")
-		}
 	}
 
 	return nil

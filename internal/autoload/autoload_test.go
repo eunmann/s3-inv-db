@@ -131,7 +131,7 @@ func TestAutoLoader_PicksNewestUnloadedRun(t *testing.T) {
 	}
 	ldr := &fakeLoader{}
 	sub := &inlineSubmitter{}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sub, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sub, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
 	a.Tick(t.Context())
 
 	if len(ldr.loaded) != 1 {
@@ -158,7 +158,7 @@ func TestAutoLoader_SkipsConfigsWithAutoLoadOff(t *testing.T) {
 		},
 	}
 	ldr := &fakeLoader{}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
 	a.Tick(t.Context())
 	if len(ldr.loaded) != 0 {
 		t.Errorf("expected 0 loads (auto-load off), got %d", len(ldr.loaded))
@@ -189,7 +189,7 @@ func TestAutoLoader_SkipsUserUnloadedRuns(t *testing.T) {
 		},
 	}
 	ldr := &fakeLoader{}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
 	a.Tick(t.Context())
 	if len(ldr.loaded) != 0 {
 		t.Errorf("expected 0 loads (user-unloaded), got %d", len(ldr.loaded))
@@ -201,7 +201,7 @@ func TestAutoLoader_PollFailureSetsBackoff(t *testing.T) {
 	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true})
 
 	disc := &fakeDiscovery{enabled: true, listErr: errBoom}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
 	a.Tick(t.Context())
 	cfg, err := cs.Get(t.Context(), "bkt", "inv")
 	if err != nil {
@@ -247,7 +247,7 @@ func TestAutoLoader_BackoffSuppressesPolling(t *testing.T) {
 	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true, PollBackoffUntil: future})
 
 	disc := &fakeDiscovery{enabled: true}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
 	a.Tick(t.Context())
 	if disc.listCall != 0 {
 		t.Errorf("Discovery.List should be skipped during backoff, got %d calls", disc.listCall)
@@ -267,7 +267,7 @@ func TestAutoLoader_SkipsDuplicateSubmission(t *testing.T) {
 	ldr := &fakeLoader{}
 	// Scheduler reports a live job already exists for this inventory.
 	sub := &inlineSubmitter{err: jobs.ErrDuplicateInventory}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sub, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sub, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
 	a.Tick(t.Context())
 
 	if len(sub.submitted) != 1 {
@@ -293,7 +293,7 @@ func TestAutoLoader_LoadFailureRecordsBackoff(t *testing.T) {
 		},
 	}
 	ldr := &fakeLoader{loadErr: errBoom}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
 	a.Tick(t.Context())
 
 	info, ok := mgr.Get(id)
@@ -330,7 +330,7 @@ func TestAutoLoader_NeverLoadsBeyondRetention(t *testing.T) {
 		runView("2026-01-01T00-00Z"), runView("2026-01-02T00-00Z"), runView("2026-01-03T00-00Z"),
 	}}
 	ldr := &fakeLoader{}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
 	a.Tick(t.Context())
 
 	if len(ldr.loaded) != 0 {
@@ -350,7 +350,7 @@ func TestAutoLoader_PollKeepsConcurrentPolicyChange(t *testing.T) {
 			t.Error(err)
 		}
 	}}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
 	a.Tick(t.Context())
 
 	cfg, err := cs.Get(t.Context(), "bkt", "inv")
@@ -372,7 +372,7 @@ func TestAutoLoader_PollNowTicksBeforeTheInterval(t *testing.T) {
 	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true, RetentionCount: 2})
 	disc := &fakeDiscovery{enabled: true}
 	a := autoload.New(autoload.Config{PollInterval: time.Hour},
-		autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+		autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
 	calls := func() int {
 		disc.mu.Lock()
 		defer disc.mu.Unlock()
@@ -421,7 +421,7 @@ func TestAutoLoader_QueuesARunNeverLoadedByHand(t *testing.T) {
 		views:   []inventory.MergedInventory{{SourceBucket: "bkt", Name: "inv", Run: "2026-01-03T00-00Z", ManifestKey: "k3", State: inventory.StateNotLoaded}},
 	}
 	ldr := &fakeLoader{}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sched, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sched, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
 	a.Tick(t.Context())
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -434,5 +434,65 @@ func TestAutoLoader_QueuesARunNeverLoadedByHand(t *testing.T) {
 			t.Fatalf("auto-load job never succeeded: %+v, %v", j, err)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// noJobs is the history of runs that never had a build.
+type noJobs struct{}
+
+func (noJobs) LatestForInventory(context.Context, inventory.ID) (jobs.Job, error) {
+	return jobs.Job{}, jobs.ErrStoreNotFound
+}
+
+// A build the user cancelled stays cancelled: the next poll must not
+// start it again. A newer run is loaded as usual.
+func TestAutoLoader_DoesNotRestartACancelledBuild(t *testing.T) {
+	db := openTestDB(t)
+	cs := inventory.NewConfigStore(db)
+	store, err := inventory.NewStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := inventory.NewCatalog(store)
+	t.Cleanup(func() { _ = mgr.Close() })
+	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true, RetentionCount: 2})
+	jobStore := jobs.NewStore(db)
+	sched := jobs.NewScheduler(jobStore, jobs.NewBus(0))
+	t.Cleanup(func() { _ = sched.Shutdown(context.Background()) })
+
+	disc := &fakeDiscovery{
+		enabled: true,
+		catalog: mgr,
+		views:   []inventory.MergedInventory{{SourceBucket: "bkt", Name: "inv", Run: "2026-01-03T00-00Z", ManifestKey: "k3"}},
+	}
+	started := make(chan inventory.ID, 4)
+	hang := func(ctx context.Context, d inventory.Inventory, _ events.ProgressFunc, _ *events.Bus) error {
+		started <- d.CompositeID()
+		<-ctx.Done()
+
+		return ctx.Err()
+	}
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: hang, Submitter: sched, History: jobStore, ConfigStore: cs, Manager: mgr}, nil)
+	a.Tick(t.Context())
+	first := <-started
+	job, ok := sched.LiveForInventory(first)
+	if !ok {
+		t.Fatal("no live job for the auto-load")
+	}
+	if err := sched.Cancel(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	for len(sched.Live()) > 0 {
+		time.Sleep(time.Millisecond)
+	}
+
+	a.Tick(t.Context())
+	if live := sched.Live(); len(live) != 0 {
+		t.Fatalf("the poll after a cancel started %v again", live[0].InventoryID)
+	}
+	disc.views = append(disc.views, inventory.MergedInventory{SourceBucket: "bkt", Name: "inv", Run: "2026-01-04T00-00Z", ManifestKey: "k4"})
+	a.Tick(t.Context())
+	if got, want := <-started, inventory.ID("bkt/inv/2026-01-04T00-00Z"); got != want {
+		t.Errorf("loaded %s, want the newer run %s", got, want)
 	}
 }

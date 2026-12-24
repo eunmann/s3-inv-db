@@ -168,13 +168,10 @@ func TestDashboard_ShowsBuildProgress(t *testing.T) {
 	if err := mgr.Register(t.Context(), unusedRun.CompositeID(), "weekly", "s3://dst/m.json"); err != nil {
 		t.Fatal(err)
 	}
-	job := jobs.Job{ID: "job-run", InventoryID: unusedRun.CompositeID(), Kind: jobs.KindBuild, State: jobs.StateRunning, Stage: "downloading", StartedAt: time.Now()}
-	if err := h.JobStoreForTest().Upsert(t.Context(), job); err != nil {
-		t.Fatal(err)
-	}
+	job := holdJob(t, h, unusedRun.CompositeID(), jobs.Update{Stage: "downloading"})
 	doc := renderDashboard(t, h)
 	el := doc.Find(`[data-live-inv="new/weekly/2026-10-21T03-00Z"]`)
-	if el.AttrOr("data-job-id", "") != "job-run" || el.AttrOr("data-job-state", "") != "running" || el.Find("[data-live-bar]").Length() != 1 || el.Find("[data-live-text]").Length() != 1 {
+	if el.AttrOr("data-job-id", "") != string(job.ID) || el.AttrOr("data-job-state", "") != "running" || el.Find("[data-live-bar]").Length() != 1 || el.Find("[data-live-text]").Length() != 1 {
 		t.Errorf("progress hooks missing: %q", squash(el.Text()))
 	}
 	if !strings.Contains(squash(doc.Find(`section[aria-labelledby="status-heading"]`).Text()), "Builds in progress 1") {

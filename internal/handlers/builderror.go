@@ -37,6 +37,8 @@ func summarizeBuildError(raw string) string {
 		return "Cancelled."
 	case strings.Contains(lower, "server restart"), strings.Contains(lower, "server shut down"):
 		return "Interrupted by a server restart. Load it again to rebuild it."
+	case strings.Contains(lower, "lost track of this build"):
+		return "The server lost track of this build. Load it again."
 	case containsAny(lower, "nosuchkey", "statuscode: 404"):
 		if uri := s3URIIn(raw); uri != "" {
 			return "An inventory data file is missing from S3: " + uri + ". The inventory may have been deleted or moved."

@@ -79,9 +79,6 @@ func (s *uiSource) BuildWith(ctx context.Context, key inventory.CacheKey, _ stri
 	return indexOf(s.t, objects), nil //nolint:contextcheck // builds synchronously, on the test's context
 }
 
-func (s *uiSource) RemoveCache(inventory.CacheKey) error             { return nil }
-func (s *uiSource) CacheSizeBytes(inventory.CacheKey) (int64, error) { return 1 << 20, nil }
-
 // addRun lists a run holding objects, by its "source/name/run" id.
 func (s *uiSource) addRun(id inventory.ID, objects map[string]uint64) {
 	s.t.Helper()
@@ -153,7 +150,7 @@ func newUIServer(t *testing.T) *uiServer {
 	h := handlers.New(stores.catalog, renderer, cfg.PriceTable,
 		handlers.Deps{JobMgr: stores.jobs, JobStore: stores.jobStore, JobBus: stores.jobBus, ConfigStore: stores.config, Tracker: tracker},
 		handlers.WithDiscovery(discovery), handlers.WithDiscoveryRefreshInterval(time.Minute),
-		handlers.WithS3Source(cfg.S3Source), handlers.WithCacheStore(src), handlers.WithAutoLoad(true),
+		handlers.WithS3Source(cfg.S3Source), handlers.WithAutoLoad(true),
 	)
 	u := &uiServer{src: src, Server: &Server{
 		config: cfg, router: chi.NewRouter(), manager: stores.catalog, invStore: stores.inv, configStore: stores.config,

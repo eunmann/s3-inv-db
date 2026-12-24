@@ -140,7 +140,10 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	tracker := budget.New(cfg.MaxIndexDisk, cfg.IndexHeadroomBytes, stores.catalog.LoadedBytes)
 	planner := budget.NewPlanner(tracker, retentionLookup(stores.config, cfg.AutoLoadRetentionDefault))
-	gate := loadcontrol.New(stores.catalog, tracker, planner, cacheRemover(wiring))
+	gate := loadcontrol.New(stores.catalog, tracker, planner)
+	if wiring != nil {
+		stores.catalog.SetIndexRemover(cacheRemover(wiring.Loader))
+	}
 	discovery, bldr := newDiscovery(cfg, stores, gate, wiring)
 
 	h := handlers.New(
@@ -152,7 +155,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 			ConfigStore: stores.config,
 			Tracker:     tracker,
 		},
-		buildHandlerOptions(cfg, discovery, bldr)...,
+		buildHandlerOptions(cfg, discovery)...,
 	)
 	cfg.Logger.Info().Int64("level_cache_bytes", h.LevelCacheBytes()).Msg("level cache configured")
 
@@ -168,7 +171,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		bldr:        bldr,
 		tracker:     tracker,
 		gate:        gate,
-		autoloader:  newAutoLoader(cfg, discovery, stores.config, stores.catalog, stores.jobs),
+		autoloader:  newAutoLoader(cfg, discovery, stores),
 		discovery:   discovery,
 		handlers:    h,
 	}
@@ -218,18 +221,15 @@ func newStores(cfg Config) (serverStores, error) {
 	}, nil
 }
 
-// CacheRemover deletes an evicted run's cache dir; nil without S3 wiring.
-func cacheRemover(wiring *discoveryWiring) loadcontrol.CacheRemover {
-	if wiring == nil {
-		return nil
-	}
-
+// cacheRemover deletes a run's cache dir. An inventory registered from a
+// local path has none and keeps its directory.
+func cacheRemover(l *loader.Loader) func(inventory.ID) error {
 	return func(id inventory.ID) error {
 		p := id.Split()
 		if !p.OK {
-			return fmt.Errorf("%w: %q", errBadInventoryID, id)
+			return nil
 		}
-		if err := wiring.Loader.RemoveCache(inventory.CacheKey{SourceBucket: p.Source, InventoryID: p.Inventory, Run: p.Run}); err != nil {
+		if err := l.RemoveCache(inventory.CacheKey{SourceBucket: p.Source, InventoryID: p.Inventory, Run: p.Run}); err != nil {
 			return fmt.Errorf("remove cache: %w", err)
 		}
 
@@ -254,6 +254,7 @@ func newDiscovery(cfg Config, stores serverStores, gate *loadcontrol.Gate, wirin
 		inventory.WithBackend(wiring.Discoverer, wiring.Loader),
 		inventory.WithGate(gate.Load, size),
 		inventory.WithIndexRatios(stores.config),
+		inventory.WithOnListing(stores.jobBus.PublishListing),
 	)
 	cfg.Logger.Info().
 		Str("s3_source", cfg.S3Source).
@@ -265,7 +266,7 @@ func newDiscovery(cfg Config, stores serverStores, gate *loadcontrol.Gate, wirin
 	return disc, wiring.Loader
 }
 
-func buildHandlerOptions(cfg Config, discovery *inventory.Discovery, bldr *loader.Loader) []handlers.Option {
+func buildHandlerOptions(cfg Config, discovery *inventory.Discovery) []handlers.Option {
 	refreshInterval := cfg.DiscoveryRefreshInterval
 	if refreshInterval <= 0 {
 		refreshInterval = DefaultDiscoveryRefreshInterval
@@ -279,7 +280,6 @@ func buildHandlerOptions(cfg Config, discovery *inventory.Discovery, bldr *loade
 			hopts = append(hopts, opts...)
 		}
 	}
-	addIf(bldr != nil, handlers.WithLoader(bldr), handlers.WithCacheStore(bldr))
 	addIf(cfg.discoveryRoot() != "", handlers.WithS3Source(cfg.discoveryRoot()))
 	addIf(cfg.QueryBatchMax > 0, handlers.WithQueryBatchMax(cfg.QueryBatchMax))
 	addIf(len(cfg.ManagedConfigs) > 0, handlers.WithManagedConfigs(cfg.ManagedConfigs))
@@ -290,7 +290,7 @@ func buildHandlerOptions(cfg Config, discovery *inventory.Discovery, bldr *loade
 	return hopts
 }
 
-func newAutoLoader(cfg Config, discovery *inventory.Discovery, configStore *inventory.ConfigStore, catalog *inventory.Catalog, submitter autoload.Submitter) *autoload.AutoLoader {
+func newAutoLoader(cfg Config, discovery *inventory.Discovery, stores serverStores) *autoload.AutoLoader {
 	if !cfg.AutoLoad || !discovery.Enabled() {
 		return nil
 	}
@@ -303,9 +303,10 @@ func newAutoLoader(cfg Config, discovery *inventory.Discovery, configStore *inve
 	}, autoload.Deps{
 		Discovery:   discovery,
 		Loader:      loadFn,
-		Submitter:   submitter,
-		ConfigStore: configStore,
-		Manager:     catalog,
+		Submitter:   stores.jobs,
+		History:     stores.jobStore,
+		ConfigStore: stores.config,
+		Manager:     stores.catalog,
 	}, &cfg.Logger)
 	cfg.Logger.Info().Msg("auto-loader configured")
 
@@ -472,9 +473,8 @@ func (s *Server) reconcileCache(logger zerolog.Logger) {
 }
 
 var (
-	errEmptyCacheDir  = errors.New("CacheDir is required when S3Source or IndexSource is set")
-	errNoDB           = errors.New("server.Config.DB is required")
-	errBadInventoryID = errors.New("not a source/inventory/run id")
+	errEmptyCacheDir = errors.New("CacheDir is required when S3Source or IndexSource is set")
+	errNoDB          = errors.New("server.Config.DB is required")
 )
 
 // s3StartupTimeout caps how long s3fetch.NewClient may spend doing

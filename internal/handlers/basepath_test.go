@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
@@ -56,10 +55,7 @@ func TestBasePath_EveryPageAndPartial(t *testing.T) {
 	if err := h.ManagerForTest().Register(t.Context(), building, "inv", "s3://dst/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
-	job := jobs.Job{ID: "job-building", InventoryID: building, Kind: jobs.KindBuild, State: jobs.StateRunning, Stage: "downloading", StartedAt: time.Now()}
-	if err := h.JobStoreForTest().Upsert(t.Context(), job); err != nil {
-		t.Fatal(err)
-	}
+	holdJob(t, h, building, jobs.Update{Stage: "downloading"})
 	from, to := url.QueryEscape(string(runID(overviewRuns[4]))), url.QueryEscape(string(runID(overviewRuns[1])))
 
 	type request struct {

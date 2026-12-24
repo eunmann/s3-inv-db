@@ -137,19 +137,7 @@ func TestRunDrawer_LiveJobShowsCancelButton(t *testing.T) {
 	composite := disc.CompositeID()
 	seedInventoryRow(t, h.ManagerForTest(), composite)
 
-	now := time.Now().Truncate(time.Second)
-	job := jobs.Job{
-		ID: "j-run", InventoryID: composite, Kind: jobs.KindBuild,
-		State: jobs.StateRunning, Stage: "downloading",
-		StartedAt:    now.Add(-5 * time.Second),
-		AttemptCount: 1,
-		Stages: []jobs.StageRecord{
-			{Name: "downloading", StartedAt: now.Add(-5 * time.Second)},
-		},
-	}
-	if err := h.JobStoreForTest().Upsert(t.Context(), job); err != nil {
-		t.Fatalf("Upsert: %v", err)
-	}
+	job := holdJob(t, h, composite, jobs.Update{Stage: "downloading"})
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/partials/drawer/b/i/r", http.NoBody)
 	req = chiCtxWithParams(req, "src", "b", "id", "i", "run", "r")
@@ -160,8 +148,8 @@ func TestRunDrawer_LiveJobShowsCancelButton(t *testing.T) {
 	if !strings.Contains(body, "Cancel build") {
 		t.Errorf("live job must show Cancel button:\n%s", body)
 	}
-	if !strings.Contains(body, "/api/jobs/j-run/cancel") {
-		t.Errorf("cancel button must POST to /api/jobs/j-run/cancel:\n%s", body)
+	if !strings.Contains(body, "/api/jobs/"+string(job.ID)+"/cancel") {
+		t.Errorf("cancel button must cancel the running job:\n%s", body)
 	}
 }
 
@@ -309,18 +297,12 @@ func TestRunDrawer_RendersPrevAttemptsChain(t *testing.T) {
 		PrevJobID: "att-1",
 		StartedAt: t0.Add(10 * time.Second), FinishedAt: t0.Add(20 * time.Second),
 	}
-	third := jobs.Job{
-		ID: "att-3", InventoryID: composite, Kind: jobs.KindBuild,
-		State: jobs.StateRunning, AttemptCount: 3, Stage: "downloading",
-		PrevJobID: "att-2",
-		StartedAt: t0.Add(30 * time.Second),
-	}
-	for _, j := range []jobs.Job{first, second, third} {
+	for _, j := range []jobs.Job{first, second} {
 		if err := h.JobStoreForTest().Upsert(t.Context(), j); err != nil {
 			t.Fatalf("Upsert %s: %v", j.ID, err)
 		}
-		time.Sleep(1100 * time.Millisecond)
 	}
+	holdJob(t, h, composite, jobs.Update{Stage: "downloading"}, jobs.WithFollowOn(second))
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/partials/drawer/b/i/r", http.NoBody)
 	req = chiCtxWithParams(req, "src", "b", "id", "i", "run", "r")

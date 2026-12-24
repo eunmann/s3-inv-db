@@ -1,7 +1,9 @@
 package handlers_test
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/eunmann/s3-inv-db/internal/budget"
 	"github.com/eunmann/s3-inv-db/internal/dbtest"
@@ -65,4 +67,29 @@ func newWiredHandlersAt(tb testing.TB, base templates.BasePath, mgr *inventory.C
 		},
 		opts...,
 	), configStore
+}
+
+// holdJob submits a build of id that reports u and then runs until the
+// test ends, and returns its job. Every live job a page shows is one the
+// scheduler holds.
+func holdJob(t *testing.T, h *handlers.Handlers, id inventory.ID, u jobs.Update, opts ...jobs.SubmitOption) jobs.Job {
+	t.Helper()
+	job, err := h.JobManagerForTest().Submit(t.Context(), id, jobs.KindBuild, func(ctx context.Context, report func(jobs.Update)) error {
+		report(u)
+		<-ctx.Done()
+
+		return ctx.Err()
+	}, opts...)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	t.Cleanup(func() { _ = h.JobManagerForTest().Cancel(job.ID) })
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if live, ok := h.JobManagerForTest().LiveForInventory(id); ok && live.State == jobs.StateRunning && live.Stage == u.Stage {
+			return live
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job for %s never ran", id)
+		}
+	}
 }

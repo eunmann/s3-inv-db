@@ -88,8 +88,7 @@ func (h *Handlers) CancelJob(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// UnloadDiscoveredRowPartial releases the in-memory index, removes the
-// on-disk cache, and returns the row (now in StateNotLoaded).
+// UnloadDiscoveredRowPartial closes the run's index, deletes its files, and returns the row (now in StateNotLoaded).
 func (h *Handlers) UnloadDiscoveredRowPartial(w http.ResponseWriter, r *http.Request) {
 	src := pathParam(r, "src")
 	name := pathParam(r, "id")
@@ -100,7 +99,6 @@ func (h *Handlers) UnloadDiscoveredRowPartial(w http.ResponseWriter, r *http.Req
 
 		return
 	}
-	h.freeRunCache(r.Context(), composite)
 	h.renderDiscoveredRow(w, r, src, name, run)
 }
 
@@ -370,7 +368,7 @@ func (h *Handlers) latestJob(ctx context.Context, inv inventory.ID) (jobs.Job, e
 		return jobs.Job{}, fmt.Errorf("latest job for %s: %w", inv, err)
 	}
 
-	return j, nil
+	return h.jobMgr.Settled(ctx, h.jobStore, j), nil
 }
 
 // latestJobs is latestJob for every inventory at once: one store query,
@@ -379,6 +377,9 @@ func (h *Handlers) latestJobs(ctx context.Context) (map[inventory.ID]jobs.Job, e
 	latest, err := h.jobStore.LatestByInventory(ctx)
 	if latest == nil {
 		latest = make(map[inventory.ID]jobs.Job)
+	}
+	for id := range latest {
+		latest[id] = h.jobMgr.Settled(ctx, h.jobStore, latest[id])
 	}
 	live := h.jobMgr.Live()
 	for i := range live {
@@ -412,20 +413,4 @@ func (h *Handlers) submitDiscoveredLoadJob(parent context.Context, composite inv
 	}
 
 	return nil
-}
-
-// freeRunCache deletes the on-disk cache of a discovered run after it
-// was unloaded or removed, so an unloaded run never holds disk outside
-// the budget. Only composite source/inventory/run IDs have a cache, and
-// it lives under the loader's cache root: an inventory registered from
-// a local path keeps its directory. A failure is logged, not returned:
-// the memory side is already released.
-func (h *Handlers) freeRunCache(ctx context.Context, id inventory.ID) {
-	p := id.Split()
-	if h.loader == nil || !p.OK {
-		return
-	}
-	if err := h.loader.RemoveCache(inventory.CacheKey{SourceBucket: p.Source, InventoryID: p.Inventory, Run: p.Run}); err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Stringer("id", id).Msg("remove cache dir after unload")
-	}
 }

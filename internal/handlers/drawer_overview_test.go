@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
@@ -124,15 +123,12 @@ func TestRunDrawer_LiveBuildShowsDetails(t *testing.T) {
 	if err := h.ManagerForTest().Register(t.Context(), runID(run), "inv", "s3://dst/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
-	job := jobs.Job{ID: "job-live", InventoryID: runID(run), Kind: jobs.KindBuild, State: jobs.StateRunning, Stage: "downloading", StartedAt: time.Now()}
-	if err := h.JobStoreForTest().Upsert(t.Context(), job); err != nil {
-		t.Fatal(err)
-	}
+	job := holdJob(t, h, runID(run), jobs.Update{Stage: "downloading"})
 	doc := openDrawer(t, h, run).doc
 	if _, open := doc.Find("details#drawer-build").Attr("open"); !open {
 		t.Error("build details closed during a build")
 	}
-	if doc.Find("#drawer-cancel").AttrOr("hx-post", "") != "/api/jobs/job-live/cancel" {
+	if doc.Find("#drawer-cancel").AttrOr("hx-post", "") != "/api/jobs/"+string(job.ID)+"/cancel" {
 		t.Error("live build has no Cancel with a stable id")
 	}
 }

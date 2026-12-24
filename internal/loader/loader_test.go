@@ -110,13 +110,6 @@ func TestBuildWith_RefusesPathsOutsideRoot(t *testing.T) {
 	}
 }
 
-func TestCacheSizeBytes_RefusesPathsOutsideRoot(t *testing.T) {
-	l := loader.New(t.TempDir(), nil)
-	if _, err := l.CacheSizeBytes(key("buck", "..", "..")); !errors.Is(err, loader.ErrUnsafeCacheKey) {
-		t.Errorf("CacheSizeBytes err = %v, want ErrUnsafeCacheKey", err)
-	}
-}
-
 func TestBuild_RejectsEmptyArgs(t *testing.T) {
 	l := loader.New(t.TempDir(), nil)
 	ctx := t.Context()
@@ -206,41 +199,5 @@ func TestRemoveCache_DeletesExistingDir(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("dir still exists after RemoveCache: stat err = %v", err)
-	}
-}
-
-func TestCacheSizeBytes_MissingDirReturnsZero(t *testing.T) {
-	l := loader.New(t.TempDir(), nil)
-	size, err := l.CacheSizeBytes(key("buck", "inv", "never-built"))
-	if err != nil {
-		t.Fatalf("CacheSizeBytes: %v", err)
-	}
-	if size != 0 {
-		t.Errorf("size = %d, want 0", size)
-	}
-}
-
-func TestCacheSizeBytes_SumsAllFiles(t *testing.T) {
-	root := t.TempDir()
-	l := loader.New(root, nil)
-	dir, err := l.CacheDirFor(key("buck", "inv", "r"))
-	if err != nil {
-		t.Fatalf("CacheDirFor: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "nested"), 0o750); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "a.bin"), make([]byte, 100), 0o600); err != nil {
-		t.Fatalf("write a: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "nested", "b.bin"), make([]byte, 250), 0o600); err != nil {
-		t.Fatalf("write b: %v", err)
-	}
-	size, err := l.CacheSizeBytes(key("buck", "inv", "r"))
-	if err != nil {
-		t.Fatalf("CacheSizeBytes: %v", err)
-	}
-	if size != 350 {
-		t.Errorf("size = %d, want 350", size)
 	}
 }

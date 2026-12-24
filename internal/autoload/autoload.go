@@ -59,11 +59,17 @@ type Submitter interface {
 	Submit(ctx context.Context, invID inventory.ID, kind jobs.Kind, work jobs.Work, opts ...jobs.SubmitOption) (jobs.Job, error)
 }
 
+// JobHistory tells whether a run's latest build was cancelled.
+type JobHistory interface {
+	LatestForInventory(ctx context.Context, invID inventory.ID) (jobs.Job, error)
+}
+
 // AutoLoader polls Discovery on a ticker and submits new runs as jobs.
 type AutoLoader struct {
 	discovery   Discovery
 	loader      LoaderFunc
 	submitter   Submitter
+	history     JobHistory
 	configStore *inventory.ConfigStore
 	manager     *inventory.Catalog
 	logger      *zerolog.Logger
@@ -83,6 +89,7 @@ type Deps struct {
 	Discovery   Discovery
 	Loader      LoaderFunc
 	Submitter   Submitter
+	History     JobHistory
 	ConfigStore *inventory.ConfigStore
 	Manager     *inventory.Catalog
 }
@@ -105,6 +112,7 @@ func New(cfg Config, deps Deps, logger *zerolog.Logger) *AutoLoader {
 		discovery:   deps.Discovery,
 		loader:      deps.Loader,
 		submitter:   deps.Submitter,
+		history:     deps.History,
 		configStore: deps.ConfigStore,
 		manager:     deps.Manager,
 		logger:      logger,
@@ -194,7 +202,7 @@ func (a *AutoLoader) tick(ctx context.Context) {
 		key := merged[i].ConfigID()
 		byConfig[key] = append(byConfig[key], merged[i])
 	}
-	queue := a.pickTargets(byConfig, enabled)
+	queue := a.pickTargets(ctx, byConfig, enabled)
 	for k := range enabled {
 		c := enabled[k]
 		if err := a.configStore.RecordPoll(ctx, c.Source, c.Name, inventory.PollState{LastPolledAt: a.now()}); err != nil {
@@ -206,10 +214,10 @@ func (a *AutoLoader) tick(ctx context.Context) {
 
 // pickTargets returns, per enabled configuration, the newest run that
 // should be loaded next. Only the newest `retention` runs are
-// candidates: once they are loaded (or deliberately unloaded, or backing
-// off) nothing older is loaded, otherwise loading an older run would
+// candidates: once they are loaded (or deliberately unloaded, or their
+// build cancelled, or backing off) nothing older is loaded, otherwise loading an older run would
 // evict a newer one and the next tick would reload it, forever.
-func (a *AutoLoader) pickTargets(byConfig map[string][]inventory.MergedInventory, enabled map[string]inventory.Config) []inventory.Inventory {
+func (a *AutoLoader) pickTargets(ctx context.Context, byConfig map[string][]inventory.MergedInventory, enabled map[string]inventory.Config) []inventory.Inventory {
 	var queue []inventory.Inventory
 	for cfgID, cfg := range enabled {
 		runs := slices.DeleteFunc(slices.Clone(byConfig[cfgID]), func(r inventory.MergedInventory) bool {
@@ -238,6 +246,9 @@ func (a *AutoLoader) pickTargets(byConfig map[string][]inventory.MergedInventory
 					continue
 				}
 			}
+			if a.cancelled(ctx, r.CompositeID()) {
+				continue
+			}
 			target = r.Inventory
 
 			break
@@ -248,6 +259,23 @@ func (a *AutoLoader) pickTargets(byConfig map[string][]inventory.MergedInventory
 	}
 
 	return queue
+}
+
+// cancelled reports whether the user stopped the run's latest build: it
+// is then theirs to start again. A failed lookup counts as cancelled, so
+// a build the user stopped never restarts on its own.
+func (a *AutoLoader) cancelled(ctx context.Context, id inventory.ID) bool {
+	j, err := a.history.LatestForInventory(ctx, id)
+	if errors.Is(err, jobs.ErrStoreNotFound) {
+		return false
+	}
+	if err != nil {
+		a.logger.Warn().Err(err).Stringer("id", id).Msg("autoload: look up latest build")
+
+		return true
+	}
+
+	return j.State == jobs.StateCancelled
 }
 
 // runQueue submits each target as a build job. Submit returns

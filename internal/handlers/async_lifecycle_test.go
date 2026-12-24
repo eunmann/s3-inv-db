@@ -50,9 +50,6 @@ func (*slowBuilder) Evict(string, string) error { return nil }
 // returns 202 + queued, job moves through running, ends in failed (our
 // fake builder always fails after the delay).
 
-func (b *slowBuilder) RemoveCache(inventory.CacheKey) error             { return nil }
-func (b *slowBuilder) CacheSizeBytes(inventory.CacheKey) (int64, error) { return 0, nil }
-
 func TestAsyncLifecycle_LoadSucceeds(t *testing.T) {
 	disc := inventory.Inventory{SourceBucket: "b", Name: "i", Run: "2026-05-13T03-00Z", ManifestKey: "k/2026-05-13T03-00Z/manifest.json"}
 	h := newDiscoveredHandlers(t,

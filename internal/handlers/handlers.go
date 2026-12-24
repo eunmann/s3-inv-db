@@ -43,19 +43,9 @@ var ssePace = 250 * time.Millisecond
 //nolint:gochecknoglobals // mutable only via SetSSEMaxConnsPerIPForTest in export_test.go
 var sseMaxConnsPerIP = 8
 
-// CacheStore is the loader subset handlers actually use: cache size
-// for the dashboard + cache removal on unload. Narrower than
-// inventory.IndexBuilder (which Discovery needs for BuildWith)
-// so the handlers don't see methods they don't call.
-type CacheStore interface {
-	RemoveCache(key inventory.CacheKey) error
-	CacheSizeBytes(key inventory.CacheKey) (int64, error)
-}
-
 // Handlers contains all HTTP handlers and their dependencies. The
 // request-scoped logger comes from zerolog.Ctx(r.Context()).
 type Handlers struct {
-	loader      CacheStore
 	manager     *inventory.Catalog
 	discovery   *inventory.Discovery
 	configStore *inventory.ConfigStore
@@ -108,19 +98,10 @@ type Handlers struct {
 // WithDiscoverer.
 type Option func(*Handlers)
 
-// WithLoader installs the IndexBuilder used by Discovery for
-// builds. Pair with WithCacheStore for the cache-side wiring; the two
-// concerns are kept separate so the handler-facing cache subset is
-// type-checked at the call site rather than via a runtime assertion.
+// WithLoader installs the IndexBuilder used by the Discovery that New
+// constructs when WithDiscovery is not provided.
 func WithLoader(l inventory.IndexBuilder) Option {
 	return func(h *Handlers) { h.indexBldr = l }
-}
-
-// WithCacheStore installs the cache-aware loader used for unload cache
-// removal and the dashboard's on-disk size readout. Leaving it unset
-// puts the server in browse-only mode.
-func WithCacheStore(cs CacheStore) Option {
-	return func(h *Handlers) { h.loader = cs }
 }
 
 // WithDiscovery installs a pre-built Discovery. When unset, a
