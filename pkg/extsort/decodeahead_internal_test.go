@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/eunmann/s3-inv-db/pkg/tiers"
 	"github.com/rs/zerolog"
 )
 
@@ -210,10 +211,10 @@ func TestAheadMergeRemaining(t *testing.T) {
 // memory budget counts per run covers its batches' rows and the arena
 // chunks their prefixes may hold.
 func TestAheadRunHeapBytesCoversReadAhead(t *testing.T) {
-	rowBytes := int(unsafe.Sizeof(PrefixRow{}) + unsafe.Sizeof(int(0)))
+	rowBytes := int(unsafe.Sizeof(PrefixRow{}) + unsafe.Sizeof(int(0)) + unsafe.Sizeof(tiers.Stats{}))
 	// A batch ends at the first row past aheadBatchPrefixBytes, a key of
 	// up to 1 KiB, and its prefixes span at most two chunks more.
-	prefixBytes := aheadBatchPrefixBytes + 1024 + 2*prefixArenaChunk
+	prefixBytes := aheadBatchPrefixBytes + 1024 + 2*prefixArenaChunk + oldStatsChunk*int(unsafe.Sizeof(tiers.Stats{}))
 	if need := aheadBatches * (aheadBatchRows*rowBytes + prefixBytes); need > aheadRunHeapBytes {
 		t.Fatalf("a run's read-ahead holds up to %d bytes, aheadRunHeapBytes is %d", need, aheadRunHeapBytes)
 	}
