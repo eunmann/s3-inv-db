@@ -585,6 +585,41 @@ func twenty() []string {
 	return out
 }
 
+// TestSplitCostFollowsTheCut: a split reads the blocks that can hold a
+// part, not a wide prefix's children.
+func TestSplitCostFollowsTheCut(t *testing.T) {
+	const children = 40_000
+	objects := make([]testObject, children)
+	grown := make([]testObject, children)
+	for i := range objects {
+		objects[i] = testObject{Key: fmt.Sprintf("wide/c%05d/x", i), Size: 1 << 10}
+		if i%10_000 == 0 {
+			objects[i].Size = 1 << 30
+		}
+		grown[i] = objects[i]
+		if i%20_000 == 0 {
+			grown[i].Size *= 3
+		}
+	}
+	idx, after := openObjects(t, objects), openObjects(t, grown)
+	space, err := idx.SplitSpace(0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := indexread.SplitChanges(idx, after, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(space.Parts) != 4 || len(changes.Parts) != 2 {
+		t.Fatalf("%d parts and %d changes, want 4 and 2", len(space.Parts), len(changes.Parts))
+	}
+	for what, w := range map[string]indexread.Work{"space": space.Work(), "changes": changes.Work()} {
+		if w.Opened > 20 || w.Rows > children/50 || w.Bounds > children/20 {
+			t.Errorf("%s: %+v for %d children", what, w, children)
+		}
+	}
+}
+
 // TestSplitChangesKeepsEveryLargeChange: a prefix whose own bytes moved
 // by 5% of all that moved is listed, however many others changed.
 func TestSplitChangesKeepsEveryLargeChange(t *testing.T) {
