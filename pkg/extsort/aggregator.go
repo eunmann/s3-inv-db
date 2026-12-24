@@ -33,13 +33,13 @@ type Aggregator struct {
 	// position), and parents holds each node's parent at the same
 	// position: noNode for a root, deadNode once mapSegment has merged it
 	// into another node. Apart from the nodes, the walk's counting passes
-	// read only the parents. blocks hold the tiers of nodes with more
+	// read only the parents. spreads hold the tiers of nodes with more
 	// than one, and segs the nodes' keys. None holds a pointer, so the GC
 	// never scans them. All are reused after a spill, so a worker
 	// allocates them only while its largest spill is still growing.
 	slabs   [][]aggNode
 	parents [][]uint32
-	blocks  [][]tierBlock
+	spreads [][]tierSpread
 	segs    segmentArena
 	// path holds the nodes of lastKey's prefixes by depth (path[0] is the
 	// root), the previous key's: the next key reuses the ones whose
@@ -64,14 +64,16 @@ type Aggregator struct {
 	prefix   prefixBuilder
 	used     int
 	dead     int
-	// blocksUsed is how many tier blocks the nodes since the last spill
+	// spreadsUsed is how many tier spreads the nodes since the last spill
 	// have taken.
-	blocksUsed int
+	spreadsUsed int
+	// spread is nodeSpread's scratch.
+	spread []tierSpread
 	// root is the main tree's root node, or noNode.
 	root     uint32
 	maxDepth int
 	// bytes is the heap the nodes since the last spill take, with their
-	// keys and tier blocks: EstimatedMemoryUsage adds the node table and
+	// keys and tier spreads: EstimatedMemoryUsage adds the node table and
 	// the walk's scratch.
 	bytes    int64
 	tierMask uint64
@@ -79,10 +81,11 @@ type Aggregator struct {
 
 // aggNode is a prefix's statistics and where its key is. Count and bytes
 // are its totals. While tiers is 0 they are all in tier; otherwise
-// block tiers-1 holds them by tier, and they are always its sums, so a
-// node encodes as a row with them (see appendNodeStats). Most prefixes
-// hold one or a few objects, most of those in one tier, so most nodes
-// never take a block. The key is the parent's index and the segment,
+// spread tiers-1 starts the chain that holds them by tier, and they are
+// always its sums, so a node encodes as a row with them (see
+// appendNodeStats). Most prefixes hold one or a few objects, most of
+// those in one tier, so most nodes never take a spread, and one with
+// several takes only as many as it has tiers. The key is the parent's index and the segment,
 // segLen bytes at seg in segs; a root has none.
 type aggNode struct {
 	count  uint64
@@ -129,13 +132,13 @@ type aggSibling struct {
 // A node's heap cost is aggregatorNodeBytes (the node and its parent's
 // index), its key and, for a node of the main tree, its share of the
 // node table (see nodeSlotBytes); a node with several tiers also takes
-// a tier block. A spill's walk takes walkScratchBytes a node more, for
+// a spread for each. A spill's walk takes walkScratchBytes a node more, for
 // the counting sort that groups nodes by parent (childEnd and kids),
 // which the estimate counts from the first node on so that a worker's
 // first spill does not go past its cap.
 const (
 	aggregatorNodeBytes = int64(unsafe.Sizeof(aggNode{}) + unsafe.Sizeof(uint32(0)))
-	tierBlockBytes      = int64(unsafe.Sizeof(tierBlock{}))
+	tierSpreadBytes     = int64(unsafe.Sizeof(tierSpread{}))
 	walkScratchBytes    = 2 * int64(unsafe.Sizeof(uint32(0)))
 )
 
@@ -212,117 +215,90 @@ func (a *Aggregator) add(n *aggNode, size uint64, t tiers.ID) {
 }
 
 // addTier adds count objects of size bytes in tier t to node n, giving
-// it a tier block when t is a second tier.
+// it tier spreads when t is a second tier.
 func (a *Aggregator) addTier(n *aggNode, t tiers.ID, count, size uint64) {
+	if n.tiers == 0 && n.tier != t {
+		n.tiers = a.newSpread(tierSpread{tier: n.tier, count: n.count, bytes: n.bytes})
+	}
+	n.count += count
+	n.bytes += size
 	if n.tiers == 0 {
-		if n.tier == t {
-			n.count += count
-			n.bytes += size
+		return
+	}
+	// The chain ascends by tier.
+	at := &n.tiers
+	for *at != 0 {
+		e := a.spreadAt(*at)
+		if e.tier == t {
+			e.count += count
+			e.bytes += size
 
 			return
 		}
-		a.promote(n)
+		if e.tier > t {
+			break
+		}
+		at = &e.next
 	}
-	b := a.block(n.tiers)
-	if t.IsNoncurrent() {
-		b = a.oldBlock(b)
-		t = t.Class()
-	}
-	b.Counts[t] += count
-	b.Bytes[t] += size
-	n.count += count
-	n.bytes += size
+	*at = a.newSpread(tierSpread{tier: t, count: count, bytes: size, next: *at})
 }
 
-// promote gives node n a tier block holding its totals in its one tier,
-// so they stay the block's sums.
-func (a *Aggregator) promote(n *aggNode) {
-	ref, b := a.newBlock()
-	n.tiers = ref
-	t := n.tier
-	if t.IsNoncurrent() {
-		b = a.oldBlock(b)
-		t = t.Class()
-	}
-	b.Counts[t], b.Bytes[t] = n.count, n.bytes
+// tierSpread is what a node holds in one tier, one of a chain; next is
+// the following one as aggNode.tiers names it.
+type tierSpread struct {
+	count uint64
+	bytes uint64
+	next  uint32
+	tier  tiers.ID
 }
 
-// newBlock returns the next tier block, empty, and the reference that
-// names it.
-func (a *Aggregator) newBlock() (uint32, *tierBlock) {
-	slab, i := a.blocksUsed/tierBlockSlabLen, a.blocksUsed%tierBlockSlabLen
-	if slab == len(a.blocks) {
-		a.blocks = append(a.blocks, make([]tierBlock, tierBlockSlabLen))
-	}
-	a.blocksUsed++
-	a.bytes += tierBlockBytes
-	b := &a.blocks[slab][i]
-	*b = tierBlock{}
+// tierSpreadSlabLen is how many tier spreads the aggregator allocates at
+// a time.
+const tierSpreadSlabLen = 4096
 
-	return uint32(a.blocksUsed), b
+// newSpread stores e in the next tier spread and returns the reference
+// that names it.
+func (a *Aggregator) newSpread(e tierSpread) uint32 {
+	slab, i := a.spreadsUsed/tierSpreadSlabLen, a.spreadsUsed%tierSpreadSlabLen
+	if slab == len(a.spreads) {
+		a.spreads = append(a.spreads, make([]tierSpread, tierSpreadSlabLen))
+	}
+	a.spreadsUsed++
+	a.bytes += tierSpreadBytes
+	a.spreads[slab][i] = e
+
+	return uint32(a.spreadsUsed)
 }
 
-// oldBlock returns the block of b's noncurrent versions, giving it one
-// on first use.
-func (a *Aggregator) oldBlock(b *tierBlock) *tierBlock {
-	if b.old == 0 {
-		b.old, _ = a.newBlock()
-	}
+// spreadAt returns the tier spread a node's tiers field names.
+func (a *Aggregator) spreadAt(ref uint32) *tierSpread {
+	i := ref - 1
 
-	return a.block(b.old)
+	return &a.spreads[i/tierSpreadSlabLen][i%tierSpreadSlabLen]
+}
+
+// nodeSpread returns what n holds in each of its tiers, ascending. It is
+// valid until the next call.
+func (a *Aggregator) nodeSpread(n *aggNode) []tierSpread {
+	out := a.spread[:0]
+	if n.tiers == 0 {
+		out = append(out, tierSpread{tier: n.tier, count: n.count, bytes: n.bytes})
+	}
+	for ref := n.tiers; ref != 0; {
+		e := a.spreadAt(ref)
+		out = append(out, *e)
+		ref = e.next
+	}
+	a.spread = out
+
+	return out
 }
 
 // mergeNode adds src's objects to dst.
 func (a *Aggregator) mergeNode(dst, src *aggNode) {
-	if src.tiers == 0 {
-		a.addTier(dst, src.tier, src.count, src.bytes)
-
-		return
+	for _, e := range a.nodeSpread(src) {
+		a.addTier(dst, e.tier, e.count, e.bytes)
 	}
-	b := a.block(src.tiers)
-	a.addStats(dst, 0, &b.Stats)
-	if b.old != 0 {
-		a.addStats(dst, tiers.NumTiers, &a.block(b.old).Stats)
-	}
-}
-
-// addStats adds the objects of s, whose tiers' IDs start at base, to dst.
-func (a *Aggregator) addStats(dst *aggNode, base tiers.ID, s *tiers.Stats) {
-	for t := range MaxTiers {
-		if s.Counts[t]|s.Bytes[t] != 0 {
-			a.addTier(dst, base+tiers.ID(t), s.Counts[t], s.Bytes[t])
-		}
-	}
-}
-
-// tierBlockSlabLen is how many tier blocks the aggregator allocates at a
-// time.
-const tierBlockSlabLen = 256
-
-// block returns the tier block a node's tiers field names.
-func (a *Aggregator) block(ref uint32) *tierBlock {
-	i := ref - 1
-
-	return &a.blocks[i/tierBlockSlabLen][i%tierBlockSlabLen]
-}
-
-// nodeBlock returns n's tier block, or nil while it has one tier.
-func (a *Aggregator) nodeBlock(n *aggNode) *tierBlock {
-	if n.tiers == 0 {
-		return nil
-	}
-
-	return a.block(n.tiers)
-}
-
-// oldStats returns the noncurrent stats of a node's block, or nil when
-// it has none.
-func (a *Aggregator) oldStats(b *tierBlock) *tiers.Stats {
-	if b == nil || b.old == 0 {
-		return nil
-	}
-
-	return &a.block(b.old).Stats
 }
 
 // rootEntry returns the root's path entry: the main tree's, created on
@@ -537,7 +513,7 @@ func tierIDsFromMask(mask uint64) []tiers.ID {
 }
 
 // EstimatedMemoryUsage returns the heap the aggregator takes: its nodes
-// since the last spill, each with its key and any tier block counted as
+// since the last spill, each with its key and any tier spreads counted as
 // it is created; the main tree's node table at its allocated size; and
 // the spill's scratch at its allocated size, or for the walk as much as
 // the next spill will take if that is more. A spill keeps the table and
@@ -740,9 +716,7 @@ func (a *Aggregator) encodeNode(e *runEncoder, i uint32) error {
 	n := a.node(i)
 	shared := a.prefix.next(n.depth, a.segment(n))
 
-	b := a.nodeBlock(n)
-
-	return e.writeNode(shared, a.prefix.cur[shared:], n.depth, n.count, n.bytes, n.tier, b, a.oldStats(b))
+	return e.writeNode(shared, a.prefix.cur[shared:], n.depth, a.nodeSpread(n))
 }
 
 // mergeRuns merges the runs into rows, adding up a prefix in several,
@@ -810,7 +784,7 @@ func (a *Aggregator) soleRun() (int, bool) {
 // reset empties the aggregator once its rows are handed over.
 func (a *Aggregator) reset() {
 	a.children.reset()
-	a.used, a.dead, a.blocksUsed, a.bytes = 0, 0, 0, 0
+	a.used, a.dead, a.spreadsUsed, a.bytes = 0, 0, 0, 0
 	a.root = noNode
 	a.segs.reset()
 	// The cached path points at nodes the next use recycles.
@@ -1016,17 +990,16 @@ func (c *aggCursor) readNext(row *PrefixRow) (int, error) {
 		prefix = unsafe.String(unsafe.SliceData(p), k)
 	}
 	*row = PrefixRow{Prefix: prefix, Count: n.count, TotalBytes: n.bytes, Depth: n.depth}
-	if b := c.a.nodeBlock(n); b != nil {
-		row.TierCounts, row.TierBytes = b.Counts, b.Bytes
-		if old := c.a.oldStats(b); old != nil {
-			row.Old = c.arena.stats()
-			*row.Old = *old
+	for _, e := range c.a.nodeSpread(n) {
+		if !e.tier.IsNoncurrent() {
+			row.TierCounts[e.tier], row.TierBytes[e.tier] = e.count, e.bytes
+
+			continue
 		}
-	} else if n.tier.IsNoncurrent() {
-		row.Old = c.arena.stats()
-		row.Old.Counts[n.tier.Class()], row.Old.Bytes[n.tier.Class()] = n.count, n.bytes
-	} else {
-		row.TierCounts[n.tier], row.TierBytes[n.tier] = n.count, n.bytes
+		if row.Old == nil {
+			row.Old = c.arena.stats()
+		}
+		row.Old.Counts[e.tier.Class()], row.Old.Bytes[e.tier.Class()] = e.count, e.bytes
 	}
 	c.read++
 
@@ -1050,7 +1023,7 @@ func (c *aggCursor) Close() error { return nil }
 // node table so the GC can reclaim them. Call it only on an empty (just
 // spilled) aggregator.
 func (a *Aggregator) Release() {
-	a.slabs, a.parents, a.blocks, a.segs, a.path = nil, nil, nil, segmentArena{}, nil
+	a.slabs, a.parents, a.spreads, a.segs, a.path = nil, nil, nil, segmentArena{}, nil
 	a.childEnd, a.kids, a.stack, a.siblings, a.prefix = nil, nil, nil, nil, prefixBuilder{}
 	a.children.release()
 }

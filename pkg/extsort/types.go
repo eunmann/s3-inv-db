@@ -202,54 +202,27 @@ func appendOldStats(dst []byte, old *tiers.Stats) []byte {
 	return dst
 }
 
-// tierBlock is an aggregator node's count and bytes by tier, kept only
-// for a node with objects in more than one tier or both current and
-// noncurrent.
-type tierBlock struct {
-	tiers.Stats
-
-	// old is the block holding the noncurrent versions, as aggNode.tiers
-	// names it: 0 for none.
-	old uint32
-}
-
 // appendNodeStats appends what appendRunRecordStats appends for a row at
-// depth whose totals are count and bytes and are its tiers' sums: all in
-// tier when block is nil, otherwise spread as block, and old for the
-// noncurrent versions, hold them.
-func appendNodeStats(dst []byte, depth uint16, count, bytes uint64, tier tiers.ID, block *tierBlock, old *tiers.Stats) []byte {
+// depth that holds spread, ascending by tier, and those tiers' sums as
+// its totals.
+func appendNodeStats(dst []byte, depth uint16, spread []tierSpread) []byte {
 	dst = binary.AppendUvarint(dst, uint64(depth))
-	if block == nil {
-		if count|bytes == 0 {
-			return binary.AppendUvarint(dst, 0)
-		}
-		bit := int(tier.Class())
-		if tier.IsNoncurrent() {
-			bit += runRecordOldShift
-		}
-		dst = binary.AppendUvarint(dst, uint64(1)<<bit)
-		dst = binary.AppendUvarint(dst, count)
-
-		return binary.AppendUvarint(dst, bytes)
-	}
 	var mask uint64
-	for t := range MaxTiers {
-		if block.Counts[t]|block.Bytes[t] != 0 {
-			mask |= 1 << t
+	for i := range spread {
+		if e := &spread[i]; e.count|e.bytes != 0 {
+			bit := int(e.tier.Class())
+			if e.tier.IsNoncurrent() {
+				bit += runRecordOldShift
+			}
+			mask |= 1 << bit
 		}
-	}
-	current := mask
-	if old != nil {
-		mask |= oldMask(old)
 	}
 	dst = binary.AppendUvarint(dst, mask)
-	for m := current; m != 0; m &= m - 1 {
-		t := bits.TrailingZeros64(m)
-		dst = binary.AppendUvarint(dst, block.Counts[t])
-		dst = binary.AppendUvarint(dst, block.Bytes[t])
-	}
-	if old != nil {
-		dst = appendOldStats(dst, old)
+	for i := range spread {
+		if e := &spread[i]; e.count|e.bytes != 0 {
+			dst = binary.AppendUvarint(dst, e.count)
+			dst = binary.AppendUvarint(dst, e.bytes)
+		}
 	}
 
 	return dst

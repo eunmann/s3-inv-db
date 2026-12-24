@@ -283,56 +283,47 @@ func TestAggregatorAdversarialOrdersAreExact(t *testing.T) {
 
 // checkAggregatorAccounting recomputes from the nodes what the
 // aggregator has counted: the estimate (every node, its key and its tier
-// block, the node table's slots, the spill's scratch). It checks that
-// every tier block belongs to one node and every live node's totals are
+// spreads, the node table's slots, the spill's scratch). It checks that
+// every tier spread belongs to one node and every live node's totals are
 // its tiers' sums, that the node table holds each live non-root node of
 // the main tree once, under its key's hash, and that each node's stored
 // key names its parent.
 func checkAggregatorAccounting(t *testing.T, agg *Aggregator) {
 	t.Helper()
 	keyBytes := 0
-	blockOwner := map[uint32]uint32{}
+	spreadOwner := map[uint32]uint32{}
 	for i := range agg.used {
 		n := agg.node(uint32(i))
 		if n.segLen > 0 {
 			keyBytes += nodeKeyHeader + int(n.segLen)
 		}
-		if n.tiers != 0 {
-			if owner, ok := blockOwner[n.tiers]; ok || int(n.tiers) > agg.blocksUsed {
-				t.Fatalf("node %d has tier block %d of %d, node %d's too: %v", i, n.tiers, agg.blocksUsed, owner, ok)
+		for ref := n.tiers; ref != 0; ref = agg.spreadAt(ref).next {
+			if owner, ok := spreadOwner[ref]; ok || int(ref) > agg.spreadsUsed {
+				t.Fatalf("node %d has tier spread %d of %d, node %d's too: %v", i, ref, agg.spreadsUsed, owner, ok)
 			}
-			blockOwner[n.tiers] = uint32(i)
-			if old := agg.block(n.tiers).old; old != 0 {
-				if owner, ok := blockOwner[old]; ok || int(old) > agg.blocksUsed {
-					t.Fatalf("node %d has noncurrent tier block %d of %d, node %d's too: %v", i, old, agg.blocksUsed, owner, ok)
-				}
-				blockOwner[old] = uint32(i)
-			}
+			spreadOwner[ref] = uint32(i)
 		}
 		if agg.parent(uint32(i)) == deadNode {
 			continue
 		}
-		if b := agg.nodeBlock(n); b != nil {
-			var count, size uint64
-			for tier := range MaxTiers {
-				count += b.Counts[tier]
-				size += b.Bytes[tier]
+		var count, size uint64
+		last := -1
+		for _, e := range agg.nodeSpread(n) {
+			if int(e.tier) <= last {
+				t.Fatalf("node %d has tier %d after %d", i, e.tier, last)
 			}
-			if old := agg.oldStats(b); old != nil {
-				for tier := range MaxTiers {
-					count += old.Counts[tier]
-					size += old.Bytes[tier]
-				}
-			}
-			if count != n.count || size != n.bytes {
-				t.Fatalf("node %d has %d objects, %d bytes; its tiers add up to %d, %d", i, n.count, n.bytes, count, size)
-			}
+			last = int(e.tier)
+			count += e.count
+			size += e.bytes
+		}
+		if count != n.count || size != n.bytes {
+			t.Fatalf("node %d has %d objects, %d bytes; its tiers add up to %d, %d", i, n.count, n.bytes, count, size)
 		}
 	}
-	if len(blockOwner) != agg.blocksUsed {
-		t.Fatalf("%d of %d tier blocks belong to a node", len(blockOwner), agg.blocksUsed)
+	if len(spreadOwner) != agg.spreadsUsed {
+		t.Fatalf("%d of %d tier spreads belong to a node", len(spreadOwner), agg.spreadsUsed)
 	}
-	want := int64(agg.used)*aggregatorNodeBytes + int64(keyBytes) + int64(agg.blocksUsed)*tierBlockBytes
+	want := int64(agg.used)*aggregatorNodeBytes + int64(keyBytes) + int64(agg.spreadsUsed)*tierSpreadBytes
 	if agg.bytes != want {
 		t.Fatalf("counted %d node bytes; the nodes have %d", agg.bytes, want)
 	}

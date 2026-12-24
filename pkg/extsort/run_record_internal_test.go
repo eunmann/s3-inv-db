@@ -437,49 +437,32 @@ func TestRunRecordsTruncated(t *testing.T) {
 	}
 }
 
-// FuzzAppendNodeStats: a node's stats, in one tier or in a tier block
-// whose sums are its totals, encode byte for byte as the row holding the
-// same counts does.
+// FuzzAppendNodeStats: a node's stats by tier encode byte for byte as the
+// row holding the same counts does.
 func FuzzAppendNodeStats(f *testing.F) {
-	f.Add(uint16(0), uint8(0), uint64(1), uint64(0), []byte(nil))
-	f.Add(uint16(3), uint8(tiers.NumSlots-1), uint64(math.MaxUint64), uint64(math.MaxUint64), []byte(nil))
-	f.Add(uint16(1), uint8(2), uint64(0), uint64(0), []byte(nil))
-	f.Add(uint16(2), uint8(0), uint64(9), uint64(4), []byte{0, 1, 5, 1, 0, 0, 7, 3, 200, 15, 255, 255})
-	f.Add(uint16(1), uint8(MaxTiers), uint64(4), uint64(6), []byte(nil))
-	f.Add(uint16(2), uint8(0), uint64(9), uint64(4), []byte{0, 1, 5, byte(tiers.NumTiers), 2, 7, byte(tiers.NumTiers + 3), 3, 200})
-	f.Add(uint16(70), uint8(0), uint64(math.MaxUint64), uint64(63), []byte{3, 0, 0, 3, 1, 0, 3, 255, 255})
-	f.Fuzz(func(t *testing.T, depth uint16, tier uint8, count, size uint64, spread []byte) {
+	f.Add(uint16(0), uint64(1), uint64(0), []byte{0, 1, 0})
+	f.Add(uint16(3), uint64(math.MaxUint64), uint64(56), []byte{byte(tiers.NumSlots - 1), 1, 255})
+	f.Add(uint16(1), uint64(0), uint64(0), []byte{2, 0, 0})
+	f.Add(uint16(2), uint64(9), uint64(4), []byte{0, 1, 5, 1, 0, 0, 7, 3, 200, 15, 255, 255})
+	f.Add(uint16(2), uint64(9), uint64(4), []byte{0, 1, 5, byte(tiers.NumTiers), 2, 7, byte(tiers.NumTiers + 3), 3, 200})
+	f.Add(uint16(70), uint64(math.MaxUint64), uint64(63), []byte{3, 0, 0, 3, 1, 0, 3, 255, 255})
+	f.Fuzz(func(t *testing.T, depth uint16, count, size uint64, held []byte) {
 		row := PrefixRow{Depth: depth}
-		var block *tierBlock
-		var old *tiers.Stats
-		if len(spread) == 0 {
-			tier %= uint8(tiers.NumSlots)
-			addTierStats(&row, tiers.ID(tier), count, size)
-		} else {
-			// Each triple sets a tier's count and bytes.
-			block = &tierBlock{}
-			for i := 0; i+2 < len(spread); i += 3 {
-				tr := tiers.ID(spread[i]) % tiers.NumSlots
-				into := &block.Stats
-				if tr.IsNoncurrent() {
-					if old == nil {
-						old = &tiers.Stats{}
-					}
-					into = old
-				}
-				into.Counts[tr.Class()] = uint64(spread[i+1]) * count
-				into.Bytes[tr.Class()] = uint64(spread[i+2]) << (size % 57)
-			}
-			for tr := range tiers.NumTiers {
-				addTierStats(&row, tr, block.Counts[tr], block.Bytes[tr])
-				if old != nil {
-					addTierStats(&row, tiers.Noncurrent(tr), old.Counts[tr], old.Bytes[tr])
-				}
+		// Each triple sets a tier's count and bytes.
+		byTier := map[tiers.ID]tierSpread{}
+		for i := 0; i+2 < len(held); i += 3 {
+			tr := tiers.ID(held[i]) % tiers.NumSlots
+			byTier[tr] = tierSpread{tier: tr, count: uint64(held[i+1]) * count, bytes: uint64(held[i+2]) << (size % 57)}
+		}
+		var spread []tierSpread
+		for tr := range tiers.NumSlots {
+			if e, ok := byTier[tr]; ok {
+				spread = append(spread, e)
+				addTierStats(&row, tr, e.count, e.bytes)
 			}
 		}
 		want := appendRunRecordStats(nil, &row)
-		got := appendNodeStats(nil, depth, row.Count, row.TotalBytes, tiers.ID(tier), block, old)
-		if !bytes.Equal(got, want) {
+		if got := appendNodeStats(nil, depth, spread); !bytes.Equal(got, want) {
 			t.Fatalf("node stats %x, row stats %x for %+v", got, want, row)
 		}
 	})
