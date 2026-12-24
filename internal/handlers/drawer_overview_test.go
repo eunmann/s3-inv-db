@@ -110,7 +110,7 @@ func TestRunDrawer_FailedBuildSaysWhyOnce(t *testing.T) {
 	if !strings.Contains(tech.Find("summary").Text(), "Technical details") || !strings.Contains(tech.Text(), "RD3RNTQ2KIO4OQZ6") {
 		t.Error("raw error isn't inside Technical details")
 	}
-	if retry := doc.Find("#drawer-retry"); retry.AttrOr("hx-post", "") != "/api/jobs/job-failed/retry" || retry.AttrOr("hx-disabled-elt", "") != "this" {
+	if retry := doc.Find("#drawer-load"); retry.Text() != "Retry" || retry.AttrOr("hx-post", "") != "/partials/discovered/src/inv/"+overviewRuns[3]+"/load" || retry.AttrOr("hx-disabled-elt", "") != "this" {
 		t.Errorf("retry button %q", retry.AttrOr("hx-post", ""))
 	}
 }

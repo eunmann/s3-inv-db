@@ -129,21 +129,24 @@ func TestInventoriesPage_ShowsWhatEachRunHolds(t *testing.T) {
 		t.Fatalf("status %d", w.Code)
 	}
 	doc := parseHTML(t, w.Body.String())
-	sec := doc.Find(`section[aria-labelledby="grp-src-inv"]`)
+	sec := doc.Find(`section[aria-labelledby="grp-src_2finv"]`)
 
-	shown := sec.Find("table").First().Find("tbody")
+	shown := sec.Find("tbody tr")
 	var shownRuns []string
 	shown.Each(func(_ int, s *goquery.Selection) { shownRuns = append(shownRuns, s.AttrOr("data-live-inv", "")) })
 	want := []string{string(runID(overviewRuns[0])), string(runID(overviewRuns[1])), string(runID(overviewRuns[3])), string(runID(overviewRuns[4]))}
 	if strings.Join(shownRuns, ",") != strings.Join(want, ",") {
 		t.Errorf("shown rows %v, want %v", shownRuns, want)
 	}
-	older := sec.Find("details")
-	if got := strings.TrimSpace(older.Find("summary").Text()); got != "Show 2 older runs" {
-		t.Errorf("older runs summary %q", got)
+	older := sec.Find("#runs-src_2finv-older")
+	if got := strings.TrimSpace(older.Text()); got != "Show 2 older runs" {
+		t.Errorf("older runs control %q", got)
 	}
-	if older.Find("tbody").Length() != 2 {
-		t.Errorf("older runs = %d, want 2", older.Find("tbody").Length())
+	// Without scripts it is a link to the page with those runs shown.
+	ow := httptest.NewRecorder()
+	h.InventoriesPage(ow, httptest.NewRequestWithContext(t.Context(), http.MethodGet, older.AttrOr("href", ""), http.NoBody))
+	if n := parseHTML(t, ow.Body.String()).Find("tbody tr").Length(); n != len(overviewRuns) {
+		t.Errorf("%d runs with the older ones shown, want %d", n, len(overviewRuns))
 	}
 
 	if n := sec.Find(`span:contains("Latest")`).Length(); n != 1 {
@@ -162,9 +165,6 @@ func TestInventoriesPage_ShowsWhatEachRunHolds(t *testing.T) {
 	if !strings.Contains(summary, newerLine) || !strings.Contains(summary, "2026-10-26 03:00 UTC") {
 		t.Errorf("header summary %q doesn't name the newest loaded run", summary)
 	}
-	if got := doc.Find("[data-live-any][hx-select-oob]").AttrOr("hx-select-oob", ""); got != "#grp-sum-src_2finv" {
-		t.Errorf("header refresher selects %q", got)
-	}
 
 	compare := newer.Find(`a[href^="/compare"]`)
 	if got, want := compare.AttrOr("href", ""), "/compare?from=src%2Finv%2F2026-10-23T03-00Z&to=src%2Finv%2F2026-10-26T03-00Z"; got != want || strings.TrimSpace(compare.Text()) != "Compare with previous" {
@@ -181,22 +181,16 @@ func TestInventoriesPage_ShowsWhatEachRunHolds(t *testing.T) {
 		t.Errorf("Unload has no confirmation: %q", unload.AttrOr("hx-confirm", ""))
 	}
 	for _, btn := range []*goquery.Selection{unload, newer.Find("#run-" + newerID + "-pin"), doc.Find(rowSel(overviewRuns[0])).Find("button")} {
-		if btn.Length() != 1 || btn.AttrOr("hx-sync", "") != "closest tbody:replace" || btn.AttrOr("hx-disabled-elt", "") != "this" {
-			t.Errorf("action button %s: hx-sync %q, hx-disabled-elt %q", btn.AttrOr("id", "?"), btn.AttrOr("hx-sync", ""), btn.AttrOr("hx-disabled-elt", ""))
+		if btn.Length() != 1 || btn.AttrOr("hx-swap", "") != "none" || btn.AttrOr("hx-disabled-elt", "") != "this" {
+			t.Errorf("action button %s: hx-swap %q, hx-disabled-elt %q", btn.AttrOr("id", "?"), btn.AttrOr("hx-swap", ""), btn.AttrOr("hx-disabled-elt", ""))
 		}
 	}
-	if got := newer.AttrOr("hx-sync", ""); got != "this:drop" {
-		t.Errorf("row background refresh hx-sync %q, want this:drop", got)
-	}
 	// The global error toast skips background refreshes, never a click.
-	if _, ok := newer.Attr("data-background-refresh"); !ok {
-		t.Error("row's live refresh isn't marked a background refresh")
-	}
 	if doc.Find("button[data-background-refresh]").Length() != 0 {
 		t.Error("a user-action button is marked a background refresh")
 	}
-	if doc.Find("[hx-select-oob][data-background-refresh]").Length() != 1 {
-		t.Error("header refresher isn't marked a background refresh")
+	if sec.Find("[data-run-group][data-background-refresh]").Length() != 1 {
+		t.Error("the group's refresh isn't marked a background refresh")
 	}
 
 	failed := doc.Find(rowSel(overviewRuns[3])).Text()
@@ -214,34 +208,31 @@ func TestInventoriesPage_ShowsWhatEachRunHolds(t *testing.T) {
 	}
 }
 
-// TestDiscoveredRowPartial_KnowsItsPlace: a single row re-rendered by
-// live.js keeps its Latest mark and its Compare with previous link.
-func TestDiscoveredRowPartial_KnowsItsPlace(t *testing.T) {
+// TestRunGroupPartial_WholeGroup: a refreshed group carries every run's
+// place, the header's summary, and the older runs when they were open.
+func TestRunGroupPartial_WholeGroup(t *testing.T) {
 	h := newOverviewHandlers(t)
-	// The server's background refresher fills the discovery snapshot
-	// rows are rendered from; here the page's first render does.
-	h.InventoriesPage(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/inventories", http.NoBody))
-	render := func(run string) *goquery.Document {
-		t.Helper()
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/partials/discovered/src/inv/"+run, http.NoBody)
-		req = chiCtxWithParams(req, "src", "src", "id", "inv", "run", run)
-		w := httptest.NewRecorder()
-		h.DiscoveredRowPartial(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status %d", w.Code)
-		}
-
-		return parseHTMLFragment(t, w.Body.String())
-	}
-	if !strings.Contains(render(overviewRuns[0]).Text(), "Latest") {
+	group := parseHTMLFragment(t, renderRunGroup(t, h, "src", "inv", ""))
+	if tags := group.Find(rowSel(overviewRuns[0])).Text(); !strings.Contains(tags, "Latest") {
 		t.Error("latest run's row lost its Latest mark")
 	}
-	newer := render(overviewRuns[1])
+	newer := group.Find(rowSel(overviewRuns[1]))
 	if strings.Contains(newer.Text(), "Latest") {
 		t.Error("an older run is marked Latest")
 	}
 	if got := newer.Find(`a[href^="/compare"]`).AttrOr("href", ""); !strings.Contains(got, "from=src%2Finv%2F2026-10-23T03-00Z") {
 		t.Errorf("compare link %q doesn't diff against the previous loaded run", got)
+	}
+	if sum := group.Find(`[id^=grp-sum-][hx-swap-oob]`); sum.Length() != 1 {
+		t.Error("the header's summary isn't refreshed with the group")
+	}
+	shown := group.Find("tbody tr").Length()
+	open := parseHTMLFragment(t, renderRunGroup(t, h, "src", "inv", "?older=1"))
+	if all := open.Find("tbody tr").Length(); all <= shown {
+		t.Errorf("%d rows with the older runs open, %d without", all, shown)
+	}
+	if get := open.Find("[data-run-group]").AttrOr("hx-get", ""); !strings.HasSuffix(get, "?older=1") {
+		t.Errorf("an open group refreshes from %q, which would close it", get)
 	}
 }
 

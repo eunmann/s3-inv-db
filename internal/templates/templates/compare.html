@@ -5,7 +5,7 @@
 
     <header class="mb-6">
         <h1 class="text-2xl font-semibold text-gray-900 dark:text-gray-100">Compare runs</h1>
-        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+        <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
             Pick two loaded runs of the same inventory configuration to see what changed between them.
         </p>
     </header>
@@ -77,7 +77,7 @@
         <section aria-labelledby="compare-suggestions-title" class="bg-white dark:bg-gray-800 shadow sm:rounded-lg">
             <div class="px-4 py-4 sm:px-6 border-b border-gray-200 dark:border-gray-700">
                 <h2 id="compare-suggestions-title" class="text-md font-medium text-gray-900 dark:text-gray-100">Latest changes</h2>
-                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Each configuration's two newest loaded runs, or pick any two above.</p>
+                <p class="mt-1 text-xs text-gray-600 dark:text-gray-400">Each configuration's two newest loaded runs, or pick any two above.</p>
             </div>
             <ul class="divide-y divide-gray-200 dark:divide-gray-700">
                 {{range .Suggestions}}
@@ -91,7 +91,7 @@
             </ul>
         </section>
         {{else}}
-        <div class="text-center py-12 text-sm text-gray-500 dark:text-gray-400">
+        <div class="text-center py-12 text-sm text-gray-600 dark:text-gray-400">
             Comparing needs two loaded runs of one configuration{{if .Picker.Groups}}, and no configuration has two yet{{end}}.
             <a href="{{path "/inventories"}}" class="text-indigo-600 dark:text-indigo-400 hover:underline">Load runs on the Inventories page</a>.
         </div>

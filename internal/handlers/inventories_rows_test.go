@@ -10,6 +10,7 @@ import (
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
+	"github.com/eunmann/s3-inv-db/internal/templates"
 )
 
 // TestInventoriesPage_RowsShowStateAndRetry: each run's row shows its
@@ -41,7 +42,7 @@ func TestInventoriesPage_RowsShowStateAndRetry(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	h.InventoriesPage(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/inventories", http.NoBody))
+	h.InventoriesPage(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/inventories?older=src/inv", http.NoBody))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d", w.Code)
 	}
@@ -51,9 +52,8 @@ func TestInventoriesPage_RowsShowStateAndRetry(t *testing.T) {
 		if row.Length() != 1 {
 			t.Fatalf("row for %s not rendered", run)
 		}
-		html, _ := row.Html()
 		text := row.Text()
-		if !strings.Contains(text, "Not loaded") || !strings.Contains(html, "border-gray-300") {
+		if !strings.Contains(text, "Not loaded") || !strings.Contains(row.AttrOr("class", ""), "border-gray-300") {
 			t.Errorf("%s: row missing its not-loaded label or border", run)
 		}
 		wantRetry := state != jobs.StateSucceeded
@@ -76,7 +76,7 @@ func TestInventoriesPage_GroupsShowTheirConfig(t *testing.T) {
 		handlers.WithDiscoverer(&fakeDiscoverer{listResp: list, bucket: "dst"}),
 		handlers.WithLoader(&fakeBuilder{}),
 		handlers.WithAutoLoad(true))
-	backoff := time.Date(2026, 1, 2, 4, 5, 6, 0, time.UTC)
+	backoff := time.Now().Add(time.Hour)
 	for _, cfg := range []inventory.Config{
 		{
 			Source: "src", Name: "inv", AutoLoad: true, RetentionCount: 5,
@@ -96,7 +96,7 @@ func TestInventoriesPage_GroupsShowTheirConfig(t *testing.T) {
 	}
 	doc := parseHTML(t, w.Body.String())
 
-	configured := doc.Find(`section[aria-labelledby="grp-src-inv"]`)
+	configured := doc.Find(`section[aria-labelledby="grp-src_2finv"]`)
 	if configured.Length() != 1 {
 		t.Fatal("group src/inv not rendered")
 	}
@@ -106,12 +106,12 @@ func TestInventoriesPage_GroupsShowTheirConfig(t *testing.T) {
 	if got, _ := configured.Find(`input[name="retention"]`).Attr("value"); got != "5" {
 		t.Errorf("src/inv: retention %q, want 5", got)
 	}
-	wantBanner := "Last poll failed: access denied (next attempt after " + backoff.Format(time.RFC3339) + ")"
+	wantBanner := "The last auto-load poll failed. Access denied. Next try after " + templates.Timestamp(backoff) + "."
 	if text := strings.Join(strings.Fields(configured.Text()), " "); !strings.Contains(text, wantBanner) {
 		t.Errorf("src/inv: missing %q in %q", wantBanner, text)
 	}
 
-	plain := doc.Find(`section[aria-labelledby="grp-src-plain"]`)
+	plain := doc.Find(`section[aria-labelledby="grp-src_2fplain"]`)
 	if plain.Length() != 1 {
 		t.Fatal("group src/plain not rendered")
 	}
@@ -121,7 +121,7 @@ func TestInventoriesPage_GroupsShowTheirConfig(t *testing.T) {
 	if got, _ := plain.Find(`input[name="retention"]`).Attr("value"); got != "2" {
 		t.Errorf("src/plain: retention %q, want the default 2", got)
 	}
-	if strings.Contains(plain.Text(), "Last poll failed") {
+	if strings.Contains(plain.Text(), "poll failed") {
 		t.Error("src/plain: shows another source's poll error")
 	}
 }
@@ -129,8 +129,8 @@ func TestInventoriesPage_GroupsShowTheirConfig(t *testing.T) {
 // TestInventoriesPage_NavAndAutoLoadNote: the page marks its own nav
 // link current. With the server's auto-loader off the per-configuration
 // auto-load settings would do nothing, so the page hides them and says
-// once how to turn it on; with it on, the settings show and a new change
-// replaces an unsent one.
+// once how to turn it on; with it on, the settings show and a change
+// made while one is being saved is sent after it.
 func TestInventoriesPage_NavAndAutoLoadNote(t *testing.T) {
 	list := []inventory.Inventory{{SourceBucket: "src", Name: "inv", Run: "2026-01-01T03-00Z", ManifestKey: "k/manifest.json"}}
 	for _, running := range []bool{false, true} {
@@ -157,8 +157,8 @@ func TestInventoriesPage_NavAndAutoLoadNote(t *testing.T) {
 		if note && !strings.Contains(doc.Text(), "--auto-load and --max-index-disk") {
 			t.Error("auto-load note leaves out --max-index-disk, which --auto-load requires")
 		}
-		if running && forms.AttrOr("hx-sync", "") != "this:replace" {
-			t.Errorf("auto-load form hx-sync = %q, want this:replace", forms.AttrOr("hx-sync", ""))
+		if running && forms.AttrOr("hx-sync", "") != "this:queue last" {
+			t.Errorf("auto-load form hx-sync = %q, want this:queue last", forms.AttrOr("hx-sync", ""))
 		}
 	}
 }

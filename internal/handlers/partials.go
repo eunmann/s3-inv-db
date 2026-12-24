@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"time"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
@@ -13,14 +15,13 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// The htmx-facing /partials/* routes mutate state via the inventory
-// Manager or Discovery and return the updated row's HTML directly
-// so the client can swap it into the DOM without a full page reload.
+// The run's actions. They answer without a body: scripts/live.js
+// refreshes what shows the run once one succeeds.
 
-// LoadDiscoveredRowPartial submits a background build job and returns
-// the row in queued state with HTTP 202 immediately. The UI watches the
-// SSE stream for state transitions and swaps the row when the job moves.
-func (h *Handlers) LoadDiscoveredRowPartial(w http.ResponseWriter, r *http.Request) {
+// LoadDiscoveredRun submits a background build job: 202, or 204 when the
+// run is already loaded or building. A run whose last build failed or
+// was cancelled gets the new one as its next attempt.
+func (h *Handlers) LoadDiscoveredRun(w http.ResponseWriter, r *http.Request) {
 	src := pathParam(r, "src")
 	id := pathParam(r, "id")
 	run := pathParam(r, "run")
@@ -44,37 +45,27 @@ func (h *Handlers) LoadDiscoveredRowPartial(w http.ResponseWriter, r *http.Reque
 	}
 	composite := disc.CompositeID()
 
-	// Already loaded: the user clicked Load on a run the Manager already
-	// holds open (typical cause: their cached page reflected a stale
-	// discovery snapshot). Render the live row and skip the job so the
-	// inventory doesn't end up with a no-op build job whose terminal
-	// state may race the SSE subscriber and leave the row stuck.
 	if info, ok := h.manager.Get(composite); ok && info.State == inventory.StateLoaded {
-		h.renderDiscoveredRowFrom(w, r, disc)
+		w.WriteHeader(http.StatusNoContent)
 
 		return
 	}
 
+	var opts []jobs.SubmitOption
+	if last := h.latestJobOrNil(r.Context(), composite); retryable(last) {
+		opts = append(opts, jobs.WithFollowOn(*last))
+	}
 	// The job context is intentionally independent of the request — a
-	// build outlives the HTTP request that started it. Submitting via a
-	// non-handler helper keeps contextcheck out of the trace from
-	// r.Context() to the job ctx. The scheduler dedups by inventory, so a
-	// build already queued/running comes back as ErrDuplicateInventory —
-	// render the row's current state instead of spawning a duplicate.
-	err = h.submitDiscoveredLoadJob(r.Context(), composite, disc)
+	// build outlives the HTTP request that started it.
+	err = h.submitDiscoveredLoadJob(r.Context(), composite, disc, opts...)
 	switch {
 	case errors.Is(err, jobs.ErrDuplicateInventory):
-		h.renderDiscoveredRowFrom(w, r, disc)
-
-		return
+		w.WriteHeader(http.StatusNoContent)
 	case err != nil:
 		respondManagerError(w, r, err, "submit load job", textError)
-
-		return
+	default:
+		w.WriteHeader(http.StatusAccepted)
 	}
-	// Render to a buffer first via the *Status variant — a template
-	// failure must surface as a clean 500, not a 202 with an error body.
-	h.renderDiscoveredRowFromStatus(w, r, http.StatusAccepted, disc)
 }
 
 // CancelJob cancels an in-flight job by ID. 404 if not currently live.
@@ -88,8 +79,8 @@ func (h *Handlers) CancelJob(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// UnloadDiscoveredRowPartial closes the run's index, deletes its files, and returns the row (now in StateNotLoaded).
-func (h *Handlers) UnloadDiscoveredRowPartial(w http.ResponseWriter, r *http.Request) {
+// UnloadDiscoveredRun closes the run's index and deletes its files.
+func (h *Handlers) UnloadDiscoveredRun(w http.ResponseWriter, r *http.Request) {
 	src := pathParam(r, "src")
 	name := pathParam(r, "id")
 	run := pathParam(r, "run")
@@ -99,12 +90,11 @@ func (h *Handlers) UnloadDiscoveredRowPartial(w http.ResponseWriter, r *http.Req
 
 		return
 	}
-	h.renderDiscoveredRow(w, r, src, name, run)
+	w.WriteHeader(http.StatusNoContent)
 }
 
-// PinDiscoveredRowPartial toggles the run's pin state and returns the
-// refreshed row. Form body: pinned=true|false (anything else flips).
-func (h *Handlers) PinDiscoveredRowPartial(w http.ResponseWriter, r *http.Request) {
+// PinDiscoveredRun sets the run's pin. Form body: pinned=true|false.
+func (h *Handlers) PinDiscoveredRun(w http.ResponseWriter, r *http.Request) {
 	src := pathParam(r, "src")
 	name := pathParam(r, "id")
 	run := pathParam(r, "run")
@@ -126,28 +116,29 @@ func (h *Handlers) PinDiscoveredRowPartial(w http.ResponseWriter, r *http.Reques
 
 		return
 	}
-	h.renderDiscoveredRow(w, r, src, name, run)
+	w.WriteHeader(http.StatusNoContent)
 }
 
-// DiscoveredRowPartial returns the current state of one discovered row
-// — used by htmx to refresh after an SSE notification.
-func (h *Handlers) DiscoveredRowPartial(w http.ResponseWriter, r *http.Request) {
-	src := pathParam(r, "src")
-	id := pathParam(r, "id")
-	run := pathParam(r, "run")
-	h.renderDiscoveredRow(w, r, src, id, run)
-}
-
-// renderDiscoveredRow re-fetches the discovery entry, merges in current
-// manager state, and renders the discovered_row.html partial.
-func (h *Handlers) renderDiscoveredRow(w http.ResponseWriter, r *http.Request, src, id, run string) {
-	disc, err := h.discovery.Find(r.Context(), src, id, run)
+// RunGroupPartial renders one configuration's runs; ?older=1 adds the
+// ones the page leaves out. 404 once nothing of it is listed.
+func (h *Handlers) RunGroupPartial(w http.ResponseWriter, r *http.Request) {
+	cfg := pathParam(r, "src") + "/" + pathParam(r, "name")
+	views, _, err := h.discovery.Snapshot(r.Context())
 	if err != nil {
-		respondFindError(w, r, err, src+"/"+id+"/"+run, "failed to render row", textError)
+		respondManagerError(w, r, err, "snapshot for run group", textError)
 
 		return
 	}
-	h.renderDiscoveredRowFrom(w, r, disc)
+	views = slices.DeleteFunc(views, func(v inventory.MergedInventory) bool { return v.Name == "" || v.ConfigID() != cfg })
+	older := map[string]bool{cfg: r.URL.Query().Get("older") != ""}
+	groups, _ := h.buildInventoryGroups(r.Context(), views, older)
+	if len(groups) == 0 {
+		http.Error(w, "this inventory is no longer listed", http.StatusNotFound)
+
+		return
+	}
+	groups[0].Partial = true
+	h.renderHTMLPartial(w, r, "run_group.html", "render run group", groups[0])
 }
 
 // DiscoveredRowView is one run's row: its discovery entry merged with
@@ -169,7 +160,28 @@ type DiscoveredRowView struct {
 	Pinned               bool
 	UserUnloaded         bool
 	IsLatest             bool
+	// Unavailable says why the run can't be loaded: S3 didn't answer for it.
+	Unavailable string
 }
+
+// ManifestError is why the listing couldn't read the run's manifest.
+func (v DiscoveredRowView) ManifestError() string { return summarizeListingError(v.Inventory.Error) }
+
+// CanLoad: a Load would find the run in S3.
+func (v DiscoveredRowView) CanLoad() bool {
+	return v.Run != "" && v.State.CanLoad() && !v.Gone && v.Unavailable == "" && !v.Busy()
+}
+
+// RunActions is a run's buttons: its row's, the drawer's or a dashboard
+// card's, whose ids start with ID so focus survives a refresh.
+type RunActions struct {
+	DiscoveredRowView
+
+	ID string
+}
+
+// Actions is the run's buttons under id.
+func (v DiscoveredRowView) Actions(id string) RunActions { return RunActions{v, id} }
 
 // RunLabel is the run's timestamp as people read it.
 func (v DiscoveredRowView) RunLabel() string { return humanfmt.RunTimestamp(v.Run) }
@@ -188,17 +200,17 @@ func (v DiscoveredRowView) Busy() bool {
 }
 
 // CanRetry: the latest job ended failed, aborted or cancelled.
-func (v DiscoveredRowView) CanRetry() bool {
-	if v.LatestJob == nil {
-		return false
-	}
-	switch v.LatestJob.State {
-	case jobs.StateFailed, jobs.StateAborted, jobs.StateCancelled:
-		return true
-	case jobs.StateQueued, jobs.StateRunning, jobs.StateSucceeded:
-	}
+func (v DiscoveredRowView) CanRetry() bool { return retryable(v.LatestJob) }
 
-	return false
+// retryable: j ended without its run loaded.
+func retryable(j *jobs.Job) bool {
+	return j != nil && j.State.IsTerminal() && j.State != jobs.StateSucceeded
+}
+
+// Cancelled: the run isn't loaded or building because its last build was
+// cancelled.
+func (v DiscoveredRowView) Cancelled() bool {
+	return !v.Busy() && !v.State.IsLoaded() && v.LatestJob != nil && v.LatestJob.State == jobs.StateCancelled
 }
 
 // ErrorText is why the run's last load failed, raw: the catalog's error,
@@ -232,7 +244,7 @@ func (v DiscoveredRowView) Failed() bool {
 // prominent rows stay visible on the inventories page; the rest of a
 // configuration's runs collapse under "Show N older runs".
 func (v DiscoveredRowView) prominent() bool {
-	return v.Run == "" || v.IsLatest || v.State.IsLoaded() || v.Busy() || v.Failed()
+	return v.IsLatest || v.Gone || v.State.IsLoaded() || v.Busy() || v.Failed()
 }
 
 // BrowseHref opens the run in Browse.
@@ -266,8 +278,8 @@ func (h *Handlers) rowView(v inventory.MergedInventory, job *jobs.Job) Discovere
 	row.Pinned = info.Pinned
 	row.UserUnloaded = !info.UserUnloadedAt.IsZero()
 	row.AutoLoadFailureCount = info.AutoLoadFailureCount
-	if !info.AutoLoadBackoffUntil.IsZero() {
-		row.AutoLoadBackoffUntil = info.AutoLoadBackoffUntil.UTC().Format("15:04:05")
+	if info.AutoLoadBackoffUntil.After(time.Now()) {
+		row.AutoLoadBackoffUntil = templates.Timestamp(info.AutoLoadBackoffUntil)
 	}
 
 	return row
@@ -290,20 +302,8 @@ func (h *Handlers) addStats(ctx context.Context, row *DiscoveredRowView) {
 	row.Stats = &s
 }
 
-// placeRow sets what the row's place among its configuration's runs
-// decides (the Latest mark, Compare with previous), from the discovery
-// snapshot.
-func (h *Handlers) placeRow(ctx context.Context, row *DiscoveredRowView) {
-	views, _, err := h.discovery.Snapshot(ctx)
-	if err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("snapshot for row placement")
-
-		return
-	}
-	placeRowAmong(views, row)
-}
-
-// placeRowAmong is placeRow against an already-read snapshot.
+// placeRowAmong sets what the row's place among its configuration's runs
+// decides: the Latest mark and Compare with previous.
 func placeRowAmong(views []inventory.MergedInventory, row *DiscoveredRowView) {
 	cfg := row.ConfigID()
 	runs := make([]DiscoveredRowView, 0, 8)
@@ -322,23 +322,6 @@ func placeRowAmong(views []inventory.MergedInventory, row *DiscoveredRowView) {
 			return
 		}
 	}
-}
-
-// renderDiscoveredRowFrom renders a discovered_row using a pre-fetched
-// disc value with HTTP 200.
-func (h *Handlers) renderDiscoveredRowFrom(w http.ResponseWriter, r *http.Request, disc inventory.Inventory) {
-	h.renderDiscoveredRowFromStatus(w, r, http.StatusOK, disc)
-}
-
-// renderDiscoveredRowFromStatus is renderDiscoveredRowFrom with an
-// explicit status code. The status only commits after the template
-// renders successfully — a render failure surfaces as 500, not a 5xx
-// body attached to a 2xx response.
-func (h *Handlers) renderDiscoveredRowFromStatus(w http.ResponseWriter, r *http.Request, status int, disc inventory.Inventory) {
-	view := h.rowView(inventory.MergedInventory{Inventory: disc}, h.latestJobOrNil(r.Context(), disc.CompositeID()))
-	h.placeRow(r.Context(), &view)
-	h.addStats(r.Context(), &view)
-	h.renderHTMLPartialStatus(w, r, status, "discovered_row.html", "render discovered row", view)
 }
 
 // latestJobOrNil is latestJob with no job, or a failed lookup (logged),

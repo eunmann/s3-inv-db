@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 	"github.com/eunmann/s3-inv-db/internal/budget"
@@ -26,6 +29,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 )
+
+var errListDenied = errors.New("AccessDenied")
 
 // uiSource is the S3 side of a browser test: the runs it lists, whether
 // listing fails, and when a build may finish.
@@ -55,7 +60,7 @@ func (s *uiSource) Find(_ context.Context, src, id, run string) (inventory.Inven
 		}
 	}
 
-	return inventory.Inventory{}, inventory.ErrNotFound
+	return inventory.Inventory{}, inventory.ErrRunNotFound
 }
 
 func (s *uiSource) Bucket() string { return "dest" }
@@ -95,6 +100,34 @@ func (s *uiSource) addRun(id inventory.ID, objects map[string]uint64) {
 	s.objects[id] = objects
 }
 
+func (s *uiSource) removeRun(id inventory.ID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runs = slices.DeleteFunc(s.runs, func(inv inventory.Inventory) bool { return inv.CompositeID() == id })
+}
+
+func (s *uiSource) failListing(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listErr = err
+}
+
+// holdBuilds makes builds wait until the returned func is called or the
+// server shuts down.
+func (s *uiSource) holdBuilds() func() {
+	ch := make(chan struct{})
+	s.mu.Lock()
+	s.hold = ch
+	s.mu.Unlock()
+
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		s.hold = nil
+		s.mu.Unlock()
+		close(ch)
+	})
+}
+
 // uiServer is the real server over a uiSource, with a hook in front of
 // every request.
 type uiServer struct {
@@ -129,6 +162,9 @@ func (u *uiServer) load(id inventory.ID) {
 	}
 }
 
+// relist lists the source again, as the background refresher does.
+func (u *uiServer) relist() { _ = u.discovery.Refresh(u.src.t.Context()) }
+
 // newUIServer serves the UI with auto-load available and no runs listed.
 func newUIServer(t *testing.T) *uiServer {
 	t.Helper()
@@ -145,7 +181,7 @@ func newUIServer(t *testing.T) *uiServer {
 		t.Fatal(err)
 	}
 	src := &uiSource{t: t, objects: map[inventory.ID]map[string]uint64{}}
-	discovery := inventory.NewDiscovery(stores.catalog, inventory.WithBackend(src, src))
+	discovery := inventory.NewDiscovery(stores.catalog, inventory.WithBackend(src, src), inventory.WithOnListing(stores.jobBus.PublishListing))
 	tracker := budget.New(0, 0, stores.catalog.LoadedBytes)
 	h := handlers.New(stores.catalog, renderer, cfg.PriceTable,
 		handlers.Deps{JobMgr: stores.jobs, JobStore: stores.jobStore, JobBus: stores.jobBus, ConfigStore: stores.config, Tracker: tracker},
@@ -260,6 +296,16 @@ func (tb *tab) open(url string) {
 	tb.t.Helper()
 	tb.do(chromedp.Navigate(url))
 	tb.wait("document.readyState === 'complete' && !!window.htmx")
+}
+
+// runFirst runs script in every page before the page's own scripts.
+func (tb *tab) runFirst(script string) {
+	tb.t.Helper()
+	tb.do(chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		_, err := cdp.Call(ctx, target, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: script})
+
+		return err //nolint:wrapcheck // do reports it
+	}))
 }
 
 func (tb *tab) resize(width, height int64) {

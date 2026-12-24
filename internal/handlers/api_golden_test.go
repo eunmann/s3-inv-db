@@ -82,12 +82,12 @@ func (c apiCall) serve(t *testing.T) string {
 // something to say.
 func newGoldenAPIHandlers(t *testing.T) *handlers.Handlers {
 	t.Helper()
-	h := newOverviewHandlers(t)
+	h := newOverviewHandlersAt(t, "", []handlers.Option{handlers.WithAutoLoad(true)})
 	at := time.Date(2026, 10, 27, 4, 0, 0, 0, time.UTC)
 	if err := h.ManagerForTest().RecordAutoLoadFailure(t.Context(), runID(overviewRuns[3]), "boom", at, at.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	cfg := inventory.Config{Source: "src", Name: "inv", RetentionCount: 2, LastPolledAt: at.Add(time.Minute), LastPollError: "poll boom"}
+	cfg := inventory.Config{Source: "src", Name: "inv", AutoLoad: true, RetentionCount: 2, LastPolledAt: at.Add(time.Minute), LastPollError: "poll boom"}
 	if err := h.ConfigStoreForTest().Upsert(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}

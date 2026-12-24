@@ -4,6 +4,11 @@
 
 /* Visually-hidden helper for screen-reader-only text + skip link. */
 @layer components {
+    .btn-primary { @apply inline-flex items-center rounded bg-indigo-600 px-2.5 py-1 text-white hover:bg-indigo-700 disabled:opacity-60; }
+    .btn-secondary { @apply inline-flex items-center rounded border border-gray-500 px-2.5 py-1 text-gray-700 hover:bg-gray-50 disabled:opacity-60 dark:text-gray-200 dark:hover:bg-gray-700; }
+    .btn-text { @apply text-gray-600 underline-offset-2 hover:text-gray-900 hover:underline disabled:opacity-60 dark:text-gray-400 dark:hover:text-gray-100; }
+    .run-tag { @apply inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider; }
+    .run-list-note { @apply px-4 py-3 text-sm sm:px-6; }
     .sr-only {
         position: absolute;
         width: 1px;
@@ -34,6 +39,10 @@
     }
 }
 
+/* Native controls and scrollbars follow the theme toggle. */
+html { color-scheme: light; }
+html.dark { color-scheme: dark; }
+
 /* With the run drawer open on a wide screen, make room for it rather
    than covering the rows' Actions column. The left margin stays where
    mx-auto centred the page (max-w-7xl is 80rem), so the page narrows
@@ -43,6 +52,38 @@
         margin-left: max(0px, calc((100% - 80rem) / 2));
         margin-right: max(24rem, calc((100% - 80rem) / 2));
     }
+}
+
+/* A configuration's runs: a table where its container has room (the
+   open drawer narrows it), else each run's cells stacked. */
+.run-list { container-type: inline-size; }
+.run-list table, .run-list tbody, .run-list tr, .run-list td { display: block; }
+.run-list table { width: 100%; }
+.run-list thead { display: none; }
+.run-list tbody tr + tr { border-top: 1px solid rgb(229 231 235); }
+html.dark .run-list tbody tr + tr { border-top-color: rgb(55 65 81); }
+.run-list td { padding: 0.25rem 1rem; }
+.run-list td:first-child { padding-top: 1rem; }
+.run-list td:last-child { padding-bottom: 1rem; }
+@container (min-width: 50rem) {
+    .run-list table { display: table; table-layout: fixed; }
+    .run-list thead { display: table-header-group; background: rgb(249 250 251); }
+    html.dark .run-list thead { background: rgb(17 24 39 / 0.3); }
+    .run-list tbody { display: table-row-group; }
+    .run-list tr { display: table-row; }
+    .run-list th {
+        padding: 0.625rem 1.5rem;
+        text-align: left;
+        font-size: 0.75rem;
+        font-weight: 500;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        color: rgb(75 85 99);
+    }
+    html.dark .run-list th { color: rgb(156 163 175); }
+    .run-list th + th { width: 17rem; }
+    .run-list th:last-child { width: 20rem; }
+    .run-list td, .run-list td:first-child, .run-list td:last-child { display: table-cell; padding: 1rem 1.5rem; vertical-align: top; }
 }
 
 /* Browse and compare: dim the level being replaced while its request

@@ -82,7 +82,7 @@ func TestBasePath_EveryPageAndPartial(t *testing.T) {
 	for _, run := range overviewRuns {
 		params := []string{"src", "src", "id", "inv", "run", run}
 		requests = append(requests,
-			request{h.DiscoveredRowPartial, "/partials/discovered/src/inv/" + run, params, true},
+			request{h.RunGroupPartial, "/partials/runs/src/inv", []string{"src", "src", "name", "inv"}, true},
 			request{h.RunDrawer, "/partials/drawer/src/inv/" + run, params, true})
 	}
 
@@ -128,10 +128,11 @@ func TestBasePath_RedirectsAndHeaders(t *testing.T) {
 
 	run := overviewRuns[1]
 	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, testBase+"/partials/drawer/src/inv/"+run, http.NoBody)
+	req.Header.Set("Hx-Target", "run-drawer")
 	w = httptest.NewRecorder()
 	h.RunDrawer(w, chiCtxWithParams(req, "src", "src", "id", "inv", "run", run))
-	if got, want := w.Header().Get("HX-Push-Url"), testBase+"/inventories#run=src/inv/"+run; got != want {
-		t.Errorf("HX-Push-Url = %q, want %q", got, want)
+	if got, want := w.Header().Get("Hx-Replace-Url"), testBase+"/inventories#run=src/inv/"+run; got != want {
+		t.Errorf("Hx-Replace-Url = %q, want %q", got, want)
 	}
 
 	w = httptest.NewRecorder()

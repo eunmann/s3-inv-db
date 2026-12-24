@@ -91,8 +91,8 @@ func TestDashboard_LeadsWithEachBucket(t *testing.T) {
 	}
 
 	unused := squash(doc.Find("article").Eq(2).Text())
-	if !strings.Contains(unused, "Not loaded") || !strings.Contains(unused, "Load latest run") {
-		t.Errorf("unloaded configuration %q lacks Not loaded / Load latest run", unused)
+	if !strings.Contains(unused, "Not loaded") || !strings.Contains(unused, "Latest run: Oct 21 Load") {
+		t.Errorf("unloaded configuration %q lacks Not loaded / Load", unused)
 	}
 
 	total := squash(visibleText(doc.Find(`p:contains("Latest loaded runs of")`)))
@@ -146,8 +146,8 @@ func TestDashboard_StartHere(t *testing.T) {
 	if !strings.Contains(squash(doc.Text()), "Start here Load a run to see its size, cost and prefix tree. Loading builds a local index; it takes seconds to minutes.") {
 		t.Error("no Start here explanation")
 	}
-	if n := doc.Find(`button:contains("Load latest run")`).Length(); n != 2 {
-		t.Errorf("Load latest run buttons = %d, want 2", n)
+	if n := doc.Find(`article button:contains("Load")`).Length(); n != 2 {
+		t.Errorf("Load buttons = %d, want 2", n)
 	}
 	if doc.Find(`#dashboard-live a[href="/browse"]`).Length() != 0 || doc.Find(`#dashboard-live [aria-disabled]`).Length() != 0 {
 		t.Error("Open Browse shown, or something disabled, with nothing loaded")
@@ -212,7 +212,7 @@ func TestDashboard_IndexDisk(t *testing.T) {
 		return parseHTML(t, buf.String()).Find(`dt:contains("Index disk")`).Parent()
 	}
 	lines := func(stat *goquery.Selection) string {
-		return strings.Join(stat.Find("dd").Map(func(_ int, dd *goquery.Selection) string { return squash(dd.Text()) }), " | ")
+		return strings.Join(stat.Find("dd").Map(func(_ int, dd *goquery.Selection) string { return squash(visibleText(dd)) }), " | ")
 	}
 
 	t.Run("budget", func(t *testing.T) {
@@ -222,7 +222,7 @@ func TestDashboard_IndexDisk(t *testing.T) {
 		if got := lines(stat); got != "1.00 GiB of 10.00 GiB | 10%" {
 			t.Errorf("disk stat %q", got)
 		}
-		if !strings.Contains(stat.AttrOr("title", ""), "headroom") {
+		if !strings.Contains(stat.AttrOr("title", ""), "kept free") {
 			t.Errorf("detail isn't in the title: %q", stat.AttrOr("title", ""))
 		}
 		if stat.Find(`[role="progressbar"][aria-valuenow="10"]`).Length() != 1 {
@@ -241,7 +241,7 @@ func TestDashboard_IndexDisk(t *testing.T) {
 			t.Errorf("bar %d%% + %d%% = %d%%, want 70 + 20 = 90", disk.UsedPct, disk.ReservedPct, disk.Pct)
 		}
 		stat := render(t, disk)
-		if !strings.Contains(squash(stat.Text()), "+ 2.00 GiB reserved for builds") {
+		if !strings.Contains(squash(visibleText(stat)), "+ 2.00 GiB reserved for builds") {
 			t.Errorf("reservation not shown: %q", squash(stat.Text()))
 		}
 		if stat.Find(".bg-red-500").Length() != 1 {

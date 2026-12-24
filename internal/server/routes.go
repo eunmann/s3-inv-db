@@ -200,8 +200,8 @@ func (s *Server) appRoutes(r chi.Router) {
 		r.Get("/help", s.handlers.HelpPage)
 	})
 
-	// HTMX partials. Mutating partial routes return updated row HTML so
-	// the page never needs a JSON round-trip + reload. The Browse page
+	// HTMX partials. The mutating routes answer without a body; the page
+	// then refreshes the runs it shows. The Browse page
 	// itself content-negotiates via the HX-Request header rather than
 	// living at a separate /partials/ URL.
 	r.Get("/partials/notifications", s.handlers.NotificationsPartial)
@@ -211,10 +211,10 @@ func (s *Server) appRoutes(r chi.Router) {
 	// Enabled() == true.
 	r.Group(func(r chi.Router) {
 		r.Use(requireDiscoveryMiddleware(s.handlers.DiscoveryEnabled))
-		r.Get("/partials/discovered/{src}/{id}/{run}", s.handlers.DiscoveredRowPartial)
-		r.Post("/partials/discovered/{src}/{id}/{run}/load", s.handlers.LoadDiscoveredRowPartial)
-		r.Post("/partials/discovered/{src}/{id}/{run}/unload", s.handlers.UnloadDiscoveredRowPartial)
-		r.Post("/partials/discovered/{src}/{id}/{run}/pin", s.handlers.PinDiscoveredRowPartial)
+		r.Get("/partials/runs/{src}/{name}", s.handlers.RunGroupPartial)
+		r.Post("/partials/discovered/{src}/{id}/{run}/load", s.handlers.LoadDiscoveredRun)
+		r.Post("/partials/discovered/{src}/{id}/{run}/unload", s.handlers.UnloadDiscoveredRun)
+		r.Post("/partials/discovered/{src}/{id}/{run}/pin", s.handlers.PinDiscoveredRun)
 		r.Get("/partials/drawer/{src}/{id}/{run}", s.handlers.RunDrawer)
 		r.Get("/partials/drawer-close", s.handlers.RunDrawerClose)
 	})

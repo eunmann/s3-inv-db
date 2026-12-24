@@ -64,6 +64,8 @@ type DiscoveredInventory struct {
 	LoadError   string `json:"load_error,omitempty"`
 	NodeCount   uint64 `json:"node_count,omitempty"`
 	HasTierData bool   `json:"has_tier_data"`
+	// Gone is set for a run that is loaded but no longer in S3.
+	Gone bool `json:"gone,omitempty"`
 }
 
 // ConfigurationsResponse is GET /api/configurations.
@@ -79,6 +81,9 @@ type Configuration struct {
 	SourceBucket string             `json:"source_bucket"`
 	Name         string             `json:"inventory_name"`
 	Runs         []ConfigurationRun `json:"runs"`
+	// DiscoveryError is why S3 couldn't list the runs; with no Name, why
+	// it couldn't list the bucket's configurations.
+	DiscoveryError string `json:"discovery_error,omitempty"`
 }
 
 // ConfigurationRun is one run of a Configuration.
@@ -94,6 +99,10 @@ type ConfigurationRun struct {
 	// CacheBytes is the loaded index's size on disk.
 	CacheBytes  int64 `json:"cache_bytes,omitempty"`
 	HasTierData bool  `json:"has_tier_data"`
+	// DiscoveryError is why reading the run's manifest failed.
+	DiscoveryError string `json:"discovery_error,omitempty"`
+	// Gone is set for a run that is loaded but no longer in S3.
+	Gone bool `json:"gone,omitempty"`
 }
 
 // RegisterInventoryRequest is POST /api/inventories: an index already

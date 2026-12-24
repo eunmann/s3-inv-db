@@ -86,7 +86,7 @@ func cacheOps() []struct {
 	}{
 		{"UnloadInventoryAPI", func(h *handlers.Handlers) http.HandlerFunc { return h.UnloadInventoryAPI }, http.MethodPost, idParams, false},
 		{"DeleteInventoryAPI", func(h *handlers.Handlers) http.HandlerFunc { return h.DeleteInventoryAPI }, http.MethodDelete, idParams, true},
-		{"UnloadDiscoveredRowPartial", func(h *handlers.Handlers) http.HandlerFunc { return h.UnloadDiscoveredRowPartial }, http.MethodPost, []string{"src", cacheRunSrc, "id", cacheRunInv, "run", cacheRunRun}, false},
+		{"UnloadDiscoveredRun", func(h *handlers.Handlers) http.HandlerFunc { return h.UnloadDiscoveredRun }, http.MethodPost, []string{"src", cacheRunSrc, "id", cacheRunInv, "run", cacheRunRun}, false},
 	}
 }
 
@@ -111,8 +111,8 @@ func TestUnloadAndDelete_FreeRunCache(t *testing.T) {
 			hydrateLoaded(t, h, cacheRunID)
 
 			w := serveOp(t, op.handler(h), op.method, op.params)
-			if w.Code != http.StatusOK {
-				t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+			if w.Code/100 != 2 {
+				t.Fatalf("status = %d, want success; body=%s", w.Code, w.Body.String())
 			}
 			if got := cs.list(); !slices.Equal(got, want) {
 				t.Errorf("deleted indexes = %v, want %v", got, want)

@@ -156,7 +156,7 @@ func TestInventoriesPage_EmptyState(t *testing.T) {
 
 	doc := parseHTML(t, w.Body.String())
 	assertElementText(t, doc, "h1", "Inventories")
-	assertElementContainsText(t, doc, ".text-center h3", "No inventories discovered")
+	assertElementContainsText(t, doc, ".text-center h2", "No inventories discovered")
 	assertElementCount(t, doc, "tbody tr", 0)
 }
 

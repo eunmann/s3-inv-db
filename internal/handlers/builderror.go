@@ -88,6 +88,31 @@ func summarizePollError(raw string) string {
 	return sentence(innermostError(raw))
 }
 
+// summarizeListingError turns a failed S3 listing's or manifest read's
+// error into a sentence. Causes it doesn't know stay in the server's
+// log: the raw text can name hosts and credentials.
+func summarizeListingError(raw string) string {
+	lower := strings.ToLower(raw)
+	switch {
+	case raw == "":
+		return ""
+	case isAccessDenied(lower):
+		return "Access denied. Check the server's S3 permissions."
+	case strings.Contains(lower, "nosuchbucket"):
+		return "The bucket doesn't exist."
+	case containsAny(lower, "credential", "imds", "expiredtoken", "invalidaccesskeyid", "signaturedoesnotmatch"):
+		return "The server's AWS credentials don't work."
+	case containsAny(lower, "dial tcp", "no such host", "connection refused", "connection reset", "timeout", "deadline exceeded"):
+		return "S3 can't be reached from the server."
+	case strings.Contains(lower, "manifest"):
+		return "Its manifest can't be read. See the server's log."
+	case strings.Contains(lower, "describe inventory"), strings.Contains(lower, "list inventories"):
+		return "S3 couldn't list it. See the server's log."
+	}
+
+	return "See the server's log."
+}
+
 // tierErrorIn is the cause when raw ends in an unknown storage class or
 // access tier error, `: <sentinel> "<value>"`, or "". It is found before
 // any keyword match because the chain quotes the object key, whose text

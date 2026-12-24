@@ -1,12 +1,10 @@
-{{define "templates/partials/run_drawer.html"}}
 {{- /* Full drawer shell (open state). Returned whole by the handler
        and swapped via hx-swap="outerHTML" so opening is purely a
        server round-trip — no client-side state machine.
 
        Refreshes swap only #run-drawer-body (hx-select), so the aside,
        its scroll position and focus survive them (every button has a
-       fixed id), and send refresh=1 so the handler doesn't push another
-       history entry. live.js updates the bar, progress line and clocks
+       fixed id). live.js updates the bar, progress line and clocks
        in place and fires live-refresh when the job changes state or
        stage; while it runs, a 3s poll keeps the timeline's counters
        current. hx-disinherit keeps those refresh attributes off the
@@ -16,15 +14,14 @@
 {{$busy := .Run.Busy}}
 {{$badge := .Run.StateName}}{{if $busy}}{{$badge = "loading"}}{{end}}
 <aside id="run-drawer" data-open
-       class="fixed top-0 sm:top-16 right-0 h-full sm:h-[calc(100vh-4rem)] w-96 max-w-[92vw] bg-white dark:bg-gray-800 border-l border-gray-200 dark:border-gray-700 shadow-xl z-50 sm:z-40 overflow-y-auto overscroll-contain translate-x-0 transition-transform duration-200"
+       class="fixed top-0 sm:top-16 right-0 h-full sm:h-[calc(100vh-4rem)] w-full sm:w-96 bg-white dark:bg-gray-800 border-l border-gray-200 dark:border-gray-700 shadow-xl z-50 sm:z-40 overflow-y-auto overscroll-contain"
        role="dialog" aria-labelledby="run-drawer-title">
 <div id="run-drawer-body" class="px-5 py-4 space-y-5"
      data-background-refresh
      data-live-inv="{{.InventoryID}}"
-     data-job-id="{{if .LatestJob}}{{.LatestJob.ID}}{{end}}"
-     data-job-state="{{if .LatestJob}}{{.LatestJob.State}}{{end}}"
+     {{template "job_attrs" .LatestJob}}
      data-live-stage="{{if .LatestJob}}{{.LatestJob.Stage}}{{end}}"
-     hx-get="{{path "/partials/drawer/"}}{{.CompositePath}}?refresh=1"
+     hx-get="{{path "/partials/drawer/"}}{{.CompositePath}}"
      hx-select="#run-drawer-body"
      hx-trigger="live-refresh{{if .Live}}, every 3s{{end}}"
      hx-sync="this:queue last"
@@ -33,7 +30,7 @@
     <header class="space-y-2">
         <div class="flex items-start gap-2">
             <div class="flex-1 min-w-0">
-                <p class="text-xs text-gray-500 dark:text-gray-400 break-words">{{$run.SourceBucket}} <span class="text-gray-300 dark:text-gray-600">/</span> {{$run.Name}}</p>
+                <p class="text-xs text-gray-600 dark:text-gray-400 break-words">{{$run.SourceBucket}} <span class="text-gray-600 dark:text-gray-400">/</span> {{$run.Name}}</p>
                 <h2 id="run-drawer-title" class="text-base font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{$run.RunLabel}}</h2>
             </div>
             <button type="button" id="drawer-close"
@@ -41,20 +38,21 @@
                     hx-get="{{path "/partials/drawer-close"}}"
                     hx-target="#run-drawer"
                     hx-swap="outerHTML"
+                    hx-sync="#run-drawer:replace"
                     aria-label="Close drawer"
-                    class="inline-flex items-center justify-center h-7 w-7 rounded text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-700 dark:hover:text-gray-200">
+                    class="inline-flex items-center justify-center h-7 w-7 rounded text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-700 dark:hover:text-gray-200">
                 <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4" aria-hidden="true"><path d="M5.3 4l-1.4 1.4L8.6 10l-4.7 4.6L5.3 16l4.7-4.7 4.6 4.7 1.4-1.4-4.7-4.6 4.7-4.6L14.6 4 10 8.6z"/></svg>
             </button>
         </div>
         <div class="flex flex-wrap items-center gap-2 text-xs">
             <span class="inline-flex items-center px-2 py-0.5 rounded-full font-semibold {{stateClass $badge}}">{{stateLabel $badge}}</span>
-            {{if $run.IsLatest}}<span class="inline-flex items-center px-1.5 py-0.5 text-[10px] uppercase tracking-wider font-semibold rounded bg-indigo-50 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300">Latest</span>{{end}}
-            {{if $run.Pinned}}<span class="inline-flex items-center px-1.5 py-0.5 text-[10px] uppercase tracking-wider font-semibold rounded bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300" title="Pinned: never unloaded automatically to free disk space">Pinned</span>{{end}}
+            {{template "run_tags" $run}}
+            {{if $run.Pinned}}<span class="run-tag bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300" title="Pinned: never unloaded automatically to free disk space">Pinned</span>{{end}}
             {{if and .LatestJob (gt .LatestJob.AttemptCount 1)}}
-            <span class="inline-flex items-center px-1.5 py-0.5 text-[10px] uppercase tracking-wider font-semibold rounded bg-amber-100 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300" title="This is retry attempt {{.LatestJob.AttemptCount}}">Attempt {{.LatestJob.AttemptCount}}</span>
+            <span class="run-tag bg-amber-100 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300" title="This is retry attempt {{.LatestJob.AttemptCount}}">Attempt {{.LatestJob.AttemptCount}}</span>
             {{end}}
             {{if and (not .Live) .LatestTookH}}
-            <span class="text-gray-500 dark:text-gray-400" title="How long the last build took">took {{.LatestTookH}}</span>
+            <span class="text-gray-600 dark:text-gray-400" title="How long the last build took">took {{.LatestTookH}}</span>
             {{end}}
         </div>
     </header>
@@ -63,22 +61,23 @@
     <section aria-label="What this run holds" class="space-y-3">
         <dl class="grid grid-cols-2 gap-x-4 gap-y-3">
             <div>
-                <dt class="text-xs text-gray-500 dark:text-gray-400">Objects</dt>
+                <dt class="text-xs text-gray-600 dark:text-gray-400">Objects</dt>
                 <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{.ObjectsH.HTML}}</dd>
             </div>
             <div>
-                <dt class="text-xs text-gray-500 dark:text-gray-400">Size</dt>
+                <dt class="text-xs text-gray-600 dark:text-gray-400">Size</dt>
                 <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{.BytesH.HTML}}</dd>
             </div>
             <div>
-                <dt class="text-xs text-gray-500 dark:text-gray-400">Est. cost / month</dt>
+                <dt class="text-xs text-gray-600 dark:text-gray-400">Est. cost / month</dt>
                 <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{template "run_cost" .}}</dd>
             </div>
             <div>
-                <dt class="text-xs text-gray-500 dark:text-gray-400">Prefixes</dt>
+                <dt class="text-xs text-gray-600 dark:text-gray-400">Prefixes</dt>
                 <dd class="text-lg font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{{.PrefixesH.HTML}}</dd>
             </div>
         </dl>
+        {{if .NoStorageClass}}<p class="text-xs text-gray-600 dark:text-gray-400">{{template "no_storage_class"}}</p>{{end}}
         {{if .TierRows}}
         <table class="w-full text-xs">
             <caption class="sr-only">Storage classes</caption>
@@ -111,35 +110,20 @@
            bytes), a bar with one segment per stage, and the overall time
            left projected from the last successful build. live.js keeps
            the line, the bar and both clocks current between renders. */ -}}
-    {{$pct := progressPct .LatestJob.StageDone .LatestJob.StageTotal}}
     <section aria-label="Progress" class="space-y-1.5">
-        <div class="flex items-baseline justify-between gap-3 text-xs">
-            <div class="min-w-0 truncate text-gray-800 dark:text-gray-100 font-medium tabular-nums" data-live-text>
-                {{- if eq (printf "%s" .LatestJob.State) "queued"}}Queued — waiting for a free build slot
-                {{- else}}{{if .LatestJob.Stage}}{{stageLabel .LatestJob.Stage}}{{if .LatestJob.Step}} · {{.LatestJob.Step}}{{end}}{{else}}Starting…{{end}}{{if gt $pct 0}} · {{$pct}}%{{end}}
-                {{- end -}}
-            </div>
-            {{- /* clock returns "" for a zero StartedAt (queued, not yet
-                   running); time.Time is always truthy in templates, so
-                   guard on the rendered value. */ -}}
-            {{$elapsed := clock .LatestJob.StartedAt}}
-            {{if $elapsed}}
-            <div class="flex-shrink-0 text-gray-500 dark:text-gray-400 tabular-nums" title="Time since the build started">
-                <span data-elapsed-since="{{rfc3339 .LatestJob.StartedAt}}">{{$elapsed}}</span> elapsed
-            </div>
-            {{end}}
-        </div>
-        <div class="h-1.5 w-full">{{template "live_bar" .LatestJob}}</div>
-        <div class="flex text-[10px] uppercase tracking-wider text-gray-400 dark:text-gray-500" aria-hidden="true">
+        {{template "run_progress" .LatestJob}}
+        <div class="flex text-[10px] uppercase tracking-wider text-gray-600 dark:text-gray-400" aria-hidden="true">
             {{if eq .LatestJob.Stage "fetching"}}<span class="flex-1">Fetch</span>
             {{else}}<span class="flex-1">Download</span><span class="flex-1">Build</span><span class="flex-1">Finalize</span>{{end}}
         </div>
+        {{$elapsed := clock .LatestJob.StartedAt}}
+        {{if $elapsed}}<p class="text-xs text-gray-600 dark:text-gray-400 tabular-nums"><span data-elapsed-since="{{rfc3339 .LatestJob.StartedAt}}">{{$elapsed}}</span> elapsed</p>{{end}}
         {{if .OverallETA}}
-        <p class="text-[11px] text-gray-500 dark:text-gray-400 tabular-nums" title="Projected from the most recent successful build of the same inventory configuration">
+        <p class="text-[11px] text-gray-600 dark:text-gray-400 tabular-nums" title="Projected from the most recent successful build of the same inventory configuration">
             Overall: <span data-deadline="{{rfc3339 .OverallDeadline}}">~{{.OverallETA}} left</span>, if it runs like the last build ({{.BaselineH}})
         </p>
         {{else if .BaselineH}}
-        <p class="text-[11px] text-gray-500 dark:text-gray-400" title="Computed from the most recent successful build of the same inventory configuration">
+        <p class="text-[11px] text-gray-600 dark:text-gray-400" title="Computed from the most recent successful build of the same inventory configuration">
             The last build took {{.BaselineH}}{{if $elapsed}}; this one is past that{{end}}
         </p>
         {{end}}
@@ -150,83 +134,29 @@
     <section class="rounded border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-900/20 p-2.5 space-y-1.5">
         <p class="text-sm text-red-800 dark:text-red-200 break-words">{{.}}</p>
         <details id="drawer-technical" class="text-xs">
-            <summary class="cursor-pointer text-red-700 dark:text-red-300">Technical details</summary>
+            <summary id="drawer-technical-summary" class="cursor-pointer text-red-700 dark:text-red-300">Technical details</summary>
             <pre class="mt-1 text-[11px] text-red-900 dark:text-red-200 whitespace-pre-wrap break-words font-mono">{{$run.ErrorText}}</pre>
         </details>
     </section>
     {{end}}
-    {{if and .LatestJob (eq (printf "%s" .LatestJob.State) "cancelled") (not $busy) (not $run.State.IsLoaded)}}
-    <p class="text-xs text-gray-500 dark:text-gray-400">The build was cancelled{{if not .LatestJob.FinishedAt.IsZero}} {{formatTimeRelative .LatestJob.FinishedAt}}{{end}}. Nothing was kept from it; Retry builds the run again.</p>
+    {{with $run.ManifestError}}<p class="text-sm text-red-800 dark:text-red-200 break-words">{{.}}</p>{{end}}
+    {{with $run.Unavailable}}<p class="text-sm text-red-800 dark:text-red-200 break-words">S3 didn't answer for this run, so it can't be loaded now. {{.}}</p>{{end}}
+    {{if and $run.Gone (not $run.State.IsLoaded)}}<p class="text-sm text-gray-700 dark:text-gray-200">This run is no longer in S3, so it can't be loaded.</p>{{end}}
+    {{if $run.Cancelled}}
+    <p class="text-xs text-gray-600 dark:text-gray-400">The build was cancelled {{formatTimeRelative .LatestJob.FinishedAt}}. Nothing was kept from it{{if $run.CanLoad}}; Retry builds the run again{{end}}.</p>
     {{end}}
 
-    {{- /* Actions: the same ones, in the same two lines, as the run's
-           row. They swap nothing: the job stream and catalog events
-           refresh the drawer and the row. */ -}}
-    <section aria-label="Actions" class="space-y-1.5 text-sm">
-        <div class="flex flex-wrap items-center gap-2 whitespace-nowrap">
-        {{if $busy}}
-            {{if .LatestJob}}
-            <button type="button" id="drawer-cancel"
-                    hx-post="{{path "/api/jobs/"}}{{.LatestJob.ID}}/cancel"
-                    hx-swap="none"
-                    hx-disabled-elt="this"
-                    class="inline-flex items-center px-2.5 py-1 rounded border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-60">
-                Cancel build
-            </button>
-            {{end}}
-        {{else if $run.State.IsLoaded}}
-            <a href="{{$run.BrowseHref}}" class="inline-flex items-center px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white">Browse</a>
-            <a href="{{$run.CompareHref}}" class="inline-flex items-center px-2.5 py-1 rounded border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">{{if $run.PrevLoaded}}Compare with previous{{else}}Compare{{end}}</a>
-        {{else if and .LatestJob $run.CanRetry}}
-            <button type="button" id="drawer-retry"
-                    hx-post="{{path "/api/jobs/"}}{{.LatestJob.ID}}/retry"
-                    hx-swap="none"
-                    hx-disabled-elt="this"
-                    class="inline-flex items-center px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white disabled:opacity-60">
-                Retry build
-            </button>
-        {{else if and $run.Run $run.State.CanLoad}}
-            <button type="button" id="drawer-load"
-                    hx-post="{{path "/partials/discovered/"}}{{$run.SourceBucket}}/{{$run.Name}}/{{$run.Run}}/load"
-                    hx-swap="none"
-                    hx-disabled-elt="this"
-                    class="inline-flex items-center px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white disabled:opacity-60">
-                {{if $run.State.IsError}}Retry{{else}}Load{{end}}
-            </button>
-        {{end}}
-        </div>
-        {{if and $run.State.IsLoaded (not $busy)}}
-        <div class="flex items-center gap-4 text-xs">
-            <button type="button" id="drawer-pin"
-                    hx-post="{{path "/partials/discovered/"}}{{$run.SourceBucket}}/{{$run.Name}}/{{$run.Run}}/pin"
-                    {{if $run.Pinned}}hx-vals="{{hxValsJSON "pinned" "false"}}"{{else}}hx-vals="{{hxValsJSON "pinned" "true"}}"{{end}}
-                    hx-swap="none"
-                    hx-disabled-elt="this"
-                    class="text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-100 hover:underline underline-offset-2 disabled:opacity-60"
-                    title="{{if $run.Pinned}}Unpin: allow this run to be unloaded automatically to free disk space{{else}}Pin: never unload this run automatically to free disk space{{end}}">
-                {{if $run.Pinned}}Unpin{{else}}Pin{{end}}
-            </button>
-            <button type="button" id="drawer-unload"
-                    hx-post="{{path "/partials/discovered/"}}{{$run.SourceBucket}}/{{$run.Name}}/{{$run.Run}}/unload"
-                    hx-confirm="Unload this run? Its index is deleted from disk; loading it again rebuilds it."
-                    hx-swap="none"
-                    hx-disabled-elt="this"
-                    class="text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-100 hover:underline underline-offset-2 disabled:opacity-60">
-                Unload
-            </button>
-        </div>
-        {{end}}
-    </section>
+    <section aria-label="Actions">{{template "run_actions" ($run.Actions "drawer")}}</section>
 
-    {{if or $run.ManifestKey .IndexBytesH .LatestTookH}}
+    {{if or $run.ManifestKey .IndexSize .LatestTookH}}
     <section aria-labelledby="drawer-source" class="space-y-1.5">
-        <h3 id="drawer-source" class="text-xs uppercase tracking-wider font-semibold text-gray-500 dark:text-gray-400">Source</h3>
+        <h3 id="drawer-source" class="text-xs uppercase tracking-wider font-semibold text-gray-600 dark:text-gray-400">Source</h3>
         <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
-            {{if $run.ManifestKey}}<dt class="text-gray-500 dark:text-gray-400">Manifest</dt><dd class="text-gray-800 dark:text-gray-100 font-mono break-all">{{$run.ManifestKey}}</dd>{{end}}
-            {{if $run.FileFormat}}<dt class="text-gray-500 dark:text-gray-400">Format</dt><dd class="text-gray-800 dark:text-gray-100">{{$run.FileFormat}}</dd>{{end}}
-            {{if $run.FileCount}}<dt class="text-gray-500 dark:text-gray-400">Files</dt><dd class="text-gray-800 dark:text-gray-100 tabular-nums">{{$run.FileCount}}{{if .ManifestH}} · {{.ManifestH}} compressed{{end}}</dd>{{end}}
-            {{if .IndexBytesH}}<dt class="text-gray-500 dark:text-gray-400">Index on disk</dt><dd class="text-gray-800 dark:text-gray-100 tabular-nums">{{.IndexBytesH}}</dd>{{end}}
-            {{if .LatestTookH}}<dt class="text-gray-500 dark:text-gray-400">Build time</dt><dd class="text-gray-800 dark:text-gray-100 tabular-nums">{{.LatestTookH}}</dd>{{end}}
+            {{if $run.ManifestKey}}<dt class="text-gray-600 dark:text-gray-400">Manifest</dt><dd class="text-gray-800 dark:text-gray-100 font-mono break-all">{{$run.ManifestKey}}</dd>{{end}}
+            {{if $run.FileFormat}}<dt class="text-gray-600 dark:text-gray-400">Format</dt><dd class="text-gray-800 dark:text-gray-100">{{$run.FileFormat}}</dd>{{end}}
+            {{if $run.FileCount}}<dt class="text-gray-600 dark:text-gray-400">Files</dt><dd class="text-gray-800 dark:text-gray-100 tabular-nums">{{$run.FileCount}}{{with .ManifestSize}} · {{.HTML}} compressed{{end}}</dd>{{end}}
+            {{if .IndexSize}}<dt class="text-gray-600 dark:text-gray-400">Index on disk</dt><dd class="text-gray-800 dark:text-gray-100 tabular-nums">{{.IndexSize.HTML}}</dd>{{end}}
+            {{if .LatestTookH}}<dt class="text-gray-600 dark:text-gray-400">Build time</dt><dd class="text-gray-800 dark:text-gray-100 tabular-nums">{{.LatestTookH}}</dd>{{end}}
         </dl>
     </section>
     {{end}}
@@ -234,7 +164,7 @@
     {{- /* Build details: open while a build runs, folded once it ended
            (inventories.html keeps the user's choice across refreshes). */ -}}
     <details id="drawer-build" class="group"{{if .Live}} open{{end}}>
-        <summary class="cursor-pointer text-xs uppercase tracking-wider font-semibold text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200">Build details</summary>
+        <summary id="drawer-build-summary" class="cursor-pointer text-xs uppercase tracking-wider font-semibold text-gray-600 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200">Build details</summary>
         <div class="mt-2 space-y-4">
         {{if .LatestJob}}
         {{$state := printf "%s" .LatestJob.State}}
@@ -242,8 +172,8 @@
         <div class="space-y-1">
             <div class="flex items-end justify-between text-xs">
                 <div class="text-gray-700 dark:text-gray-200 font-medium">Last build</div>
-                <div class="text-gray-500 dark:text-gray-400">
-                    {{if .LatestTookH}}took {{.LatestTookH}}{{else if .LatestJob.StartedAt}}started {{formatTimeRelative .LatestJob.StartedAt}}{{end}}{{if not .LatestJob.FinishedAt.IsZero}} · <span title="Finished {{formatTime .LatestJob.FinishedAt}}">{{formatTimeRelative .LatestJob.FinishedAt}}</span>{{end}}
+                <div class="text-gray-600 dark:text-gray-400">
+                    {{if .LatestTookH}}took {{.LatestTookH}}{{else if .LatestJob.StartedAt}}started {{formatTimeRelative .LatestJob.StartedAt}}{{end}}{{if not .LatestJob.FinishedAt.IsZero}} · <span title="Finished {{timestamp .LatestJob.FinishedAt}}">{{formatTimeRelative .LatestJob.FinishedAt}}</span>{{end}}
                 </div>
             </div>
             {{$pct := progressPct .LatestJob.StageDone .LatestJob.StageTotal}}
@@ -252,23 +182,15 @@
                      style="width: {{if eq $state "succeeded"}}100{{else if gt $pct 0}}{{$pct}}{{else}}100{{end}}%"></div>
             </div>
             {{if .BaselineH}}
-            <p class="text-[11px] text-gray-400 dark:text-gray-500" title="Computed from the most recent successful build of the same inventory configuration">
+            <p class="text-[11px] text-gray-600 dark:text-gray-400" title="Computed from the most recent successful build of the same inventory configuration">
                 Previous successful build: {{.BaselineH}}
             </p>
             {{end}}
         </div>
         {{end}}
-        {{if or (gt .LatestJob.SpillCount 0) (gt .LatestJob.MergeRounds 0)}}
-        <p class="text-[11px] text-gray-400 dark:text-gray-500 font-mono" title="Spills indicate memory pressure (raise GOMEMLIMIT); merge rounds scale with run-file count and fan-in.">
-            {{if gt .LatestJob.SpillCount 0}}{{.LatestJob.SpillCount}} spill{{if ne .LatestJob.SpillCount 1}}s{{end}} · {{formatBytesInt64 .LatestJob.SpillBytes}} spilled{{end}}
-            {{if and (gt .LatestJob.SpillCount 0) (gt .LatestJob.MergeRounds 0)}} · {{end}}
-            {{if gt .LatestJob.MergeRounds 0}}{{.LatestJob.MergeRounds}} merge round{{if ne .LatestJob.MergeRounds 1}}s{{end}}{{if gt .LatestJob.MergeBytes 0}}, {{formatBytesInt64 .LatestJob.MergeBytes}} written{{end}}{{end}}
-        </p>
-        {{end}}
-
         {{- /* Per-stage timeline. Each row is one StageRecord. */ -}}
         <section aria-label="Pipeline timeline" class="space-y-1">
-            <h3 class="text-xs uppercase tracking-wider font-semibold text-gray-500 dark:text-gray-400">Timeline</h3>
+            <h3 class="text-xs uppercase tracking-wider font-semibold text-gray-600 dark:text-gray-400">Timeline</h3>
             {{if .Stages}}
             <ol class="space-y-1">
                 {{range .Stages}}
@@ -287,7 +209,7 @@
                         <div class="flex items-baseline gap-2">
                             <span class="font-medium text-gray-800 dark:text-gray-100">{{.Label}}</span>
                             {{if .Failed}}<span class="text-red-600 dark:text-red-400">failed</span>{{end}}
-                            {{if .DurationH}}<span class="text-gray-400 dark:text-gray-500 font-mono tabular-nums"{{if and .InProgress (not .StartedAt.IsZero)}} data-elapsed-since="{{rfc3339 .StartedAt}}"{{end}}>{{.DurationH}}</span>{{end}}
+                            {{if .DurationH}}<span class="text-gray-600 dark:text-gray-400 font-mono tabular-nums"{{if and .InProgress (not .StartedAt.IsZero)}} data-elapsed-since="{{rfc3339 .StartedAt}}"{{end}}>{{.DurationH}}</span>{{end}}
                         </div>
                         {{- /* "Rows" means different things at different stages
                                — relabel and selectively hide bytes so the meaning
@@ -295,28 +217,11 @@
                                (= S3 objects) and their summed claimed sizes;
                                building counts unique prefixes and has no
                                meaningful byte total. */ -}}
-                        {{$rate := throughputRate .Rows .Duration}}
-                        {{if eq .Name "downloading"}}
-                            {{if or (gt .Bytes 0) (gt .Rows 0)}}
-                            <div class="text-[11px] text-gray-400 dark:text-gray-500 font-mono">
-                                {{if gt .Rows 0}}{{formatCount .Rows}} objects{{end}}
-                                {{if and (gt .Rows 0) (gt .Bytes 0)}} · {{end}}
-                                {{if gt .Bytes 0}}{{formatBytes .Bytes}} total size{{end}}
-                                {{if $rate}} · {{$rate}}{{end}}
-                            </div>
-                            {{end}}
-                        {{else if eq .Name "building"}}
-                            {{if gt .Rows 0}}
-                            <div class="text-[11px] text-gray-400 dark:text-gray-500 font-mono">
-                                {{formatCount .Rows}} prefixes{{if $rate}} · {{$rate}}{{end}}
-                            </div>
-                            {{end}}
-                        {{else if or (gt .Bytes 0) (gt .Rows 0)}}
-                        <div class="text-[11px] text-gray-400 dark:text-gray-500 font-mono">
-                            {{if gt .Rows 0}}{{formatCount .Rows}}{{end}}
-                            {{if and (gt .Rows 0) (gt .Bytes 0)}} · {{end}}
-                            {{if gt .Bytes 0}}{{formatBytes .Bytes}}{{end}}
-                            {{if $rate}} · {{$rate}}{{end}}
+                        {{if or .Rows .Bytes}}
+                        <div class="text-[11px] text-gray-600 dark:text-gray-400">
+                            {{with .Rows}}{{.HTML}}{{end}}{{with .RowsNoun}} {{.}}{{end}}
+                            {{- if and .Bytes (ne .Name "building")}}{{if .Rows}} · {{end}}{{.Bytes.HTML}}{{if eq .Name "downloading"}} total size{{end}}{{end}}
+                            {{- with .Rate}} · {{.}}{{end}}
                         </div>
                         {{end}}
                     </div>
@@ -324,21 +229,21 @@
                 {{end}}
             </ol>
             {{else}}
-            <p class="text-xs text-gray-400 dark:text-gray-500">No stage data captured yet.</p>
+            <p class="text-xs text-gray-600 dark:text-gray-400">No stage data captured yet.</p>
             {{end}}
         </section>
 
         {{if .PrevAttempts}}
         <section aria-label="Previous attempts" class="space-y-1.5">
-            <h3 class="text-xs uppercase tracking-wider font-semibold text-gray-500 dark:text-gray-400">Previous attempts</h3>
+            <h3 class="text-xs uppercase tracking-wider font-semibold text-gray-600 dark:text-gray-400">Previous attempts</h3>
             <ol class="space-y-1.5">
                 {{range .PrevAttempts}}
                 <li class="text-xs border-l-2 {{if eq (printf "%s" .State) "succeeded"}}border-green-400 dark:border-green-500{{else if eq (printf "%s" .State) "failed"}}border-red-400 dark:border-red-500{{else}}border-gray-300 dark:border-gray-600{{end}} pl-2">
                     <div class="flex items-baseline gap-2">
                         <span class="font-semibold text-gray-700 dark:text-gray-200">#{{.AttemptNum}}</span>
-                        <span class="text-gray-500 dark:text-gray-400">{{.State}}</span>
-                        {{if .DurationH}}<span class="text-gray-400 dark:text-gray-500 font-mono">· {{.DurationH}}</span>{{end}}
-                        {{if .FinishedAt}}<span class="text-gray-400 dark:text-gray-500 ml-auto font-mono">{{.FinishedAt}}</span>{{end}}
+                        <span class="text-gray-600 dark:text-gray-400">{{.State}}</span>
+                        {{if .DurationH}}<span class="text-gray-600 dark:text-gray-400 font-mono">· {{.DurationH}}</span>{{end}}
+                        {{if .FinishedAt}}<span class="text-gray-600 dark:text-gray-400 ml-auto font-mono">{{.FinishedAt}}</span>{{end}}
                     </div>
                     {{if .Summary}}
                     <div class="text-[11px] text-red-600 dark:text-red-400 mt-0.5 break-words">{{.Summary}}</div>
@@ -349,10 +254,9 @@
         </section>
         {{end}}
         {{else}}
-        <p class="text-xs text-gray-500 dark:text-gray-400">No build activity recorded yet.</p>
+        <p class="text-xs text-gray-600 dark:text-gray-400">No build activity recorded yet.</p>
         {{end}}
         </div>
     </details>
 </div>
 </aside>
-{{end}}

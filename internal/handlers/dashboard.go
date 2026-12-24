@@ -21,14 +21,14 @@ const dashboardFailedShown = 5
 // inventory configuration holds first, the system's state after.
 type DashboardData struct {
 	// Total sums each bucket's latest loaded run; nil when none is loaded.
-	Total          *DashboardTotal
-	Disk           DashboardDisk
-	Title          string
-	DiscoveryError string
-	SnapshotAge    string
-	NextRefreshIn  string
-	S3Source       string
-	Configs        []DashboardConfig
+	Total         *DashboardTotal
+	Disk          DashboardDisk
+	Title         string
+	Notice        *ListingNotice
+	SnapshotAge   string
+	NextRefreshIn string
+	S3Source      string
+	Configs       []DashboardConfig
 	// FailedRuns are the first runs whose last build failed;
 	// FailedCount counts them all.
 	FailedRuns      []DiscoveredRowView
@@ -58,8 +58,10 @@ type DashboardConfig struct {
 	Latest       DiscoveredRowView
 	SourceBucket string
 	Name         string
-	LoadedDateH  string
-	LatestDateH  string
+	// ListError is why S3 couldn't list the configuration's runs.
+	ListError   string
+	LoadedDateH string
+	LatestDateH string
 }
 
 // DomID is the configuration's id made safe for HTML ids.
@@ -85,11 +87,11 @@ func (t DashboardTotal) Label() string {
 // max_index_disk budget when one is set: a short figure and bar, the
 // detail in Detail.
 type DashboardDisk struct {
-	UsedH string
-	// CapH is empty when no budget is set.
-	CapH string
-	// ReservedH is empty when no build holds a reservation.
-	ReservedH string
+	Used templates.Quantity
+	// Cap is nil when no budget is set.
+	Cap *templates.Quantity
+	// Reserved is nil when no build holds a reservation.
+	Reserved *templates.Quantity
 	// PctH is the share of the budget on disk ("12%", "<1%").
 	PctH   string
 	Detail string
@@ -119,7 +121,7 @@ func (h *Handlers) Dashboard(w http.ResponseWriter, r *http.Request) {
 	views, listing, err := h.discovery.Snapshot(ctx)
 	if err != nil {
 		zerolog.Ctx(ctx).Error().Err(err).Msg("dashboard discovery failed")
-		data.DiscoveryError = "Failed to list discovered inventories. See server logs for details."
+		listing.Err, listing.FailedAt = err, time.Now()
 	}
 	if !listing.At.IsZero() {
 		data.SnapshotAge = templates.Span(time.Since(listing.At))
@@ -134,9 +136,11 @@ func (h *Handlers) Dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	for _, runs := range h.groupRuns(ctx, views) {
-		tallyRuns(&data, runs)
-		data.Configs = append(data.Configs, h.dashboardConfig(ctx, runs, now))
+	configs, failed := h.groupRuns(ctx, views)
+	data.Notice = listingNotice(listing, failed)
+	for _, c := range configs {
+		tallyRuns(&data, c.Runs)
+		data.Configs = append(data.Configs, h.dashboardConfig(ctx, c, now))
 	}
 	slices.SortFunc(data.Configs, func(a, b DashboardConfig) int {
 		if c := strings.Compare(a.SourceBucket, b.SourceBucket); c != 0 {
@@ -155,10 +159,9 @@ func (h *Handlers) Dashboard(w http.ResponseWriter, r *http.Request) {
 func tallyRuns(data *DashboardData, runs []DiscoveredRowView) {
 	for i := range runs {
 		r := &runs[i]
-		if r.Run == "" {
-			continue
+		if !r.Gone {
+			data.TotalRuns++
 		}
-		data.TotalRuns++
 		switch {
 		case r.State.IsLoaded():
 			data.LoadedRuns++
@@ -175,11 +178,16 @@ func tallyRuns(data *DashboardData, runs []DiscoveredRowView) {
 
 // dashboardConfig summarizes one configuration's runs (newest first,
 // linked): only its newest loaded run and the one before it are read.
-func (h *Handlers) dashboardConfig(ctx context.Context, runs []DiscoveredRowView, now time.Time) DashboardConfig {
-	c := DashboardConfig{SourceBucket: runs[0].SourceBucket, Name: runs[0].Name, Latest: runs[0]}
+func (h *Handlers) dashboardConfig(ctx context.Context, cfg configRuns, now time.Time) DashboardConfig {
+	runs := cfg.Runs
+	c := DashboardConfig{SourceBucket: cfg.SourceBucket, Name: cfg.Name, ListError: cfg.ListError}
+	if len(runs) == 0 {
+		return c
+	}
+	c.Latest = runs[0]
 	c.LatestDateH = runDateLabel(c.Latest.Run, now)
 	for i := range runs {
-		if !runs[i].State.IsLoaded() || runs[i].Run == "" {
+		if !runs[i].State.IsLoaded() {
 			continue
 		}
 		loaded := runs[i]
@@ -242,7 +250,7 @@ func sumLatestLoaded(configs []DashboardConfig) *DashboardTotal {
 		t.Stats.Objects += st.Objects
 		t.Stats.Bytes += st.Bytes
 		t.Stats.CostMicro += st.CostMicro
-		t.Stats.Priced = t.Stats.Priced && st.HasTiers && st.Priced
+		t.Stats.Priced = t.Stats.Priced && (st.Priced || st.Objects == 0)
 	}
 
 	return t
@@ -250,18 +258,19 @@ func sumLatestLoaded(configs []DashboardConfig) *DashboardTotal {
 
 func (h *Handlers) fillDisk(data *DashboardData) {
 	used, capBytes := h.tracker.Used(), h.tracker.Cap()
-	data.Disk = DashboardDisk{UsedH: humanfmt.BytesUint64(used)}
+	data.Disk = DashboardDisk{Used: templates.Bytes(used)}
+	d := &data.Disk
 	if capBytes == 0 {
-		data.Disk.Detail = data.Disk.UsedH + " of loaded indexes on disk. No max_index_disk is set, " +
-			"so runs are never unloaded to free space."
+		d.Detail = "Loaded indexes on disk. No max_index_disk is set, so runs are never unloaded to free space."
 
 		return
 	}
 	reserved := h.tracker.Reserved()
-	d := &data.Disk
-	d.CapH = humanfmt.BytesUint64(capBytes)
+	limit := templates.Bytes(capBytes)
+	d.Cap = &limit
 	if reserved > 0 {
-		d.ReservedH = humanfmt.BytesUint64(reserved)
+		q := templates.Bytes(reserved)
+		d.Reserved = &q
 	}
 	d.UsedPct = min(100, int(float64(used)/float64(capBytes)*100))
 	d.ReservedPct = min(100-d.UsedPct, int(float64(reserved)/float64(capBytes)*100))
@@ -270,25 +279,20 @@ func (h *Handlers) fillDisk(data *DashboardData) {
 	if d.UsedPct == 0 && used > 0 {
 		d.PctH = "<1%"
 	}
-	d.Detail = d.UsedH + " used + " + humanfmt.BytesUint64(reserved) + " reserved for builds of " +
-		d.CapH + " (" + humanfmt.BytesUint64(h.tracker.Available()) + " available, " +
-		humanfmt.BytesUint64(h.tracker.Headroom()) + " headroom)"
+	d.Detail = humanfmt.BytesUint64(h.tracker.Available()) + " available, " + humanfmt.BytesUint64(h.tracker.Headroom()) + " kept free"
 }
 
 func (h *Handlers) fillAutoLoad(ctx context.Context, data *DashboardData) {
-	if configs, err := h.configStore.List(ctx); err == nil {
-		for i := range configs {
-			if configs[i].AutoLoad {
-				data.AutoLoadConfigs++
-			}
-			if configs[i].LastPollError != "" {
-				data.AutoLoadIssues++
-			}
+	configs := h.autoLoadConfigs(ctx)
+	data.AutoLoadConfigs = len(configs)
+	for _, c := range configs {
+		if c.LastPollError != "" {
+			data.AutoLoadIssues++
 		}
 	}
 	infos := h.manager.List()
 	for i := range infos {
-		if infos[i].AutoLoadFailureCount > 0 {
+		if _, on := configs[infos[i].ID.ConfigID()]; on && infos[i].AutoLoadFailureCount > 0 {
 			data.AutoLoadIssues++
 		}
 	}

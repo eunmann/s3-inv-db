@@ -32,14 +32,14 @@
     <a id="level-prev" href="{{.PrevURL}}" hx-get="{{.PrevURL}}" hx-target="{{.Target}}" hx-push-url="true" rel="prev"
        class="px-3 py-1 border border-gray-300 dark:border-gray-600 rounded text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">← Prev</a>
     {{- else}}
-    <span aria-disabled="true" class="px-3 py-1 border border-gray-200 dark:border-gray-700 rounded text-gray-300 dark:text-gray-600 cursor-not-allowed">← Prev</span>
+    <span aria-disabled="true" class="px-3 py-1 border border-gray-200 dark:border-gray-700 rounded text-gray-500 dark:text-gray-400 cursor-not-allowed">← Prev</span>
     {{- end}}
     <span class="text-gray-600 dark:text-gray-400">Page {{.Page}} of {{.Pages}}</span>
     {{- if .NextURL}}
     <a id="level-next" href="{{.NextURL}}" hx-get="{{.NextURL}}" hx-target="{{.Target}}" hx-push-url="true" rel="next"
        class="px-3 py-1 border border-gray-300 dark:border-gray-600 rounded text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">Next →</a>
     {{- else}}
-    <span aria-disabled="true" class="px-3 py-1 border border-gray-200 dark:border-gray-700 rounded text-gray-300 dark:text-gray-600 cursor-not-allowed">Next →</span>
+    <span aria-disabled="true" class="px-3 py-1 border border-gray-200 dark:border-gray-700 rounded text-gray-500 dark:text-gray-400 cursor-not-allowed">Next →</span>
     {{- end}}
 </nav>
 {{- end}}
