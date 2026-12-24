@@ -261,6 +261,9 @@ func (c *LevelCache) CompareLevel(a, b *indexread.Index, prefix string, q Compar
 	rows := level.compared.rows
 	out.Counts = level.compared.counts
 	out.DirectA, out.DirectB = level.compared.directA, level.compared.directB
+	if cost == nil {
+		out.DirectA.Tiers, out.DirectB.Tiers = nil, nil
+	}
 
 	key.view, key.sortBy, key.dir, key.hideUnchanged = viewCompareOrder, q.SortBy, q.Dir, q.HideUnchanged
 	ordered, err := c.level(key, func() (*levelEntry, error) {

@@ -2,6 +2,7 @@ package handlers_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -251,8 +252,8 @@ func TestLevelPages_WithoutStorageClassHasNoCost(t *testing.T) {
 func TestCompare_ClassesKnownOnOneSide(t *testing.T) {
 	mgr := inventory.NewCatalog(nil)
 	t.Cleanup(func() { _ = mgr.Close() })
-	registerCostIndex(t, mgr, levelID, []costObj{{"a/x", 1, tiers.Standard}, {"b/x", 2, tiers.GlacierFR}})
-	dir := buildTestIndex(t, []costObj{{"a/x", 1, tiers.Standard}, {"b/x", 2, tiers.Standard}}, false)
+	registerCostIndex(t, mgr, levelID, []costObj{{"a/x", 1, tiers.Standard}, {"b/x", 2, tiers.GlacierFR}, {"z", 9 * gib, tiers.Standard}})
+	dir := buildTestIndex(t, []costObj{{"a/x", 1, tiers.Standard}, {"b/x", 2, tiers.Standard}, {"z", 9 * gib, tiers.Standard}}, false)
 	if err := mgr.Register(t.Context(), levelNext, "n", dir); err != nil {
 		t.Fatal(err)
 	}
@@ -272,6 +273,9 @@ func TestCompare_ClassesKnownOnOneSide(t *testing.T) {
 	if resp.Self.HasCost || resp.StatusCounts.Unchanged != 2 {
 		t.Errorf("has cost = %v, counts = %+v; want no cost and both prefixes unchanged", resp.Self.HasCost, resp.StatusCounts)
 	}
+	if resp.DirectFrom != resp.DirectTo || resp.DirectFrom.MonthlyCostMicrodollars != 0 {
+		t.Errorf("direct = %+v, %+v; want the same objects without a cost", resp.DirectFrom, resp.DirectTo)
+	}
 }
 
 // TestStatsAPI_WithoutStorageClass: neither the stats nor the batch route
@@ -287,5 +291,28 @@ func TestStatsAPI_WithoutStorageClass(t *testing.T) {
 	}
 	if !resp.NoStorageClass || resp.CostEstimate != nil || resp.TierBreakdown != nil || resp.ObjectCount != 2 {
 		t.Errorf("stats = %+v, want 2 objects, no tiers, no cost and the reason", resp)
+	}
+}
+
+// TestCompareAPI_UnpricedSideHasNoCost: a side whose classes have no price
+// leaves the change in cost unknown, as on the page.
+func TestCompareAPI_UnpricedSideHasNoCost(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	t.Cleanup(func() { _ = mgr.Close() })
+	registerCostIndex(t, mgr, levelID, []costObj{{"a/x", 9 * gib, tiers.Outposts}, {"b/x", gib, tiers.Standard}})
+	registerCostIndex(t, mgr, levelNext, []costObj{{"a/x", 9 * gib, tiers.Standard}, {"c/x", gib, tiers.Standard}})
+	w := httptest.NewRecorder()
+	q := url.Values{"from": {string(levelID)}, "to": {string(levelNext)}, "sort": {"segment"}}
+	newWiredHandlers(t, mgr).CompareLevelAPI(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/compare?"+q.Encode(), http.NoBody))
+	var resp client.CompareResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for i := range resp.Children {
+		got[resp.Children[i].Segment] = resp.Children[i].HasCost
+	}
+	if want := map[string]bool{"a": false, "b": true, "c": true}; !maps.Equal(got, want) {
+		t.Errorf("has_cost = %v, want %v", got, want)
 	}
 }

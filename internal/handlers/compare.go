@@ -420,9 +420,6 @@ func (h *Handlers) compareDirectRow(data inventory.CompareLevelData, hideUnchang
 	if a.ObjectCount == 0 && b.ObjectCount == 0 {
 		return CompareChildView{}, false
 	}
-	if data.Self.NoStorageClassA || data.Self.NoStorageClassB {
-		a.Tiers, b.Tiers = nil, nil
-	}
 	child := inventory.CompareChild{
 		Objects:    inventory.CompareNumeric{Before: a.ObjectCount, After: b.ObjectCount},
 		Bytes:      inventory.CompareNumeric{Before: a.TotalBytes, After: b.TotalBytes},
@@ -538,6 +535,12 @@ func compareMetric(before, after uint64, inA, inB bool, format func(uint64) temp
 	}
 
 	return m
+}
+
+// costKnown reports whether a cost can be compared: every side that has
+// the prefix is priced.
+func costKnown(inA, inB, pricedA, pricedB bool) bool {
+	return (inA || inB) && (pricedA || !inA) && (pricedB || !inB)
 }
 
 // compareCostMetric is compareMetric for costs, which a side has only
@@ -687,7 +690,7 @@ func (h *Handlers) compareChildJSON(c *inventory.CompareChild) client.CompareChi
 		BytesAfter:    c.Bytes.After,
 		BytesDelta:    c.Bytes.Delta,
 	}
-	if c.PricedA || c.PricedB {
+	if costKnown(c.Status != inventory.CompareAdded, c.Status != inventory.CompareRemoved, c.PricedA, c.PricedB) {
 		row.HasCost = true
 		row.CostBeforeMicrodollars = c.CostBefore
 		row.CostAfterMicrodollars = c.CostAfter
@@ -711,7 +714,7 @@ func (h *Handlers) buildCompareSelfJSON(self inventory.CompareSelf) client.Compa
 		NotFoundInFrom: self.NotFoundInA,
 		NotFoundInTo:   self.NotFoundInB,
 	}
-	if self.PricedA || self.PricedB {
+	if costKnown(!self.NotFoundInA, !self.NotFoundInB, self.PricedA, self.PricedB) {
 		r.HasCost = true
 		r.CostBeforeMicrodollars = self.CostBefore
 		r.CostAfterMicrodollars = self.CostAfter
