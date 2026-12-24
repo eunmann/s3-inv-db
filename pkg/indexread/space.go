@@ -56,7 +56,11 @@ type SpacePart struct {
 // It opens only prefixes of at least the cut's bytes, at most 1/cut per
 // depth, and finds them through the depth blocks' levels, so its cost
 // follows the cut and the depth, not the index's size.
-func (idx *Index) SplitSpace(pos uint64) (Space, error) {
+//
+// With maxParts, a cut that lists more is raised until it doesn't: equal
+// parts stay or go together, so a prefix spread evenly
+// over more than maxParts children has none.
+func (idx *Index) SplitSpace(pos uint64, maxParts int) (Space, error) {
 	total := idx.Stats(pos)
 	if total.TotalBytes == 0 {
 		return Space{Total: total, Rest: total, RestTiers: idx.TierBreakdown(pos)}, nil
@@ -74,7 +78,7 @@ func (idx *Index) SplitSpace(pos uint64) (Space, error) {
 			continue
 		}
 
-		return s.space(p, total, minBytes, work)
+		return s.space(s.atMost(p, maxParts), total, work)
 	}
 	panic("unreachable: the finest cut always returns")
 }
@@ -130,8 +134,9 @@ type ChangePart struct {
 // bytes in either index, found as SplitSpace finds them; a smaller
 // change is never listed. Of what those show moved, the cut is the
 // coarsest of 5, 2, 1, 0.5 and 0.1% that puts at least half in parts, so
-// a change spread over many children is one part, their parent.
-func SplitChanges(before, after *Index, prefix string) (Changes, error) {
+// a change spread over many children is one part, their parent. MaxParts
+// is as in SplitSpace.
+func SplitChanges(before, after *Index, prefix string, maxParts int) (Changes, error) {
 	var c Changes
 	var a, b sidePos
 	a.pos, a.ok = before.Lookup(prefix)
@@ -145,28 +150,25 @@ func SplitChanges(before, after *Index, prefix string) (Changes, error) {
 	}
 	size := max(c.Before.TotalBytes, c.After.TotalBytes)
 	s := bigSearch{a: before, b: after, minBytes: partOf(size, finestCut)}
-	if size > 0 {
-		c.MinBytes = s.minBytes
-	} else {
-		// Nothing to rank: only the root's rows, all in the rest.
-		s.minBytes = 1
-	}
 	if err := s.run(a, b); err != nil {
 		return Changes{}, err
 	}
 	p := s.partition(s.minBytes)
 	moved := p.listed + p.rest
 	for _, k := range spaceCuts {
-		cut := max(s.minBytes, partOf(moved, k))
-		coarse := s.partition(cut)
-		if cut == s.minBytes || coarse.listed >= moved-moved/2 {
-			p = coarse
-			if size > 0 {
-				c.MinBytes = cut
-			}
+		coarse := partOf(moved, k)
+		if coarse <= s.minBytes {
+			break
+		}
+		if q := s.partition(coarse); q.listed >= moved-moved/2 {
+			p = q
 
 			break
 		}
+	}
+	p = s.atMost(p, maxParts)
+	if size > 0 {
+		c.MinBytes = p.cut
 	}
 
 	return s.changes(p, c)
@@ -317,6 +319,8 @@ type partition struct {
 	parts []int32
 	// own is, for each part and the root, how far its own bytes moved.
 	own map[int32]uint64
+	// cut is the least a part's own bytes moved.
+	cut uint64
 	// listed and rest are the parts' and the root's own changes.
 	listed, rest uint64
 }
@@ -326,7 +330,7 @@ type partition struct {
 func (s *bigSearch) partition(cut uint64) partition {
 	// below is what the parts under each node hold.
 	below := make([][2]uint64, len(s.nodes))
-	p := partition{owner: make([]int32, len(s.nodes)), own: make(map[int32]uint64)}
+	p := partition{cut: cut, owner: make([]int32, len(s.nodes)), own: make(map[int32]uint64)}
 	for i := len(s.nodes) - 1; i >= 0; i-- {
 		n := &s.nodes[i]
 		before, after := n.statsA.TotalBytes-below[i][0], n.statsB.TotalBytes-below[i][1]
@@ -363,6 +367,15 @@ func (s *bigSearch) partition(cut uint64) partition {
 	return p
 }
 
+// atMost raises p's cut until at most maxParts are left; 0 is no limit.
+func (s *bigSearch) atMost(p partition, maxParts int) partition {
+	for maxParts > 0 && len(p.parts) > maxParts {
+		p = s.partition(p.own[p.parts[maxParts]] + 1)
+	}
+
+	return p
+}
+
 // ownSide returns what each part, and the root at 0, holds in one index
 // outside the parts below it.
 func (s *bigSearch) ownSide(p partition, idx *Index, side func(*bigNode) sidePos) (map[int32]*ownTally, error) {
@@ -392,13 +405,13 @@ func (s *bigSearch) ownSide(p partition, idx *Index, side func(*bigNode) sidePos
 	return own, nil
 }
 
-func (s *bigSearch) space(p partition, total Stats, minBytes uint64, work searchWork) (Space, error) {
+func (s *bigSearch) space(p partition, total Stats, work searchWork) (Space, error) {
 	own, err := s.ownSide(p, s.b, func(n *bigNode) sidePos { return n.b })
 	if err != nil {
 		return Space{}, err
 	}
 	out := Space{
-		Parts: make([]SpacePart, 0, len(p.parts)), Total: total, MinBytes: minBytes,
+		Parts: make([]SpacePart, 0, len(p.parts)), Total: total, MinBytes: p.cut,
 		Rest: own[0].stats(), RestTiers: own[0].tiers(), work: work,
 	}
 	for _, i := range p.parts {

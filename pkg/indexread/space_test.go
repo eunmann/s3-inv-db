@@ -173,8 +173,23 @@ func movedBy(parts []scanPart) uint64 {
 	return sum
 }
 
+// capped raises p's cut past its first part over maxParts until none is.
+func capped(p scanSplit, maxParts int, at func(minBytes uint64) scanSplit) scanSplit {
+	for maxParts > 0 && len(p.parts) > maxParts {
+		p = at(p.parts[maxParts].moved + 1)
+	}
+
+	return p
+}
+
 // wantSpace is SplitSpace by its definition.
-func wantSpace(s scan, root string) scanSplit {
+func wantSpace(s scan, root string, maxParts int) scanSplit {
+	at := func(minBytes uint64) scanSplit { return splitScan(nil, s, root, minBytes) }
+
+	return capped(uncappedSpace(s, root), maxParts, at)
+}
+
+func uncappedSpace(s scan, root string) scanSplit {
 	total := s[root].stats.TotalBytes
 	for _, k := range []uint64{20, 50, 100, 200} {
 		if p := splitScan(nil, s, root, partOf(total, k)); 2*movedBy(p.parts) >= total {
@@ -186,7 +201,13 @@ func wantSpace(s scan, root string) scanSplit {
 }
 
 // wantChanges is SplitChanges by its definition.
-func wantChanges(before, after scan, root string) scanSplit {
+func wantChanges(before, after scan, root string, maxParts int) scanSplit {
+	at := func(minBytes uint64) scanSplit { return splitScan(before, after, root, minBytes) }
+
+	return capped(uncappedChanges(before, after, root), maxParts, at)
+}
+
+func uncappedChanges(before, after scan, root string) scanSplit {
 	var size uint64
 	for _, s := range []scan{before, after} {
 		if n := s[root]; n != nil {
@@ -340,25 +361,27 @@ func TestSplitSpaceMatchesAScan(t *testing.T) {
 				objects := shape(rng, int(seed%2))
 				idx, s := openObjects(t, objects), scanObjects(objects)
 				for _, root := range samplePrefixes(rng, 25, s) {
-					checkSpace(t, idx, s, root)
+					for _, maxParts := range []int{0, 1, 4, 20} {
+						checkSpace(t, idx, s, root, maxParts)
+					}
 				}
 			})
 		}
 	}
 }
 
-func checkSpace(t *testing.T, idx *indexread.Index, s scan, root string) {
+func checkSpace(t *testing.T, idx *indexread.Index, s scan, root string, maxParts int) {
 	t.Helper()
 	pos, ok := idx.Lookup(root)
 	if !ok {
 		t.Fatalf("no prefix %q", root)
 	}
-	got, err := idx.SplitSpace(pos)
+	got, err := idx.SplitSpace(pos, maxParts)
 	if err != nil {
 		t.Fatalf("%q: %v", root, err)
 	}
 	total := s[root].stats
-	split := wantSpace(s, root)
+	split := wantSpace(s, root, maxParts)
 	want := indexread.Space{Total: total, Rest: split.rest.after.stats, RestTiers: tierList(split.rest.after.tiers), MinBytes: split.minBytes}
 	if total.TotalBytes == 0 {
 		want = indexread.Space{Total: total, Rest: total, RestTiers: tierList(s[root].tiers)}
@@ -396,21 +419,23 @@ func TestSplitChangesMatchesAScan(t *testing.T) {
 				a, b := openObjects(t, objectsA), openObjects(t, objectsB)
 				sa, sb := scanObjects(objectsA), scanObjects(objectsB)
 				for _, root := range append(samplePrefixes(rng, 25, sa, sb), "not/there/") {
-					checkChanges(t, a, b, sa, sb, root)
+					for _, maxParts := range []int{0, 1, 4, 20} {
+						checkChanges(t, a, b, sa, sb, root, maxParts)
+					}
 				}
-				checkChanges(t, a, a, sa, sa, "")
+				checkChanges(t, a, a, sa, sa, "", 20)
 			})
 		}
 	}
 }
 
-func checkChanges(t *testing.T, a, b *indexread.Index, sa, sb scan, root string) {
+func checkChanges(t *testing.T, a, b *indexread.Index, sa, sb scan, root string, maxParts int) {
 	t.Helper()
-	got, err := indexread.SplitChanges(a, b, root)
+	got, err := indexread.SplitChanges(a, b, root, maxParts)
 	if err != nil {
 		t.Fatalf("%q: %v", root, err)
 	}
-	split := wantChanges(sa, sb, root)
+	split := wantChanges(sa, sb, root, maxParts)
 	stats := func(s scan, p string) (indexread.Stats, bool) {
 		if n := s[p]; n != nil {
 			return n.stats, true

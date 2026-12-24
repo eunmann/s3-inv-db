@@ -264,10 +264,10 @@ func BenchmarkGateSplit(b *testing.B) {
 	f := gate(b)
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := f.idx.SplitSpace(0); err != nil {
+		if _, err := f.idx.SplitSpace(0, 20); err != nil {
 			b.Fatal(err)
 		}
-		if _, err := indexread.SplitChanges(f.idx, f.idx, ""); err != nil {
+		if _, err := indexread.SplitChanges(f.idx, f.idx, "", 20); err != nil {
 			b.Fatal(err)
 		}
 	}
