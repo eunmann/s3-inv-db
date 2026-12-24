@@ -201,7 +201,7 @@ func setHTMLHeaders(w http.ResponseWriter) {
 	hdr := w.Header()
 	hdr.Set("Content-Type", contentTypeHTML)
 	hdr.Set("Cache-Control", "no-cache")
-	for _, name := range [...]string{"HX-Request", "HX-Boosted", "HX-History-Restore-Request"} {
+	for _, name := range [...]string{"HX-Request", "HX-Boosted", "HX-History-Restore-Request", "HX-Target", headerShownRun, headerShownSince} {
 		addVary(hdr, name)
 	}
 }

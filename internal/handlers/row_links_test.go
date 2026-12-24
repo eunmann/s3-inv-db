@@ -61,6 +61,9 @@ func assertRealLinks(t *testing.T, body, target, path string, least int) {
 		if !strings.HasPrefix(get, path+"?") {
 			t.Errorf("hx-get %q: want %s?…", get, path)
 		}
+		if s.Closest("#level-title").Length() > 0 && s.AttrOr("hx-target", "") != target {
+			t.Errorf("breadcrumb %q swaps %q, want the whole level %s", get, s.AttrOr("hx-target", ""), target)
+		}
 		if push, _ := s.Attr("hx-push-url"); push != "true" {
 			t.Errorf("hx-get %q: hx-push-url = %q, want true", get, push)
 		}

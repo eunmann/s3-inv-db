@@ -142,6 +142,21 @@ func TestBrowser_FocusFollowsTheLevel(t *testing.T) {
 
 // Back with the server gone is the browser's own error, not a page that
 // silently stays where it was.
+// TestBrowser_BreadcrumbOpensTheWholeLevel: the title and totals follow a
+// breadcrumb, not only the children.
+func TestBrowser_BreadcrumbOpensTheWholeLevel(t *testing.T) {
+	u := newUIServer(t)
+	u.src.addRun(runOld, map[string]uint64{"a/b/x": 7, "a/c/x": 9, "d": 1})
+	u.load(runOld)
+	tb := newTab(t)
+	tb.open(u.url + "/browse?inventory=src%2Finv&prefix=a%2Fb%2F")
+	tb.click(`#level-title a[href*="prefix=a%2F"]`)
+	tb.wait(`document.getElementById('prefix').value === 'a/'`)
+	if hero := eval[string](tb, `document.querySelector('.hero').innerText`); !strings.Contains(hero, "16 B") {
+		t.Errorf("totals of a/: %q", hero)
+	}
+}
+
 func TestBrowser_BackReportsAnUnreachableServer(t *testing.T) {
 	u := levelServer(t, wideObjects())
 	tb := newTab(t)

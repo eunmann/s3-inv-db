@@ -134,6 +134,14 @@ func TestBrowser_BrowseFollowsItsInventory(t *testing.T) {
 	if text := eval[string](tb, `document.getElementById('children').innerText`); text == "" || eval[bool](tb, `document.getElementById('children').innerText.includes('new/')`) {
 		t.Errorf("the level changed under the reader: %q", text)
 	}
+	tb.click(`#sort-objects`)
+	tb.wait(`document.querySelector('#sort-objects').closest('th').ariaSort === 'descending'`)
+	if eval[bool](tb, `document.getElementById('children').innerText.includes('new/')`) {
+		t.Error("sorting switched to the newer run")
+	}
+	if eval[bool](tb, `location.search.includes('run=')`) {
+		t.Error("the address names the default run")
+	}
 	if err := u.manager.Unload(t.Context(), runOld); err != nil {
 		t.Fatal(err)
 	}

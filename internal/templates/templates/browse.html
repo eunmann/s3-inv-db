@@ -19,8 +19,9 @@
 {{with .Error}}<div class="note bad" role="alert"><strong>{{template "icon_bad"}}{{.}}</strong></div>{{end}}
 {{- /* hx-indicator is inherited: every level request below marks this
        element busy, which dims it. So is hx-sync: the last level asked
-       for is the one shown. */}}
-<div id="browse-target" hx-indicator="#browse-target" hx-sync="this:replace">
+       for is the one shown, and hx-headers: they say which runs that is of,
+       whatever has loaded since. */}}
+<div id="browse-target" hx-indicator="#browse-target" hx-sync="this:replace"{{with .ShownHeaders}} hx-headers="{{.}}"{{end}}>
     {{- if .Level}}{{template "templates/partials/browse_level.html" .Level}}
     {{- else}}{{template "level_form" .Form}}
     {{- if not .Inventories}}<section class="p"><div class="h"><h1>Nothing to browse yet</h1></div><div class="foot">No run is loaded. <a href="{{path "/"}}">Load one on the Overview</a>.</div></section>{{end}}

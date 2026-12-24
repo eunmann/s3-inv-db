@@ -88,7 +88,7 @@ func TestBrowsePage_PartialOfARunNotLoaded(t *testing.T) {
 	for _, target := range []string{"/browse?prefix=data/", "/browse?inventory=src/other", "/browse?inventory=src/inv&run=2026-01-01T00-00Z"} {
 		w := httptest.NewRecorder()
 		f.h.BrowsePage(w, newHXRequest(t, http.MethodGet, target))
-		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "no longer loaded") {
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), " is loaded.") {
 			t.Errorf("%s: status %d, body %q; want 409 and why", target, w.Code, w.Body)
 		}
 	}

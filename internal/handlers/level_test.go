@@ -279,6 +279,22 @@ func TestCompare_ClassesKnownOnOneSide(t *testing.T) {
 	}
 }
 
+// TestBrowse_ClassesUnknownNow: a run whose classes are unknown doesn't
+// show those of the run before as gone.
+func TestBrowse_ClassesUnknownNow(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	t.Cleanup(func() { _ = mgr.Close() })
+	registerCostIndex(t, mgr, levelID, []costObj{{"a/x", 9 * gib, tiers.Standard}})
+	dir := buildTestIndex(t, []costObj{{"a/x", 9 * gib, tiers.Standard}}, false)
+	if err := mgr.Hydrate(t.Context(), inventory.Info{ID: levelNext, State: inventory.StateLoaded}, dir); err != nil {
+		t.Fatal(err)
+	}
+	doc := getBrowse(t, newWiredHandlers(t, mgr), "")
+	if doc.Find(".hero details").Length() != 0 || !strings.Contains(doc.Find(".hero .t").Text(), "changes since") {
+		t.Errorf("totals %s", squash(doc.Find(".hero").Text()))
+	}
+}
+
 // TestStatsAPI_WithoutStorageClass: neither the stats nor the batch route
 // prices objects whose class is unknown.
 func TestStatsAPI_WithoutStorageClass(t *testing.T) {

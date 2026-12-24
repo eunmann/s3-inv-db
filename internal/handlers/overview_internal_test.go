@@ -31,8 +31,8 @@ func TestSumOverview(t *testing.T) {
 	}
 	unpriced := loadedRow("d", "x", 0, 2)
 	unpriced.Loaded.Figures.CostKnown = false
-	if total := sumOverview(slices.Concat(rows, []OverviewRow{unpriced})); total.CostKnown {
-		t.Error("a total with an unknown part claims to be known")
+	if total := sumOverview(slices.Concat(rows, []OverviewRow{unpriced})); total.NoCost != 1 || total.CostMicro != 105 || total.Bytes != 17 {
+		t.Errorf("with an inventory of unknown cost: %+v, want 105 without one", total)
 	}
 }
 

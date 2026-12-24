@@ -306,6 +306,50 @@ func TestBrowse_NotLoaded(t *testing.T) {
 	}
 }
 
+// TestBrowse_InventoryNotLoadedIsNotPicked: the picker doesn't show
+// another inventory as the chosen one.
+func TestBrowse_InventoryNotLoadedIsNotPicked(t *testing.T) {
+	got := options(getBrowse(t, newOverviewHandlers(t), "inventory=src%2Fother"), "inventory")
+	if !strings.HasPrefix(got, "*=pick a loaded inventory, ") || strings.Count(got, "*") != 1 {
+		t.Errorf("inventories %s", got)
+	}
+}
+
+// TestBrowse_PartialsStayOnTheRunShown: links leave out a default run, so
+// a partial is asked for with the runs its page shows; one that is gone is
+// said to be, not replaced.
+func TestBrowse_PartialsStayOnTheRunShown(t *testing.T) {
+	h := newVersionedHandlers(t)
+	doc := getBrowse(t, h, "")
+	if got := doc.Find("#browse-target").AttrOr("hx-headers", ""); got != `{"X-Browse-Run":"2026-10-02T00-00Z","X-Browse-Since":"2026-10-01T00-00Z"}` {
+		t.Errorf("page's headers %s", got)
+	}
+	for name, tc := range map[string]struct {
+		run, since string
+		status     int
+		want       string
+	}{
+		"the run shown":         {"2026-10-01T00-00Z", "none", http.StatusOK, "tmp/"},
+		"a run since unloaded":  {"2026-09-30T00-00Z", "none", http.StatusConflict, "2026-09-30 00:00 UTC isn't loaded"},
+		"nothing to compare":    {"2026-10-02T00-00Z", "none", http.StatusOK, "data/"},
+		"the other run is gone": {"2026-10-02T00-00Z", "2026-09-30T00-00Z", http.StatusConflict, "run compared with isn't loaded any more"},
+	} {
+		req := newHXRequest(t, http.MethodGet, "/browse?inventory=src%2Finv&sort=segment")
+		req.Header.Set("HX-Target", "children")
+		req.Header.Set("X-Browse-Run", tc.run)
+		req.Header.Set("X-Browse-Since", tc.since)
+		w := httptest.NewRecorder()
+		h.BrowsePage(w, req)
+		body := w.Body.String()
+		if w.Code != tc.status || !strings.Contains(body, tc.want) {
+			t.Errorf("%s: %d %s", name, w.Code, body)
+		}
+		if tc.status == http.StatusOK && (strings.Contains(body, "Change") || strings.Contains(body, "run=")) {
+			t.Errorf("%s: compares, or names the run in its links: %s", name, body)
+		}
+	}
+}
+
 func TestAboutPage(t *testing.T) {
 	w := httptest.NewRecorder()
 	newWiredHandlers(t, nil).AboutPage(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/about", http.NoBody))

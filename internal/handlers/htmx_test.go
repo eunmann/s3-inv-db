@@ -99,13 +99,13 @@ func TestHTMLResponses_VaryAndNoCache(t *testing.T) {
 					t.Errorf("Cache-Control = %q, want no-cache", got)
 				}
 				vary := varyTokens(w.Header())
-				for _, want := range []string{"Accept-Encoding", "HX-Request", "HX-Boosted", "HX-History-Restore-Request"} {
+				for _, want := range []string{"Accept-Encoding", "HX-Request", "HX-Boosted", "HX-History-Restore-Request", "HX-Target", "X-Browse-Run", "X-Browse-Since"} {
 					if !slices.Contains(vary, want) {
 						t.Errorf("Vary %q missing %q", vary, want)
 					}
 				}
-				if n := len(vary); n != 4 {
-					t.Errorf("Vary %q lists %d names, want 4 (no duplicates)", vary, n)
+				if n := len(vary); n != 7 {
+					t.Errorf("Vary %q lists %d names, want 7 (no duplicates)", vary, n)
 				}
 			})
 		}

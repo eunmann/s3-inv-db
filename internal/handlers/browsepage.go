@@ -40,7 +40,17 @@ type BrowsePageData struct {
 	// Unavailable is what was asked for and isn't loaded.
 	Unavailable string
 	Error       string
+	// ShownHeaders names the runs on the page to its partials, as JSON.
+	ShownHeaders string
 }
+
+// The headers by which a partial's request names the runs its page shows,
+// which its URL leaves out when they are the default: a newer run may
+// have loaded since.
+const (
+	headerShownRun   = "X-Browse-Run"
+	headerShownSince = "X-Browse-Since"
+)
 
 // PickOption is one choice of a picker.
 type PickOption struct {
@@ -180,6 +190,26 @@ type browseTarget struct {
 	missing string
 }
 
+// resolveShown is resolveBrowse for a partial of a page: the runs are the
+// ones the page shows, or missing when one is no longer loaded.
+func resolveShown(r *http.Request, invs []loadedInventory) browseTarget {
+	q := r.URL.Query()
+	asked := resolveBrowse(q, invs)
+	run, since := r.Header.Get(headerShownRun), r.Header.Get(headerShownSince)
+	if run == "" {
+		return asked
+	}
+	q.Set(paramRun, run)
+	q.Set(paramSince, since)
+	shown := resolveBrowse(q, invs)
+	shown.link = asked.link
+	if shown.run != nil && since != sinceNone && (shown.since == nil || shown.since.Run != since) {
+		shown.run, shown.missing = nil, "The run compared with isn't loaded any more. Reload the page."
+	}
+
+	return shown
+}
+
 // resolveBrowse finds what q asks for among invs. Without an inventory it
 // is the costliest, without a run the newest loaded, and without since the
 // loaded run before that.
@@ -231,6 +261,9 @@ func (v *loadedInventory) index(run string) int {
 	return slices.IndexFunc(v.Runs, func(r loadedRun) bool { return r.Run == run })
 }
 
+// levelTarget is the element a level swaps into.
+const levelTarget = "#browse-target"
+
 // levelQuery is the query of the view, for its links under base.
 func (t *browseTarget) levelQuery(base templates.BasePath) levelQuery {
 	keep := url.Values{}
@@ -241,7 +274,7 @@ func (t *browseTarget) levelQuery(base templates.BasePath) levelQuery {
 	}
 
 	return levelQuery{
-		keep: keep, path: base.Path("/browse"), target: "#browse-target", form: "browse-form",
+		keep: keep, path: base.Path("/browse"), target: levelTarget, form: "browse-form",
 		prefix: t.prefix, sortBy: t.sortBy, dir: t.dir, defaultSort: inventory.SortColSize, pageSize: t.pageSize,
 	}
 }
@@ -250,12 +283,13 @@ func (t *browseTarget) levelQuery(base templates.BasePath) levelQuery {
 // one URL, by what htmx asks for.
 func (h *Handlers) BrowsePage(w http.ResponseWriter, r *http.Request) {
 	invs := h.loadedInventories()
-	t := resolveBrowse(r.URL.Query(), invs)
 	if wantsHTMXPartial(r) {
+		t := resolveShown(r, invs)
 		h.browsePartial(w, r, &t)
 
 		return
 	}
+	t := resolveBrowse(r.URL.Query(), invs)
 	data := BrowsePageData{Title: "Browse", Unavailable: t.missing, Form: t.levelQuery(h.base).levelForm()}
 	data.pick(invs, &t)
 	status := http.StatusOK
@@ -272,10 +306,11 @@ func (h *Handlers) BrowsePage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if t.run != nil && t.run.Run != "" {
-		since := ""
+		since, shownSince := "", sinceNone
 		if t.since != nil {
-			since = t.since.Run
+			since, shownSince = t.since.Run, t.since.Run
 		}
+		data.ShownHeaders = fmt.Sprintf("{%q:%q,%q:%q}", headerShownRun, t.run.Run, headerShownSince, shownSince)
 		data.Note = new(h.runNoteFor(r.Context(), t.inv.Param, t.run.Run, since, t.link.Run == ""))
 	}
 	if strings.Contains(t.link.Inventory, "/") {
@@ -286,7 +321,7 @@ func (h *Handlers) BrowsePage(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) browsePartial(w http.ResponseWriter, r *http.Request, t *browseTarget) {
 	if t.run == nil {
-		http.Error(w, "This run is no longer loaded. Load it on the Overview.", http.StatusConflict)
+		http.Error(w, cmp.Or(t.missing, "No run is loaded."), http.StatusConflict)
 
 		return
 	}
@@ -326,6 +361,9 @@ func (h *Handlers) browseError(w http.ResponseWriter, r *http.Request, id invent
 func (d *BrowsePageData) pick(invs []loadedInventory, t *browseTarget) {
 	for i := range invs {
 		d.Inventories = append(d.Inventories, PickOption{Value: invs[i].Param, Label: invs[i].Label, Selected: t.inv != nil && invs[i].Param == t.inv.Param})
+	}
+	if t.inv == nil && len(invs) > 0 {
+		d.Inventories = append([]PickOption{{Label: "pick a loaded inventory", Selected: true}}, d.Inventories...)
 	}
 	if t.inv == nil || t.inv.Runs[0].Run == "" {
 		return
@@ -433,8 +471,10 @@ func (h *Handlers) fillLevel(view *BrowseLevelView, idx, before *indexread.Index
 		view.CompareHref = h.base.CompareLink(string(t.compareWith), string(t.inventoryID), t.prefix, "", false)
 	}
 	view.Coverage = h.coverageText(idx, pos, classes)
-	view.Classes = h.classRows(classes, classesBefore, before != nil && !before.NoStorageClass(), &view.RunFigures)
-	view.ClassLine = classLine(view.Classes, &view.RunFigures)
+	if !idx.NoStorageClass() {
+		view.Classes = h.classRows(classes, classesBefore, before != nil && !before.NoStorageClass(), &view.RunFigures)
+		view.ClassLine = classLine(view.Classes, &view.RunFigures)
+	}
 
 	space, err := h.space(idx, t.prefix, defaultSplitParts)
 	if err != nil {
@@ -450,6 +490,7 @@ func (h *Handlers) fillLevel(view *BrowseLevelView, idx, before *indexread.Index
 	}
 	view.Children, err = h.children(idx, before, pos, t)
 	view.Nav = view.Children.Nav
+	view.Nav.Target = levelTarget
 
 	return err
 }
