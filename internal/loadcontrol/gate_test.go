@@ -490,7 +490,7 @@ func TestGate_Load_PinnedAfterPlanningSkipsDiskEviction(t *testing.T) {
 	})
 	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil))
 	pinned, err := pinSecondVictim(t, mgr, func() error {
-		return gate.Load(ctx, c, ok, inventory.GatedLoadOptions{EstimateBytes: 2 * size})
+		return gate.Load(ctx, c, ok, inventory.GatedLoadOptions{EstimateBytes: 2 * size, Pin: true})
 	}, [2]inventory.ID{a, b})
 
 	if _, refused := errors.AsType[*loadcontrol.BudgetRefusedError](err); !refused {
@@ -592,7 +592,7 @@ func TestGate_Load_EvictsForIndexOverItsEstimate(t *testing.T) {
 	c := inventory.ID("c/inv/2026-01-01T00-00Z")
 	gate, tracker, removed := overEstimateGate(t, mgr, ok, a, c)
 
-	if err := gate.Load(t.Context(), c, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
+	if err := gate.Load(t.Context(), c, ok, inventory.GatedLoadOptions{EstimateBytes: 1, Pin: true}); err != nil {
 		t.Fatalf("load %s: %v", c, err)
 	}
 	if got, _ := mgr.Get(c); got.State != inventory.StateLoaded {
@@ -691,5 +691,25 @@ func TestGate_Load_FailedManualLoadKeepsPreLoadPin(t *testing.T) {
 				t.Errorf("%s is pinned by a load that failed", id)
 			}
 		})
+	}
+}
+
+// An auto-loaded index over its estimate is retracted, not kept at the
+// cost of another configuration's newest run.
+func TestGate_Load_AutoLoadOverItsEstimateKeepsOthers(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	defer mgr.Close()
+	dir := buildIndexDir(t)
+	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+	a := inventory.ID("a/inv/2026-01-01T00-00Z")
+	c := inventory.ID("c/inv/2026-01-01T00-00Z")
+	gate, _, _ := overEstimateGate(t, mgr, ok, a, c)
+
+	err := gate.Load(t.Context(), c, ok, inventory.GatedLoadOptions{EstimateBytes: 1})
+	if _, refused := errors.AsType[*loadcontrol.BudgetRefusedError](err); !refused {
+		t.Errorf("load %s = %v, want BudgetRefusedError", c, err)
+	}
+	if got, _ := mgr.Get(a); got.State != inventory.StateLoaded {
+		t.Errorf("%s state = %s, want loaded", a, got.State)
 	}
 }

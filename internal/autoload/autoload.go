@@ -339,25 +339,19 @@ func (a *AutoLoader) loadOne(ctx context.Context, target inventory.Inventory) {
 	}
 }
 
-// recordLoadFailure applies the budget-refusal or exponential-backoff
-// bookkeeping for a failed auto-load. Runs inside the job's work
-// closure, where the load outcome is observed.
+// recordLoadFailure records a failed or refused auto-load on the run,
+// with an exponential backoff. Runs inside the job's work closure,
+// where the load outcome is observed.
 func (a *AutoLoader) recordLoadFailure(ctx context.Context, id inventory.ID, err error) {
-	if refused, ok := errors.AsType[*loadcontrol.BudgetRefusedError](err); ok {
-		// Budget refusal: surface via Manager so the UI can show the
-		// reason next to the row. Don't apply backoff — we want to
-		// retry next tick if budget frees up.
-		_ = a.manager.RecordAutoLoadFailure(ctx, id, refused.Error(), a.now(), time.Time{})
-		a.logger.Warn().Str("id", string(id)).Err(err).Msg("autoload: budget refused")
-
-		return
-	}
 	info, _ := a.manager.Get(id)
 	now := a.now()
-	delay := backoffDelay(minBackoff, maxBackoff, info.AutoLoadFailureCount)
-	retryAt := now.Add(delay)
+	retryAt := now.Add(backoffDelay(minBackoff, maxBackoff, info.AutoLoadFailureCount))
 	_ = a.manager.RecordAutoLoadFailure(ctx, id, err.Error(), now, retryAt)
-	a.logger.Error().Str("id", string(id)).Time("retry_at", retryAt).Err(err).Msg("autoload: failed; backing off")
+	level := zerolog.ErrorLevel
+	if _, refused := errors.AsType[*loadcontrol.BudgetRefusedError](err); refused {
+		level = zerolog.WarnLevel
+	}
+	a.logger.WithLevel(level).Str("id", string(id)).Time("retry_at", retryAt).Err(err).Msg("autoload: not loaded; backing off")
 }
 
 func (a *AutoLoader) recordPollFailure(ctx context.Context, enabled map[string]inventory.Config, msg string) {

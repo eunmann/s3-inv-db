@@ -85,7 +85,7 @@ func (g *Gate) Load(ctx context.Context, id inventory.ID, build inventory.BuildF
 	if loadErr != nil {
 		return fmt.Errorf("load %s: %w", id, loadErr)
 	}
-	if err := g.settle(ctx, id, token, opts.Force); err != nil {
+	if err := g.settle(ctx, id, token, opts); err != nil {
 		return err
 	}
 	// Retention evictions wait for a successful load, so a failed build
@@ -112,6 +112,7 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 		EstimateBytes: opts.EstimateBytes,
 		All:           g.manager.List(),
 		Pinned:        opts.Pin,
+		Auto:          !opts.Pin,
 		Retiring:      g.retiringLocked(),
 	})
 	if refused, ok := errors.AsType[*budget.PlannerRefusedError](err); ok {
@@ -160,7 +161,7 @@ func (g *Gate) retiringLocked() map[inventory.ID]bool {
 // catalog now counts at its measured size, and evicts for whatever an
 // estimate that fell short leaves over the cap. An index that can't be
 // made to fit is retracted, unless forced.
-func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, force bool) error {
+func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, opts inventory.GatedLoadOptions) error {
 	g.admit.Lock()
 	defer g.admit.Unlock()
 	g.tracker.Release(token)
@@ -176,9 +177,10 @@ func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, force 
 		EstimateBytes: over,
 		All:           g.manager.List(),
 		Pinned:        true,
+		Auto:          !opts.Pin,
 		Retiring:      g.retiringLocked(),
 	})
-	if _, refused := errors.AsType[*budget.PlannerRefusedError](err); refused && !force {
+	if _, refused := errors.AsType[*budget.PlannerRefusedError](err); refused && !opts.Force {
 		return g.retract(ctx, id, over, plan)
 	} else if err != nil && !refused {
 		return fmt.Errorf("plan: %w", err)

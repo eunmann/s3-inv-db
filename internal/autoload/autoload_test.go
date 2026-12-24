@@ -4,14 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/eunmann/s3-inv-db/internal/autoload"
+	"github.com/eunmann/s3-inv-db/internal/budget"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
+	"github.com/eunmann/s3-inv-db/internal/loadcontrol"
+	"github.com/eunmann/s3-inv-db/pkg/extsort"
 	"github.com/eunmann/s3-inv-db/pkg/extsort/events"
+	"github.com/eunmann/s3-inv-db/pkg/format"
+	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
 // inlineSubmitter stands in for the jobs scheduler: it records the
@@ -494,5 +501,75 @@ func TestAutoLoader_DoesNotRestartACancelledBuild(t *testing.T) {
 	a.Tick(t.Context())
 	if got, want := <-started, inventory.ID("bkt/inv/2026-01-04T00-00Z"); got != want {
 		t.Errorf("loaded %s, want the newer run %s", got, want)
+	}
+}
+
+// Two configurations share a cap that fits one run: the one loaded first
+// stays, the other is refused with the reason and backs off, and no poll
+// builds either again.
+func TestAutoLoader_ConfigsSharingACapDoNotEvictEachOther(t *testing.T) {
+	ctx := t.Context()
+	cs, mgr := newFakeStores(t)
+	t.Cleanup(func() { _ = mgr.Close() })
+	disc := &fakeDiscovery{enabled: true, catalog: mgr}
+	for _, src := range []string{"a", "b"} {
+		if err := cs.SetPolicy(ctx, src, "inv", true, 1); err != nil {
+			t.Fatal(err)
+		}
+		disc.views = append(disc.views, inventory.MergedInventory{SourceBucket: src, Name: "inv", Run: "2026-01-01T00-00Z", ManifestKey: "k"})
+	}
+	dir := filepath.Join(t.TempDir(), "index")
+	builder, err := extsort.NewIndexBuilder(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agg := extsort.NewAggregator(1, 0)
+	agg.AddObject("x/y", 1, tiers.Standard)
+	rows := agg.Drain()
+	extsort.SortPrefixRows(rows)
+	for _, row := range rows {
+		if err := builder.Add(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := builder.Finalize(); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := format.ReadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := manifest.TotalBytes()
+
+	tracker := budget.New(size*3/2, 0, mgr.LoadedBytes)
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil))
+	builds := 0
+	load := func(ctx context.Context, inv inventory.Inventory, _ events.ProgressFunc, _ *events.Bus) error {
+		return gate.Load(ctx, inv.CompositeID(), func(context.Context, inventory.Info) (string, error) {
+			builds++
+
+			return dir, nil
+		}, inventory.GatedLoadOptions{EstimateBytes: size})
+	}
+	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: load, Submitter: &inlineSubmitter{}, History: noJobs{}, ConfigStore: cs, Manager: mgr}, nil)
+	for range 5 {
+		a.Tick(ctx)
+	}
+	if builds != 1 {
+		t.Errorf("built %d times over 5 polls, want once", builds)
+	}
+	var loaded int
+	for _, info := range mgr.List() {
+		if info.State == inventory.StateLoaded {
+			loaded++
+
+			continue
+		}
+		if !strings.Contains(info.Error, budget.KeptRunsReason) || !info.AutoLoadBackoffUntil.After(time.Now()) || info.AutoLoadFailureCount != 1 {
+			t.Errorf("refused run: error %q, retry %v, failures %d; want the reason and one backoff", info.Error, info.AutoLoadBackoffUntil, info.AutoLoadFailureCount)
+		}
+	}
+	if loaded != 1 {
+		t.Errorf("%d runs loaded, want 1", loaded)
 	}
 }
