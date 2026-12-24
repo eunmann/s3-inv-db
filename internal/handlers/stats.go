@@ -43,6 +43,7 @@ func (h *Handlers) computeCostEstimate(breakdown []format.TierBreakdown, include
 	est := &client.CostEstimate{
 		TotalMicrodollars:           cost.TotalMicrodollars,
 		TotalFormatted:              pricing.FormatCost(cost.TotalMicrodollars),
+		UnpricedTiers:               cost.Unpriced,
 		MonitoringMicrodollars:      cost.MonitoringMicrodollars,
 		MinObjectSizeMicrodollars:   cost.MinObjectSizeMicrodollars,
 		GlacierOverheadMicrodollars: cost.GlacierOverheadMicrodollars,

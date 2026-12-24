@@ -88,13 +88,16 @@ s3-inv-db query --index ./my-index --prefix "data/2024/"
 
 `--price-table` points at a JSON file with per-GB-month storage rates,
 per-1,000-object monitoring rates, and per-1,000-request PUT rates.
-The schema, defaults (us-east-1, 2025), and tier semantics (IT-Frequent-Small
-bucket, IA minimum-billable size, Glacier metadata overhead) live in
-`pkg/pricing` — see `DefaultUSEast1Prices` for the seed values and the
-inline package docs for the field-by-field rules. `OUTPOSTS` and `SNOW`
+The schema, defaults (us-east-1, 2025), and tier semantics (the `_SMALL`
+tiers, Glacier metadata overhead) live in `pkg/pricing` — see
+`DefaultUSEast1Prices` for the seed values and the inline package docs
+for the field-by-field rules. Objects under 128 KiB of `STANDARD_IA`,
+`ONEZONE_IA` and `GLACIER_IR` are in a `_SMALL` tier and are each billed
+as 128 KiB; a table without a price for a `_SMALL` tier prices it as its
+parent class. `OUTPOSTS` and `SNOW`
 have no default price: AWS bills them by provisioned capacity, not per
 GB, so their bytes add nothing to an estimate unless the table prices
-them. A tier the table leaves out is left out of the estimate.
+them. Such a tier is listed as not priced (`unpriced_tiers` in JSON).
 
 ## `top`
 

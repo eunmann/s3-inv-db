@@ -146,8 +146,8 @@ func TestTierToS3Columns_NonIntelligentLeavesAccessTierEmpty(t *testing.T) {
 	}
 }
 
-// Every tier's inventory columns classify back to it; ITFrequentSmall
-// shares ITFrequent's columns and is told apart by size alone.
+// Every tier's inventory columns classify back to it; a small tier
+// shares its parent's columns and is told apart by size alone.
 func TestTierToS3Columns_RoundTripsEveryTier(t *testing.T) {
 	m := tiers.NewMapping()
 	for _, id := range tiers.AllTierIDs() {
@@ -156,7 +156,7 @@ func TestTierToS3Columns_RoundTripsEveryTier(t *testing.T) {
 			t.Fatalf("tierToS3Columns(%v): %v", id, err)
 		}
 		size := tiers.SmallObjectThresholdBytes
-		if id == tiers.ITFrequentSmall {
+		if _, small := tiers.SmallParent(id); small {
 			size--
 		}
 		got, err := tiers.FromS3(cols.StorageClass, cols.AccessTier)

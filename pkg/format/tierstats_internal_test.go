@@ -58,8 +58,8 @@ func planTierRows(t *testing.T, present []tiers.ID, rows []tierTestRow, force ti
 // each slot's count and bytes, the slots in tier-ID order.
 //
 //nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
-func rowSlots(present []tiers.ID, row *tierTestRow) (uint16, []uint64) {
-	var mask uint16
+func rowSlots(present []tiers.ID, row *tierTestRow) (uint32, []uint64) {
+	var mask uint32
 	var slots []uint64
 	for slot, id := range slices.Sorted(slices.Values(present)) {
 		if row.counts[id] != 0 || row.bytes[id] != 0 {
@@ -73,13 +73,13 @@ func rowSlots(present []tiers.ID, row *tierTestRow) (uint16, []uint64) {
 
 // writeTierRows writes rows, in order, by plan into dir and returns
 // their masks.
-func writeTierRows(t *testing.T, dir string, plan *TierStatsPlan, present []tiers.ID, rows []tierTestRow) []uint16 {
+func writeTierRows(t *testing.T, dir string, plan *TierStatsPlan, present []tiers.ID, rows []tierTestRow) []uint32 {
 	t.Helper()
 	tw, err := NewTierStatsWriter(dir, plan, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	masks := make([]uint16, len(rows))
+	masks := make([]uint32, len(rows))
 	for i := range rows {
 		var slots []uint64
 		masks[i], slots = rowSlots(present, &rows[i])
@@ -416,7 +416,7 @@ func TestTierStatsWriterRejectsMalformedSlots(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
 			slots []uint64
-			mask  uint16
+			mask  uint32
 		}{
 			{"a mask past the slots", []uint64{1, 1}, 1 << 3},
 			{"too few values", []uint64{1, 1}, 0b011},
@@ -445,7 +445,7 @@ func TestTierStatsMaskMatchesData(t *testing.T) {
 			rows := randomTierRows(rand.New(rand.NewPCG(9, 9)), present, 500, 0.3, 8, 20)
 			_, tr := buildTierIndex(t, present, rows, force)
 			for pos := range rows {
-				var want uint16
+				var want uint32
 				for slot, id := range present {
 					if rows[pos].counts[id] != 0 || rows[pos].bytes[id] != 0 {
 						want |= 1 << slot

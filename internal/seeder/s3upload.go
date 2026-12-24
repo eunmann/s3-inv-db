@@ -605,6 +605,8 @@ func tierToS3Columns(m *tiers.Mapping, id tiers.ID) (S3InventoryColumns, error) 
 		return S3InventoryColumns{StorageClass: storageClassIntelligentTiering, AccessTier: "ARCHIVE_ACCESS"}, nil
 	case tiers.ITDeepArchive:
 		return S3InventoryColumns{StorageClass: storageClassIntelligentTiering, AccessTier: "DEEP_ARCHIVE_ACCESS"}, nil
+	case tiers.StandardIASmall, tiers.OneZoneIASmall, tiers.GlacierIRSmall:
+		id, _ = tiers.SmallParent(id)
 	case tiers.Standard, tiers.StandardIA, tiers.OneZoneIA,
 		tiers.GlacierIR, tiers.GlacierFR, tiers.DeepArchive,
 		tiers.ReducedRedundancy, tiers.ExpressOneZone, tiers.Outposts,

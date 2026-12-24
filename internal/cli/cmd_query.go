@@ -25,6 +25,7 @@ type queryOutput struct {
 type queryCostEstimate struct {
 	TotalMicrodollars   uint64            `json:"total_microdollars"`
 	PerTierMicrodollars map[string]uint64 `json:"per_tier_microdollars,omitempty"`
+	UnpricedTiers       []string          `json:"unpriced_tiers,omitempty"`
 }
 
 func runQuery(args []string) error {
@@ -97,6 +98,7 @@ func runQuery(args []string) error {
 			result.CostEstimate = &queryCostEstimate{
 				TotalMicrodollars:   cost.TotalMicrodollars,
 				PerTierMicrodollars: cost.PerTierMicrodollars,
+				UnpricedTiers:       cost.Unpriced,
 			}
 		}
 	}
@@ -143,6 +145,9 @@ func printQueryText(r queryOutput, showTiers, estimateCost, hasTierData bool) {
 		fmt.Fprintf(os.Stdout, "  Total: %s/month\n", pricing.FormatCost(r.CostEstimate.TotalMicrodollars))
 		if showTiers {
 			printPerTierCosts(r.CostEstimate.PerTierMicrodollars)
+		}
+		for _, tier := range r.CostEstimate.UnpricedTiers {
+			fmt.Fprintf(os.Stdout, "  %s: not priced\n", tier)
 		}
 	}
 }

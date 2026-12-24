@@ -18,8 +18,7 @@ import (
 
 // The index files are a pure function of the rows added: a change to how
 // the builder carries rows to its writers must not change one byte.
-// These digests were taken at format version 15, before the level spool
-// carried tier slots; a test failing here means the change altered the
+// These digests were taken at format version 16; a test failing here means the change altered the
 // on-disk format, which takes a Version bump.
 
 // goldenTierRows is a root and its tree of rows, in key order, each with
@@ -100,28 +99,28 @@ func TestIndexFilesMatchGolden(t *testing.T) {
 		digest string
 	}{
 		{
-			name: "tiers=16/multi", ids: tiers.AllTierIDs(), p: 0.08,
+			name: "tiers=all/multi", ids: tiers.AllTierIDs(), p: 0.08,
 			files:  []string{format.TierMultiFile, format.TierMultiMaskFile, format.TierMultiOffsetsFile, format.TierMultiRowsFile},
-			digest: "0b04a35c8807fb3c9703d90c3408d58535c71a2d54d13763e373e60df27ebeb6",
+			digest: "d835f643dded0e964a1b5d18d4b9ef0fbf6a63cb071bb6829dde1fad9302e941",
 		},
 		{
-			name: "tiers=16/dense", ids: tiers.AllTierIDs(), p: 0.98,
+			name: "tiers=all/dense", ids: tiers.AllTierIDs(), p: 0.98,
 			files:  []string{format.TierDenseFile},
-			digest: "e1f14da27925d70244b994337a75f19fe13d7ff1f74e7b5d2a35478f4d200b64",
+			digest: "8a23da292835cc0380b325ae86636204a1688731629b846a1823dfdff9e41689",
 		},
 		{
 			name: "tiers=3/multi", declared: three, ids: three, p: 0.15,
 			files:  []string{format.TierMultiFile, format.TierMultiOffsetsFile, format.TierMultiRowsFile},
-			digest: "ac9a6229f7bfabe4dfe514b5f0fffecef3b7ad75fbe005fba7561f37f13d75b8",
+			digest: "11190f2c4cdc85e1402644f92648b7fff82696284ecb35ee435e5105f5e0735c",
 		},
 		{
 			name: "tiers=3/dense", declared: three, ids: three, p: 0.95,
 			files:  []string{format.TierDenseFile},
-			digest: "dce28bed73c9f9c6f500ea6da0084ddb507f51cc43d28cbaef475477c988286b",
+			digest: "0945aeb232c3350f7d63a9462f51b55d1c82e9621beb39baa2c651fe2e31e0e2",
 		},
 		{
 			name: "tiers=1", declared: []tiers.ID{tiers.Outposts}, ids: []tiers.ID{tiers.Outposts}, p: 0.7,
-			digest: "8b110ab9e8c5f7fb80f52ce6a6e363b826a9db4fdad63b62cce5ad68c948c3fc",
+			digest: "003652c005319836913cd8feb6036e3795988c01cfdc7f8dbd1679d9a5f63698",
 		},
 	}
 	// The rows replay on one goroutine, and in chunks of 64 rows on four.

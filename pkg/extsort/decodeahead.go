@@ -18,10 +18,10 @@ const (
 )
 
 // aheadRunHeapBytes is the most heap one run's read-ahead holds: its
-// batches' rows (aheadBatches × aheadBatchRows × ~300 B) and the arena
+// batches' rows (aheadBatches × aheadBatchRows × ~350 B) and the arena
 // chunks their prefixes sit in (aheadBatchPrefixBytes a batch, spread
-// over up to two more chunks), ~250 KB.
-const aheadRunHeapBytes = 1 << 18
+// over up to two more chunks), ~275 KB.
+const aheadRunHeapBytes = 9 << 15
 
 // errMergeClosed is what a merge returns once it is closed.
 var errMergeClosed = errors.New("merge closed")

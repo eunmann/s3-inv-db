@@ -74,7 +74,7 @@ type Aggregator struct {
 	// keys and tier blocks: EstimatedMemoryUsage adds the node table and
 	// the walk's scratch.
 	bytes    int64
-	tierMask uint16
+	tierMask uint32
 }
 
 // aggNode is a prefix's statistics and where its key is. Count and bytes
@@ -94,8 +94,8 @@ type aggNode struct {
 	tier   tiers.ID
 }
 
-// tierMask's 16 bits and the run record's mask hold a bit per tier.
-const _ uint8 = 16 - uint8(tiers.NumTiers)
+// tierMask's 32 bits hold a bit per tier.
+const _ uint8 = 32 - uint8(tiers.NumTiers)
 
 const (
 	noNode   = math.MaxUint32
@@ -158,7 +158,7 @@ func NewAggregator(initialCapacity, maxDepth int) *Aggregator {
 // The key should be the full S3 object key (e.g., "data/2024/01/file.csv").
 // The caller must spill once Full reports true.
 func (a *Aggregator) AddObject(key string, size uint64, tierID tiers.ID) {
-	a.tierMask |= uint16(1) << tierID
+	a.tierMask |= uint32(1) << tierID
 	last := unsafe.String(unsafe.SliceData(a.lastKey), len(a.lastKey))
 	shared := sharedPrefixLen(key, last)
 	ordered := a.inOrder()
@@ -473,16 +473,16 @@ func (a *Aggregator) mapSegment() {
 // data for. Bit i is set when an object in tier i was added. It is
 // accumulated across flushes (Drain does not reset it) so a worker's
 // mask reflects its whole lifetime.
-func (a *Aggregator) TierMask() uint16 { return a.tierMask }
+func (a *Aggregator) TierMask() uint32 { return a.tierMask }
 
 // PresentTiers returns the tier IDs this aggregator has seen, ascending.
 func (a *Aggregator) PresentTiers() []tiers.ID { return tierIDsFromMask(a.tierMask) }
 
 // tierIDsFromMask expands a tier bitmask to an ascending slice of IDs.
-func tierIDsFromMask(mask uint16) []tiers.ID {
+func tierIDsFromMask(mask uint32) []tiers.ID {
 	ids := make([]tiers.ID, 0, tiers.NumTiers)
 	for id := range tiers.NumTiers {
-		if mask&(uint16(1)<<id) != 0 {
+		if mask&(uint32(1)<<id) != 0 {
 			ids = append(ids, id)
 		}
 	}

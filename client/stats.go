@@ -49,7 +49,8 @@ type StatsResponse struct {
 // TierStats is one storage class's share of a prefix.
 type TierStats struct {
 	// TierName is the S3 storage class, or "INTELLIGENT_TIERING_<tier>"
-	// for an Intelligent-Tiering access tier.
+	// for an Intelligent-Tiering access tier. Objects under 128 KiB of a
+	// class that bills them differently are under its name plus "_SMALL".
 	TierName         string `json:"tier_name"`
 	ObjectCountHuman string `json:"object_count_human"`
 	BytesHuman       string `json:"bytes_human"`
@@ -61,14 +62,18 @@ type TierStats struct {
 // microdollars (millionths of a US dollar), with formatted totals.
 type CostEstimate struct {
 	// PerTierMicrodollars and PerTierFormatted are keyed by tier name;
-	// set when the query asked for tiers too.
-	PerTierMicrodollars         map[string]uint64 `json:"per_tier_microdollars,omitempty"`
-	PerTierFormatted            map[string]string `json:"per_tier_formatted,omitempty"`
-	TotalFormatted              string            `json:"total_formatted"`
-	TotalMicrodollars           uint64            `json:"total_microdollars"`
-	MonitoringMicrodollars      uint64            `json:"monitoring_microdollars,omitempty"`
-	MinObjectSizeMicrodollars   uint64            `json:"min_object_size_microdollars,omitempty"`
-	GlacierOverheadMicrodollars uint64            `json:"glacier_overhead_microdollars,omitempty"`
+	// set when the query asked for tiers too. The tiers' costs sum to
+	// the total: the surcharges below are part of them.
+	PerTierMicrodollars map[string]uint64 `json:"per_tier_microdollars,omitempty"`
+	PerTierFormatted    map[string]string `json:"per_tier_formatted,omitempty"`
+	// UnpricedTiers are the tiers with objects that the server's price
+	// table has no price for; the total leaves them out.
+	UnpricedTiers               []string `json:"unpriced_tiers,omitempty"`
+	TotalFormatted              string   `json:"total_formatted"`
+	TotalMicrodollars           uint64   `json:"total_microdollars"`
+	MonitoringMicrodollars      uint64   `json:"monitoring_microdollars,omitempty"`
+	MinObjectSizeMicrodollars   uint64   `json:"min_object_size_microdollars,omitempty"`
+	GlacierOverheadMicrodollars uint64   `json:"glacier_overhead_microdollars,omitempty"`
 }
 
 // DescendantsQuery selects one page of a prefix's descendants at a

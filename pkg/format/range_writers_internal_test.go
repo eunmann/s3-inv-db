@@ -321,7 +321,7 @@ func TestTierStatsRangesMatchWriter(t *testing.T) {
 					for i := range rows {
 						mask, _ := rowSlots(tc.present, &rows[i])
 						multi[i+1], stored[i+1] = multi[i], stored[i]
-						if k := uint64(bits.OnesCount16(mask)); k >= 2 {
+						if k := uint64(bits.OnesCount32(mask)); k >= 2 {
 							multi[i+1]++
 							stored[i+1] += k - 1
 						}

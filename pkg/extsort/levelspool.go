@@ -276,7 +276,7 @@ type spoolRecord struct {
 	// filler owns.
 	tiers    []uint64
 	segID    uint32
-	tierMask uint16
+	tierMask uint32
 }
 
 func (s *levelSpool) file(depth int) (*spoolFile, error) {
@@ -324,7 +324,7 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 	}
 	sf.rows++
 	sf.size += uint64(len(head) + len(buf))
-	if n := uint64(bits.OnesCount16(r.tierMask)); n >= 2 {
+	if n := uint64(bits.OnesCount32(r.tierMask)); n >= 2 {
 		sf.multi++
 		sf.stored += n - 1
 	}
@@ -491,12 +491,12 @@ func decodeSpoolRecord(buf []byte, r *spoolRecord, vals []uint64) ([]uint64, err
 	}
 	r.segID = uint32(segID)
 	mask := next()
-	if mask > math.MaxUint16 {
+	if mask>>tiers.NumTiers != 0 {
 		return vals, fmt.Errorf("%w: tier mask %#x", errSpoolTruncated, mask)
 	}
-	r.tierMask = uint16(mask)
+	r.tierMask = uint32(mask)
 	start := len(vals)
-	for range 2 * bits.OnesCount16(r.tierMask) {
+	for range 2 * bits.OnesCount32(r.tierMask) {
 		vals = append(vals, next())
 	}
 	if buf == nil || len(buf) != 0 {

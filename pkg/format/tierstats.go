@@ -176,7 +176,7 @@ func (r *TierStatsReader) appendBreakdown(dst []TierBreakdown, pos uint64, nonZe
 	if dst == nil {
 		n := r.slots
 		if nonZeroOnly {
-			n = bits.OnesCount16(mask)
+			n = bits.OnesCount32(mask)
 		}
 		dst = make([]TierBreakdown, 0, n)
 	}
@@ -196,7 +196,7 @@ func (r *TierStatsReader) appendBreakdown(dst []TierBreakdown, pos uint64, nonZe
 }
 
 // fill decodes pos's per-slot stats and returns its tier mask.
-func (r *TierStatsReader) fill(pos uint64, counts, bytesArr *[maxTierSlots]uint64) uint16 {
+func (r *TierStatsReader) fill(pos uint64, counts, bytesArr *[maxTierSlots]uint64) uint32 {
 	field := r.core.UnsafeTierField(pos)
 	if field == 0 {
 		return 0
@@ -211,19 +211,19 @@ func (r *TierStatsReader) fill(pos uint64, counts, bytesArr *[maxTierSlots]uint6
 			mask = 1 << (field - 1)
 		} else {
 			rank, ranked = r.rows.rank(pos), true
-			mask = uint16(r.masks.UnsafeGetU64(rank))
+			mask = uint32(r.masks.UnsafeGetU64(rank))
 		}
 	}
-	derived := bits.Len16(mask) - 1
+	derived := bits.Len32(mask) - 1
 	var sumCount, sumBytes uint64
-	if bits.OnesCount16(mask) >= 2 {
+	if bits.OnesCount32(mask) >= 2 {
 		if !ranked {
 			rank = r.rows.rank(pos)
 		}
 		i := r.offsets.UnsafeGetU64(rank)
 		stored := mask &^ (1 << derived)
 		for stored != 0 {
-			slot := bits.TrailingZeros16(stored)
+			slot := bits.TrailingZeros32(stored)
 			stored &= stored - 1
 			c, b := r.multi.slot(i * uint64(r.multi.width.slotBytes()))
 			counts[slot], bytesArr[slot] = c, b
@@ -238,9 +238,9 @@ func (r *TierStatsReader) fill(pos uint64, counts, bytesArr *[maxTierSlots]uint6
 }
 
 // fillDense decodes a dense row, whose mask is the slots holding data.
-func (r *TierStatsReader) fillDense(pos uint64, counts, bytesArr *[maxTierSlots]uint64) uint16 {
+func (r *TierStatsReader) fillDense(pos uint64, counts, bytesArr *[maxTierSlots]uint64) uint32 {
 	totalCount, totalBytes := r.core.UnsafeStats(pos)
-	var mask uint16
+	var mask uint32
 	var sumCount, sumBytes uint64
 	last := r.slots - 1
 	for slot := range last {

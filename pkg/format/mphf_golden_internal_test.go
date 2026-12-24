@@ -60,25 +60,25 @@ func TestMPHFFilesMatchGolden(t *testing.T) {
 		{
 			name: "parts=1", n: 200, groups: [][]int{{3, 77, 150}},
 			mph:      "224e98a5834955b8346a83b5781bed9b5047005d3032d1792f386c9282fe015f",
-			mphSlots: "029ac9e530ee1372f4c7d3b884fd31b5a3b55ae774c44ea154d94b4d8a9cd025",
+			mphSlots: "6ddfc43cee21a696e3653f3506486edefdff412e0fcfe01113b84d8de6ae8a9b",
 		},
 		// Two-byte positions.
 		{
 			name: "parts=1", n: 5000, groups: [][]int{{0, 4999}, {10, 20, 30, 40}},
 			mph:      "c6242c819adba1310e125705aac688b1299f4f316cfb75573c7d00f183d7e7d2",
-			mphSlots: "3e212a8e757f82b9a95356ea149a1745d24e6bea0d49862c3c40f2f6dc054c83",
+			mphSlots: "d1d05ba0c8e1bcb995dcbacb6774d1d13af6f800d3eb5ee07e959e5aabb559e7",
 		},
 		// Partitions spanning several spill files.
 		{
 			name: "parts=64", n: 400_000, groups: [][]int{{7, 50_007, 100_007, 399_999}, {11, 99_999}},
 			mph:      "c2836b8355ce10020d6fe653031eb72098765df97965bc9e957cfcfb5683a3d1",
-			mphSlots: "9af88a77e57dad6caac5a2466989a20a2a86e0f90674f1d090a80154f3cd1229",
+			mphSlots: "5995768a41671a240447a97781962727110e2b08cd88a8aadb2951db972ed9e9",
 		},
 		// Partitions split from the spill files.
 		{
 			name: "split", n: 400_000, maxPartKeys: 1000, groups: [][]int{{7, 50_007, 100_007, 399_999}, {11, 99_999}},
 			mph:      "c9e122cccf37944464dea958925a1e089f225445d22872bda74835ef9d9d9c65",
-			mphSlots: "508a84a763b85396966dae34d408bf1752b39b6f720e81c4b3c8d4d8b52cfafb",
+			mphSlots: "c3a1315eae5b5f380dca3dae29d9ad67f32865a22cc84b377816e70953cd7663",
 		},
 	}
 	for _, tc := range cases {

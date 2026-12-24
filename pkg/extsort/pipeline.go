@@ -56,7 +56,7 @@ type Pipeline struct {
 // workers into the ascending tier-ID list used to size the sparse
 // tier-stats rows. Empty when no objects were ingested.
 func (p *Pipeline) presentTiers() []tiers.ID {
-	return tierIDsFromMask(uint16(p.presentTierMask.Load()))
+	return tierIDsFromMask(p.presentTierMask.Load())
 }
 
 // Result holds the pipeline execution result.
@@ -996,7 +996,7 @@ func (p *Pipeline) flushAggregator(ctx context.Context, agg *Aggregator, workerI
 	// Fold this worker's tier mask into the pipeline-wide set. The mask
 	// survives a spill, so ORing on every flush captures the worker's full
 	// lifetime regardless of which flush is the last.
-	p.presentTierMask.Or(uint32(agg.TierMask()))
+	p.presentTierMask.Or(agg.TierMask())
 
 	aggMemory := agg.EstimatedMemoryUsage()
 	if agg.PrefixCount() == 0 {
@@ -1084,7 +1084,7 @@ func (p *Pipeline) flushAggregator(ctx context.Context, agg *Aggregator, workerI
 // has read them, which is before the index is finalized. Under heap
 // pressure the worker spills them instead.
 func (p *Pipeline) keepResidual(agg *Aggregator) error {
-	p.presentTierMask.Or(uint32(agg.TierMask()))
+	p.presentTierMask.Or(agg.TierMask())
 	w := newMemRunWriter()
 	if _, err := agg.writeRun(&w.enc); err != nil {
 		return fmt.Errorf("encode memory run: %w", err)
