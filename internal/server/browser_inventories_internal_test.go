@@ -4,9 +4,12 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -211,4 +214,51 @@ func TestBrowser_ListingWaitsForAnEdit(t *testing.T) {
 	if got := eval[string](tb, `document.querySelector('#retention-src_2finv').value`); got != "9" {
 		t.Errorf("after the refresh the setting is %q, want the saved 9", got)
 	}
+}
+
+// Runs added to several inventories at once cost one request each.
+func TestBrowser_InventoriesRefreshOnce(t *testing.T) {
+	u := newUIServer(t)
+	const configs = 8
+	add := func(run string) {
+		for i := range configs {
+			u.src.addRun(inventory.ID(fmt.Sprintf("src/inv%d/%s", i, run)), someObjects)
+		}
+		u.relist()
+	}
+	add("2026-10-23T03-00Z")
+	var streams, groups atomic.Int64
+	u.intercept(func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/api/jobs/stream" {
+			streams.Add(1)
+		} else if strings.HasPrefix(r.URL.Path, "/partials/runs/") {
+			groups.Add(1)
+		}
+
+		return false
+	})
+	tb := newTab(t)
+	tb.open(u.url + "/inventories")
+	tb.synced(&streams, 1)
+	add("2026-10-24T03-00Z")
+	tb.wait(fmt.Sprintf(`document.querySelectorAll('tr[data-live-inv$="2026-10-24T03-00Z"]').length === %d`, configs))
+	time.Sleep(time.Second)
+	if n := groups.Load(); n != configs {
+		t.Errorf("%d requests for %d changed inventories, want one each", n, configs)
+	}
+}
+
+// A ticked auto-load box keeps the focus but is no edit in progress.
+func TestBrowser_ListingShowsWithACheckboxFocused(t *testing.T) {
+	u := newUIServer(t)
+	u.src.addRun(runNew, someObjects)
+	u.relist()
+	streams := u.countRequests("/api/jobs/stream")
+	tb := newTab(t)
+	tb.open(u.url + "/inventories")
+	tb.synced(streams, 1)
+	eval[bool](tb, `(() => { document.querySelector('[data-autoload-form] [type=checkbox]').focus(); return true; })()`)
+	u.src.addRun("src/second/2026-10-24T03-00Z", someObjects)
+	u.relist()
+	tb.wait(`document.querySelector('[data-run-group="src/second"]')`)
 }

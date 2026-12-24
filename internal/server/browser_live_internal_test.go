@@ -199,7 +199,7 @@ func TestBrowser_FocusSurvivesActionsAndRefreshes(t *testing.T) {
 
 	// The drawer's open Build details stay open with their focus.
 	tb.click(rowNew + ` [data-drawer-open]`)
-	tb.wait(`document.querySelector('#drawer-build')`)
+	tb.wait(`document.querySelector('#drawer-build') && document.querySelector('#run-drawer-body')['htmx-internal-data']?.initHash`)
 	eval[bool](tb, `(document.querySelector('#drawer-build > summary').focus(), true)`)
 	tb.press("\r")
 	eval[bool](tb, `(document.querySelector('#run-drawer-body')._old = true, htmx.trigger('#run-drawer-body', 'live-refresh'), true)`)

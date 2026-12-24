@@ -106,163 +106,157 @@
     // alone can't cover: ESC-to-close, focus, re-opening from a URL hash
     // on reload, and auto-load save feedback.
     (function () {
-        // Back and Forward re-render the page and run this script again,
-        // but the listeners live on document and body, which outlast the
-        // swap: install them once.
-        if (!window.inventoriesListeners) {
-            window.inventoriesListeners = true;
-            // On a phone the open drawer covers the page, so Tab stays in it.
-            var covers = window.matchMedia('(max-width: 639px)');
-            document.addEventListener('keydown', function (e) {
-                if (e.key !== 'Escape' && e.key !== 'Tab') return;
-                var aside = document.getElementById('run-drawer');
-                if (!aside || !aside.hasAttribute('data-open')) return;
-                if (e.key === 'Escape') {
-                    aside.querySelector('[data-drawer-close]').click();
-                    return;
-                }
-                if (!covers.matches) return;
-                var stops = Array.prototype.filter.call(aside.querySelectorAll('a[href], button:not([disabled]), summary'), function (el) { return el.getClientRects().length > 0; });
-                var first = stops[0], last = stops[stops.length - 1], at = document.activeElement;
-                if (e.shiftKey ? at === first || !aside.contains(at) : at === last || !aside.contains(at)) {
-                    e.preventDefault();
-                    (e.shiftKey ? last : first).focus();
-                }
-            });
-
-            // A link to a run on this page, and Back from it, only change
-            // the hash.
-            window.addEventListener('hashchange', function () {
-                var closer = document.querySelector('#run-drawer [data-drawer-close]');
-                if (location.hash.indexOf('#run=') === 0) restoreFromHash();
-                else if (closer) closer.click();
-            });
-
-            // Focus: opening the drawer moves focus into it; closing returns
-            // it to the link that opened it (or that run's link, if the row
-            // re-rendered meanwhile).
-            var opener = null, openerRun = null;
-            document.body.addEventListener('htmx:beforeRequest', function (e) {
-                var elt = e.detail.elt;
-                if (!elt || !elt.matches || !elt.matches('[data-drawer-open]')) return;
-                opener = elt;
-                openerRun = elt.getAttribute('data-drawer-open');
-            });
-            document.body.addEventListener('htmx:afterSettle', function (e) {
-                var aside = e.detail.elt;
-                if (!aside || aside.id !== 'run-drawer') return;
-                if (aside.hasAttribute('data-open')) {
-                    if (covers.matches) aside.setAttribute('aria-modal', 'true');
-                    var closer = aside.querySelector('[data-drawer-close]');
-                    if (closer && !aside.contains(document.activeElement)) closer.focus();
-                    return;
-                }
-                var back = opener && document.body.contains(opener) ? opener : null;
-                if (!back && openerRun) {
-                    document.querySelectorAll('[data-drawer-open]').forEach(function (a) {
-                        if (a.getAttribute('data-drawer-open') === openerRun) back = a;
-                    });
-                }
-                if (back) back.focus();
-                opener = openerRun = null;
-            });
-
-            // The open drawer re-renders its body while a build runs: keep
-            // each section the user opened or closed the way they left it.
-            // Sections they never touched take the server's default, so
-            // Build details folds once the build ends.
-            document.body.addEventListener('click', function (e) {
-                var summary = e.target.closest && e.target.closest('#run-drawer-body details[id] > summary');
-                if (!summary) return;
-                var body = document.getElementById('run-drawer-body');
-                (body._touched = body._touched || {})[summary.parentElement.id] = true;
-            });
-            document.body.addEventListener('htmx:beforeSwap', function (e) {
-                var body = e.detail.target;
-                if (!body || body.id !== 'run-drawer-body' || !body._touched) return;
-                var open = {};
-                body.querySelectorAll('details[id]').forEach(function (d) {
-                    if (body._touched[d.id]) open[d.id] = d.open;
-                });
-                body._detailsOpen = open;
-            });
-            document.body.addEventListener('htmx:afterSwap', function (e) {
-                var body = document.getElementById('run-drawer-body');
-                var old = e.detail.target;
-                if (!body || !old || old.id !== 'run-drawer-body' || !old._detailsOpen) return;
-                body._touched = old._touched;
-                body.querySelectorAll('details[id]').forEach(function (d) {
-                    if (Object.prototype.hasOwnProperty.call(old._detailsOpen, d.id)) d.open = old._detailsOpen[d.id];
-                });
-            });
-
-            // Auto-load settings save on change, one request at a time with
-            // the newest change queued. A control goes back to its saved value
-            // only if it still shows what was refused: it may hold a newer
-            // change. An aborted request (status 0, no sendError) says nothing.
-            function autoloadForm(e) {
-                var form = e.detail.elt;
-                return form && form.matches && form.matches('[data-autoload-form]') ? form : null;
+        // On a phone the open drawer covers the page, so Tab stays in it.
+        var covers = window.matchMedia('(max-width: 639px)');
+        document.addEventListener('keydown', function (e) {
+            if (e.key !== 'Escape' && e.key !== 'Tab') return;
+            var aside = document.getElementById('run-drawer');
+            if (!aside || !aside.hasAttribute('data-open')) return;
+            if (e.key === 'Escape') {
+                aside.querySelector('[data-drawer-close]').click();
+                return;
             }
-            function saveStatus(form, text, tone) {
-                var status = form.querySelector('[data-autoload-status]');
-                clearTimeout(status._t);
-                status.className = { ok: 'text-green-700 dark:text-green-400', bad: 'text-red-700 dark:text-red-300' }[tone] || '';
-                status.textContent = text;
-                if (tone === 'ok') status._t = setTimeout(function () { status.textContent = ''; }, 2000);
+            if (!covers.matches) return;
+            var stops = Array.prototype.filter.call(aside.querySelectorAll('a[href], button:not([disabled]), summary'), function (el) { return el.getClientRects().length > 0; });
+            var first = stops[0], last = stops[stops.length - 1], at = document.activeElement;
+            if (e.shiftKey ? at === first || !aside.contains(at) : at === last || !aside.contains(at)) {
+                e.preventDefault();
+                (e.shiftKey ? last : first).focus();
             }
-            // settle calls each(control) for the controls that were sent and
-            // still show the value sent.
-            function settle(form, sent, each) {
-                form.querySelectorAll('input:not([type=hidden]):not(:disabled)').forEach(function (i) {
-                    var was = [].concat(sent[i.name] === undefined ? [] : sent[i.name]).map(String);
-                    if (i.type === 'checkbox' ? was.indexOf('on') >= 0 === i.checked : was[0] === i.value) each(i);
+        });
+
+        // A link to a run on this page, and Back from it, only change
+        // the hash.
+        window.addEventListener('hashchange', function () {
+            var closer = document.querySelector('#run-drawer [data-drawer-close]');
+            if (location.hash.indexOf('#run=') === 0) restoreFromHash();
+            else if (closer) closer.click();
+        });
+
+        // Focus: opening the drawer moves focus into it; closing returns
+        // it to the link that opened it (or that run's link, if the row
+        // re-rendered meanwhile).
+        var opener = null, openerRun = null;
+        document.body.addEventListener('htmx:beforeRequest', function (e) {
+            var elt = e.detail.elt;
+            if (!elt || !elt.matches || !elt.matches('[data-drawer-open]')) return;
+            opener = elt;
+            openerRun = elt.getAttribute('data-drawer-open');
+        });
+        document.body.addEventListener('htmx:afterSettle', function (e) {
+            var aside = e.detail.elt;
+            if (!aside || aside.id !== 'run-drawer') return;
+            if (aside.hasAttribute('data-open')) {
+                if (covers.matches) aside.setAttribute('aria-modal', 'true');
+                var closer = aside.querySelector('[data-drawer-close]');
+                if (closer && !aside.contains(document.activeElement)) closer.focus();
+                return;
+            }
+            var back = opener && document.body.contains(opener) ? opener : null;
+            if (!back && openerRun) {
+                document.querySelectorAll('[data-drawer-open]').forEach(function (a) {
+                    if (a.getAttribute('data-drawer-open') === openerRun) back = a;
                 });
             }
-            function restore(i) { if (i.type === 'checkbox') i.checked = i.defaultChecked; else i.value = i.defaultValue; }
-            function refused(form, sent, why) {
-                settle(form, sent, restore);
-                saveStatus(form, 'Not saved' + (why ? ': ' + why : ''), 'bad');
-            }
-            document.body.addEventListener('htmx:beforeRequest', function (e) {
-                var form = autoloadForm(e);
-                if (!form) return;
-                form._sent = e.detail.requestConfig.parameters;
-                saveStatus(form, 'Saving…');
-            });
-            document.body.addEventListener('htmx:afterRequest', function (e) {
-                var form = autoloadForm(e);
-                if (!form || !e.detail.xhr.status) return;
-                var sent = e.detail.requestConfig.parameters;
-                if (e.detail.successful) {
-                    form.querySelectorAll('input:not([type=hidden]):not(:disabled)').forEach(function (i) {
-                        var was = [].concat(sent[i.name] === undefined ? [] : sent[i.name]).map(String);
-                        if (i.type === 'checkbox') i.defaultChecked = was.indexOf('on') >= 0;
-                        else i.defaultValue = was[0];
-                    });
-                    saveStatus(form, 'Saved', 'ok');
-                    return;
-                }
-                var why = '';
-                try { why = JSON.parse(e.detail.xhr.responseText).error; } catch (_) { /* no reason given */ }
-                refused(form, sent, why);
-            });
-            document.body.addEventListener('htmx:sendError', function (e) {
-                var form = autoloadForm(e);
-                if (form) refused(form, form._sent || {}, "the server can't be reached");
-            });
+            if (back) back.focus();
+            opener = openerRun = null;
+        });
 
-            // A value the browser rejects (retention 0) never reaches the
-            // server: say why instead of leaving it looking saved.
-            document.body.addEventListener('htmx:validation:halted', function (e) {
-                var form = autoloadForm(e);
-                if (!form) return;
-                var bad = form.querySelector(':invalid');
-                var why = bad ? bad.validationMessage : '';
-                if (bad) restore(bad);
-                saveStatus(form, 'Not saved' + (why ? ': ' + why : ''), 'bad');
+        // The open drawer re-renders its body while a build runs: keep
+        // each section the user opened or closed the way they left it.
+        // Sections they never touched take the server's default, so
+        // Build details folds once the build ends.
+        document.body.addEventListener('click', function (e) {
+            var summary = e.target.closest && e.target.closest('#run-drawer-body details[id] > summary');
+            if (!summary) return;
+            var body = document.getElementById('run-drawer-body');
+            (body._touched = body._touched || {})[summary.parentElement.id] = true;
+        });
+        document.body.addEventListener('htmx:beforeSwap', function (e) {
+            var body = e.detail.target;
+            if (!body || body.id !== 'run-drawer-body' || !body._touched) return;
+            var open = {};
+            body.querySelectorAll('details[id]').forEach(function (d) {
+                if (body._touched[d.id]) open[d.id] = d.open;
+            });
+            body._detailsOpen = open;
+        });
+        document.body.addEventListener('htmx:afterSwap', function (e) {
+            var body = document.getElementById('run-drawer-body');
+            var old = e.detail.target;
+            if (!body || !old || old.id !== 'run-drawer-body' || !old._detailsOpen) return;
+            body._touched = old._touched;
+            body.querySelectorAll('details[id]').forEach(function (d) {
+                if (Object.prototype.hasOwnProperty.call(old._detailsOpen, d.id)) d.open = old._detailsOpen[d.id];
+            });
+        });
+
+        // Auto-load settings save on change, one request at a time with
+        // the newest change queued. A control goes back to its saved value
+        // only if it still shows what was refused: it may hold a newer
+        // change. An aborted request (status 0, no sendError) says nothing.
+        function autoloadForm(e) {
+            var form = e.detail.elt;
+            return form && form.matches && form.matches('[data-autoload-form]') ? form : null;
+        }
+        function saveStatus(form, text, tone) {
+            var status = form.querySelector('[data-autoload-status]');
+            clearTimeout(status._t);
+            status.className = { ok: 'text-green-700 dark:text-green-400', bad: 'text-red-700 dark:text-red-300' }[tone] || '';
+            status.textContent = text;
+            if (tone === 'ok') status._t = setTimeout(function () { status.textContent = ''; }, 2000);
+        }
+        // settle calls each(control) for the controls that were sent and
+        // still show the value sent.
+        function settle(form, sent, each) {
+            form.querySelectorAll('input:not([type=hidden]):not(:disabled)').forEach(function (i) {
+                var was = [].concat(sent[i.name] === undefined ? [] : sent[i.name]).map(String);
+                if (i.type === 'checkbox' ? was.indexOf('on') >= 0 === i.checked : was[0] === i.value) each(i);
             });
         }
+        function restore(i) { if (i.type === 'checkbox') i.checked = i.defaultChecked; else i.value = i.defaultValue; }
+        function refused(form, sent, why) {
+            settle(form, sent, restore);
+            saveStatus(form, 'Not saved' + (why ? ': ' + why : ''), 'bad');
+        }
+        document.body.addEventListener('htmx:beforeRequest', function (e) {
+            var form = autoloadForm(e);
+            if (!form) return;
+            form._sent = e.detail.requestConfig.parameters;
+            saveStatus(form, 'Saving…');
+        });
+        document.body.addEventListener('htmx:afterRequest', function (e) {
+            var form = autoloadForm(e);
+            if (!form || !e.detail.xhr.status) return;
+            var sent = e.detail.requestConfig.parameters;
+            if (e.detail.successful) {
+                form.querySelectorAll('input:not([type=hidden]):not(:disabled)').forEach(function (i) {
+                    var was = [].concat(sent[i.name] === undefined ? [] : sent[i.name]).map(String);
+                    if (i.type === 'checkbox') i.defaultChecked = was.indexOf('on') >= 0;
+                    else i.defaultValue = was[0];
+                });
+                saveStatus(form, 'Saved', 'ok');
+                return;
+            }
+            var why = '';
+            try { why = JSON.parse(e.detail.xhr.responseText).error; } catch (_) { /* no reason given */ }
+            refused(form, sent, why);
+        });
+        document.body.addEventListener('htmx:sendError', function (e) {
+            var form = autoloadForm(e);
+            if (form) refused(form, form._sent || {}, "the server can't be reached");
+        });
+
+        // A value the browser rejects (retention 0) never reaches the
+        // server: say why instead of leaving it looking saved.
+        document.body.addEventListener('htmx:validation:halted', function (e) {
+            var form = autoloadForm(e);
+            if (!form) return;
+            var bad = form.querySelector(':invalid');
+            var why = bad ? bad.validationMessage : '';
+            if (bad) restore(bad);
+            saveStatus(form, 'Not saved' + (why ? ': ' + why : ''), 'bad');
+        });
 
         // #run=<source>/<inventory>/<run> opens that run's drawer. Each segment must look like a bucket, configuration or run
         // name.

@@ -71,12 +71,16 @@
 
     function configOf(inv) { return String(inv).split('/').slice(0, 2).join('/'); }
 
-    // refresh asks for el's block again, coalescing bursts into one
-    // request.
+    // refresh asks for el's block again after a change.
     function refresh(el, delay) {
         var b = block(el);
         if (!b) return;
         wantedAt[b.id] = Date.now();
+        ask(b, delay);
+    }
+
+    // ask requests block b, coalescing bursts into one request.
+    function ask(b, delay) {
         if (b._liveTimer) return;
         b._liveTimer = setTimeout(function send() {
             b._liveTimer = null;
@@ -95,8 +99,9 @@
     // being changed or saved.
     function editing(list) {
         return Array.prototype.some.call(list.querySelectorAll('[data-autoload-form]'), function (form) {
-            return form.contains(document.activeElement) || form.classList.contains('htmx-request') ||
-                Array.prototype.some.call(form.elements, function (i) { return i.type === 'number' && i.value !== i.defaultValue; });
+            return form.classList.contains('htmx-request') || Array.prototype.some.call(form.elements, function (i) {
+                return i.type === 'number' && (i === document.activeElement || i.value !== i.defaultValue);
+            });
         });
     }
 
@@ -462,17 +467,18 @@
         });
         // htmx drops a request queued on a block that got replaced.
         document.querySelectorAll('[data-background-refresh][id]').forEach(function (b) {
-            if (wantedAt[b.id] >= askedAt(b)) refresh(b);
+            if (wantedAt[b.id] >= askedAt(b)) ask(b);
         });
         tickElapsed(document, now);
     }
     document.body.addEventListener('htmx:afterSwap', function (e) {
-        if (e.detail.xhr) e.target._asked = e.detail.xhr._asked;
+        // Out-of-band elements come first, when the replaced target is
+        // already in place.
+        [e.target, document.getElementById(e.detail.target.id)].forEach(function (el) {
+            if (el && e.detail.xhr) el._asked = e.detail.xhr._asked;
+        });
         reconcile();
     });
-    // Back and Forward refetch the page and swap it in without an
-    // afterSwap.
-    document.body.addEventListener('htmx:historyRestore', reconcile);
 
     // A run's buttons swap nothing: refresh what shows the run.
     document.body.addEventListener('htmx:afterRequest', function (e) {
