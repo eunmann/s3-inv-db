@@ -162,6 +162,23 @@ func roundTripListings(t *testing.T, c *client.Client) {
 		t.Errorf("Browse: %+v, %v", browse, err)
 	}
 
+	beside, err := c.Browse(ctx, client.BrowseQuery{InventoryID: newerRun, Sort: "segment", CompareWith: olderRun})
+	if err != nil || beside.Before == nil || beside.Before.Prefix == nil || beside.Before.Prefix.TotalBytes != 110 ||
+		len(beside.Children) != 2 || beside.Children[0].Before == nil || beside.Children[0].Before.TotalBytes != 100 || beside.Children[1].Before != nil {
+		t.Errorf("Browse beside the older run: %+v, %v", beside, err)
+	}
+
+	space, err := c.Space(ctx, client.SpaceQuery{InventoryID: newerRun})
+	if err != nil || len(space.Parts) != 2 || space.Parts[0].Prefix != "b/" || space.Parts[0].Own.TotalBytes != 200 || space.Total.TotalBytes != 350 || !space.AllDirect {
+		t.Errorf("Space: %+v, %v", space, err)
+	}
+
+	changes, err := c.Changes(ctx, client.ChangesQuery{From: olderRun, To: newerRun, Limit: 1})
+	if err != nil || len(changes.Parts) != 1 || changes.Parts[0].Prefix != "b/" || changes.Parts[0].Status != client.CompareAdded ||
+		changes.From.Stats.TotalBytes != 110 || changes.Rest.To.TotalBytes != 150 {
+		t.Errorf("Changes: %+v, %v", changes, err)
+	}
+
 	cmp, err := c.Compare(ctx, client.CompareQuery{From: olderRun, To: newerRun, Sort: "segment", ShowUnchanged: true})
 	statuses := make([]client.CompareStatus, 0, len(cmp.Children))
 	for i := range cmp.Children {
@@ -216,7 +233,7 @@ func roundTripRegisteredLifecycle(t *testing.T, c *client.Client, dir string) {
 		t.Errorf("after SetPinned: %+v, %v", inv, err)
 	}
 	inv, err = c.Unload(ctx, "plain")
-	if err != nil || inv.State != client.StateNotLoaded || inv.UserUnloadedAt.IsZero() {
+	if err != nil || inv.State != client.StateNotLoaded || inv.UserUnloadedAt.IsZero() || inv.Totals == nil || inv.Totals.ObjectCount != 1 {
 		t.Errorf("Unload: %+v, %v", inv, err)
 	}
 	if err := c.Delete(ctx, "plain"); err != nil {

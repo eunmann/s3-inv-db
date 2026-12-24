@@ -190,7 +190,7 @@ func TestBrowse_DirectObjectsCompleteTheLevel(t *testing.T) {
 		sum.TotalBytes += c.TotalBytes
 		sum.MonthlyCostMicrodollars += c.MonthlyCostMicrodollars
 	}
-	want := client.DirectObjects{ObjectCount: level.Stats.ObjectCount, TotalBytes: level.Stats.TotalBytes, MonthlyCostMicrodollars: level.Stats.CostEstimate.TotalMicrodollars}
+	want := client.Amount{ObjectCount: level.Stats.ObjectCount, TotalBytes: level.Stats.TotalBytes, MonthlyCostMicrodollars: level.Stats.CostEstimate.TotalMicrodollars}
 	if level.Direct.ObjectCount != 1 || sum != want {
 		t.Errorf("direct %+v and the children add up to %+v, want %+v", *level.Direct, sum, want)
 	}

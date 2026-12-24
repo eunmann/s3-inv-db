@@ -44,6 +44,24 @@ type Inventory struct {
 	LoadDuration time.Duration `json:"load_duration_ns,omitempty"`
 	Pinned       bool          `json:"pinned"`
 	HasTierData  bool          `json:"has_tier_data"`
+	// Totals is what the run held when last loaded, kept when it is
+	// unloaded; nil before its first load.
+	Totals *RunTotals `json:"totals,omitempty"`
+}
+
+// RunTotals is a whole run's objects, by storage class, at the server's
+// current prices.
+type RunTotals struct {
+	ObjectCount uint64 `json:"object_count"`
+	TotalBytes  uint64 `json:"total_bytes"`
+	// Noncurrent is the noncurrent versions among the objects; nil when
+	// the inventory doesn't say which they are.
+	Noncurrent *Amount `json:"noncurrent,omitempty"`
+	// TierBreakdown and CostEstimate are empty when the inventory has no
+	// StorageClass column.
+	TierBreakdown []TierStats   `json:"tier_breakdown,omitempty"`
+	CostEstimate  *CostEstimate `json:"cost_estimate,omitempty"`
+	Coverage      *Coverage     `json:"coverage,omitempty"`
 }
 
 // DiscoveredInventory is one run the server found under its S3 or
@@ -101,8 +119,11 @@ type ConfigurationRun struct {
 	HasTierData bool  `json:"has_tier_data"`
 	// DiscoveryError is why reading the run's manifest failed.
 	DiscoveryError string `json:"discovery_error,omitempty"`
-	// Gone is set for a run that is loaded but no longer in S3.
+	// Gone: S3 no longer lists the run. Once unloaded it can't be loaded
+	// again; its Totals stay.
 	Gone bool `json:"gone,omitempty"`
+	// Totals is as in Inventory.
+	Totals *RunTotals `json:"totals,omitempty"`
 }
 
 // RegisterInventoryRequest is POST /api/inventories: an index already

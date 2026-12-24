@@ -82,6 +82,20 @@ escapes them where they go in a path. Costs are in microdollars
 (millionths of a US dollar), and fields ending in `Human` are numbers
 formatted for people.
 
+Where a run's bytes are, and what grew since the run before, without
+walking the tree:
+
+```go
+space, err := c.Space(ctx, client.SpaceQuery{InventoryID: newest.ID})
+for _, p := range space.Parts {
+    fmt.Printf("%s: %d bytes\n", p.Prefix, p.Own.TotalBytes)
+}
+changes, err := c.Changes(ctx, client.ChangesQuery{From: previous.ID, To: newest.ID})
+```
+
+`Inventory` and `Configurations` give each run's `Totals`, also after it
+is unloaded.
+
 ## Errors
 
 A non-2xx answer is a `*client.Error` with the status code and the

@@ -16,7 +16,7 @@ import (
 // specific failure mode with errors.Is.
 var (
 	ErrUsage = errors.New("usage: s3-inv-db <command> [options] | s3-inv-db --version\n" +
-		"commands: build, query, top, browse, compare, verify, stats, config-check")
+		"commands: build, query, top, browse, space, compare, changes, verify, stats, config-check")
 	ErrUnknownCommand    = errors.New("unknown command")
 	ErrOutRequired       = errors.New("--out is required")
 	ErrManifestRequired  = errors.New("--s3-manifest is required")
@@ -50,8 +50,12 @@ func Run(args []string) error {
 		return runTop(cmdArgs)
 	case "browse":
 		return runBrowse(cmdArgs)
+	case "space":
+		return runSpace(cmdArgs)
 	case "compare":
 		return runCompare(cmdArgs)
+	case "changes":
+		return runChanges(cmdArgs)
 	case "verify":
 		return runVerify(cmdArgs)
 	case "stats":

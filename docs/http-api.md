@@ -65,15 +65,17 @@ Read-only:
 
 | Route | Notes |
 |---|---|
-| `GET /api/inventories/{id}` | One inventory's metadata (includes `load_duration_ns`, the wall-clock time of the most recent successful load — present and non-zero only when `state == "loaded"`) |
+| `GET /api/inventories/{id}` | One inventory's metadata, with `totals`: its objects by storage class as last loaded, at today's prices, kept after it is unloaded (includes `load_duration_ns`, the wall-clock time of the most recent successful load — present and non-zero only when `state == "loaded"`) |
 | `GET /api/inventories/{id}/stats?prefix=…` | Per-prefix stats |
 | `GET /api/inventories/{id}/descendants?prefix=…&depth=…&limit=…&offset=…` | Depth-walk descendants, paged: `{"descendants":[…],"total":N,"limit":L,"offset":O}`. `limit` defaults to 1000 and is clamped to 10000; `offset` defaults to 0; `total` counts every match. Also accepts `min_count` / `min_bytes` |
 | `GET /api/inventories/{id}/top?prefix=&depth=&limit=&by=bytes\|count` | Top-N descendants ranked by metric (also at `/api/top?inventory_id=…`) |
 | `GET /metrics` | Prometheus text format — request counters, latency histograms, queue counters. Mounted on the main router. |
 | `GET /api/discovered` | List discovered inventories (when discovery configured). `gone` marks a loaded run that is no longer in S3, `discovery_error` what S3 couldn't list or read |
 | `GET /api/stats?inventory_id=&prefix=` | Stats for one prefix in one inventory. `no_storage_class` is set, here and in every stats answer, when the inventory has no StorageClass column: there are no tiers and no cost |
-| `GET /api/configurations` | Inventory configurations grouped by `<src>/<inv>` with their runs; `gone` and `discovery_error` as in `/api/discovered` |
-| `GET /api/browse?inventory_id=&prefix=&sort=&dir=&page=&page_size=&direct=` | Browse one prefix in one run; `sort` is `size`, `objects`, `cost` or `segment` (default `size`, `desc`). `direct=true` adds `direct`, the objects in no child, which reads every child |
+| `GET /api/configurations` | Inventory configurations grouped by `<src>/<inv>` with their runs, each with its `totals`; `gone` and `discovery_error` as in `/api/discovered`. A `gone` run stays here after it is unloaded, for its totals |
+| `GET /api/browse?inventory_id=&prefix=&sort=&dir=&page=&page_size=&direct=&compare_with=` | Browse one prefix in one run; `sort` is `size`, `objects`, `cost` or `segment` (default `size`, `desc`). `direct=true` adds `direct`, the objects in no child, which reads every child. `compare_with`, another loaded run of the configuration, adds that run's numbers as `before` |
+| `GET /api/space?inventory_id=&prefix=&limit=` | [Where the space is](#where-the-space-is-and-what-changed): a few prefixes at any depth |
+| `GET /api/changes?from=&to=&prefix=&limit=` | [What changed](#where-the-space-is-and-what-changed) between two runs: a few prefixes at any depth |
 | `GET /api/compare?from=&to=&prefix=&sort=&dir=&page=&page_size=&show_unchanged=` | Compare two runs at one prefix (includes PUT API one-time costs). `direct_from` and `direct_to` are the objects in no child |
 | `GET /api/disk-budget` | Tracker counters: cap, used, reserved, available, headroom |
 | `GET /api/notifications` | Aggregated poll-failure + auto-load-failure list; each has the raw `message` and a one-sentence `summary` |
@@ -92,6 +94,37 @@ Mutating:
 | `/api/indexes/refresh` | POST | List the inventory or index source now and start an auto-load poll, instead of waiting for the next interval. Returns `{"auto_load": bool}`, plus `HX-Refresh: true` for an htmx request (the inventories page's Refresh); 503 with no source configured |
 | `/api/jobs/{id}/cancel` | POST | Cancel an in-flight job: **202**, or 404 when it is no longer running |
 | `/api/jobs/{id}/retry` | POST | Start a new build of a failed or cancelled build job's run: **202**; 404 for no such job, 409 for a job that isn't a failed or cancelled build |
+
+### Where the space is, and what changed
+
+`/api/space` splits a prefix's objects over a few `parts`, prefixes at
+any depth below it, and `rest`. A part's `own` numbers leave out the
+parts below it, so the parts and `rest` add up to `total` exactly. A
+prefix is a part when it holds at least `min_bytes` of its own: the
+coarsest of 5, 2, 1, 0.5 and 0.1% of the total that puts half of it in
+parts. A chain of single directories shows as its last one.
+
+`/api/changes` does the same for what changed: a prefix is a part when
+its own bytes grew or shrank by `min_bytes` or more, which is never less
+than 0.1% of the larger run's bytes at the prefix. A move between
+storage classes changes no bytes, so it is in no part of its own: it is
+in `from` and `to`, by class, and `/api/compare` marks the children it
+touched.
+
+`limit` (default 20, at most 1000) is the most parts to list. Past it
+`min_bytes` rises, and prefixes of one size stay or go together, so a
+prefix spread evenly over very many children has no parts at all. When
+every part is a child of the prefix, `all_direct` is set and the
+children say as much.
+
+### What the numbers cover
+
+A run's `coverage` says when S3 scanned the bucket, whether noncurrent
+versions are in the numbers (`all_versions`), and which columns the
+inventory lacks. `noncurrent`, beside a prefix's totals, is how much of
+them is noncurrent versions; it is absent when the inventory has no
+`IsLatest` column to tell. No inventory lists incomplete multipart
+uploads, and storage estimates leave out requests and data transfer.
 
 ### Server-Sent Events
 

@@ -112,10 +112,14 @@ func (h *Handlers) GroupDiscoveredForAPIForTest(r *http.Request, views []invento
 	return h.groupDiscoveredForAPI(r, views)
 }
 
+// GroupManagerForAPIForTest exposes groupManagerForAPI for tests.
+func (h *Handlers) GroupManagerForAPIForTest(all []inventory.Info) []client.Configuration {
+	return h.groupManagerForAPI(all)
+}
+
 // Exported aliases for unexported helpers used by external tests.
 var (
 	DescribeRunForTest           = describeRun
-	GroupManagerForAPIForTest    = groupManagerForAPI
 	GroupLoadedInventoriesForTst = groupLoadedInventories
 	ShareOfForTest               = shareOf
 	BuildComparePickerForTest    = buildComparePicker

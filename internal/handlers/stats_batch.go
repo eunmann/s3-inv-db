@@ -103,6 +103,7 @@ func (h *Handlers) lookupBatchRow(idx *indexread.Index, prefix string, showTiers
 		TotalBytesHuman:  humanfmt.BytesUint64(stats.TotalBytes),
 	}
 	row.NoStorageClass = (showTiers || estimateCost) && idx.NoStorageClass()
+	row.Noncurrent = h.noncurrentAt(idx, pos)
 	if showTiers && idx.HasTierData() {
 		breakdown := idx.TierBreakdown(pos)
 		row.TierBreakdown = assembleTierStats(breakdown)

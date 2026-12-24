@@ -132,6 +132,36 @@ func readRequestCases() []requestCase {
 			},
 		},
 		{
+			name: "space",
+			call: func(ctx context.Context, c *client.Client) error {
+				return errOnly(c.Space(ctx, client.SpaceQuery{InventoryID: runID, Prefix: "a/", Limit: 5}))
+			},
+			want: recorded{
+				method: http.MethodGet, path: "/api/space",
+				query: url.Values{"inventory_id": {runID}, "prefix": {"a/"}, "limit": {"5"}},
+			},
+		},
+		{
+			name: "changes",
+			call: func(ctx context.Context, c *client.Client) error {
+				return errOnly(c.Changes(ctx, client.ChangesQuery{From: "s/i/1", To: "s/i/2"}))
+			},
+			want: recorded{
+				method: http.MethodGet, path: "/api/changes",
+				query: url.Values{"from": {"s/i/1"}, "to": {"s/i/2"}, "prefix": {""}},
+			},
+		},
+		{
+			name: "browse_compare_with",
+			call: func(ctx context.Context, c *client.Client) error {
+				return errOnly(c.Browse(ctx, client.BrowseQuery{InventoryID: runID, CompareWith: "s/i/1"}))
+			},
+			want: recorded{
+				method: http.MethodGet, path: "/api/browse",
+				query: url.Values{"inventory_id": {runID}, "prefix": {""}, "compare_with": {"s/i/1"}},
+			},
+		},
+		{
 			name: "descendants",
 			call: func(ctx context.Context, c *client.Client) error {
 				q := client.DescendantsQuery{Prefix: "a/", Depth: 2, Limit: 10, Offset: 20, MinCount: 3, MinBytes: 4}

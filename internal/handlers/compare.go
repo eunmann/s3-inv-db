@@ -673,8 +673,8 @@ func (h *Handlers) buildCompareAPIResponse(opts compareViewOptions, data invento
 	return resp
 }
 
-func (h *Handlers) directJSON(d indexread.Direct) client.DirectObjects {
-	return client.DirectObjects{ObjectCount: d.ObjectCount, TotalBytes: d.TotalBytes, MonthlyCostMicrodollars: h.prices.MonthlyTotal(d.Tiers)}
+func (h *Handlers) directJSON(d indexread.Direct) client.Amount {
+	return h.amount(d.Stats, d.Tiers)
 }
 
 func (h *Handlers) compareChildJSON(c *inventory.CompareChild) client.CompareChild {

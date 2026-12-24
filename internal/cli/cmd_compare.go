@@ -11,6 +11,13 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
 )
 
+// How a prefix differs between two indexes.
+const (
+	statusAdded   = "added"
+	statusRemoved = "removed"
+	statusChanged = "changed"
+)
+
 type compareRow struct {
 	Prefix     string `json:"prefix"`
 	FromCount  uint64 `json:"from_count"`
@@ -151,22 +158,22 @@ func diffLevels(from, to level) []compareRow {
 		switch {
 		case c < 0:
 			f = from.idx.Stats(from.pos[i])
-			row.Prefix, row.Status = from.names[i], "removed"
+			row.Prefix, row.Status = from.names[i], statusRemoved
 			i++
 		case c > 0:
 			t = to.idx.Stats(to.pos[j])
-			row.Prefix, row.Status = to.names[j], "added"
+			row.Prefix, row.Status = to.names[j], statusAdded
 			j++
 		default:
 			f, t = from.idx.Stats(from.pos[i]), to.idx.Stats(to.pos[j])
 			row.Prefix, row.Status = from.names[i], "unchanged"
 			if f != t {
-				row.Status = "changed"
+				row.Status = statusChanged
 			} else if !from.idx.NoStorageClass() && !to.idx.NoStorageClass() {
 				tiersA = from.idx.AppendTierBreakdown(tiersA[:0], from.pos[i])
 				tiersB = to.idx.AppendTierBreakdown(tiersB[:0], to.pos[j])
 				if !indexread.TiersEqual(tiersA, tiersB) {
-					row.Status = "changed"
+					row.Status = statusChanged
 				}
 			}
 			i++

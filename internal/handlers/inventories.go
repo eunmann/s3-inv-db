@@ -17,7 +17,7 @@ import (
 )
 
 // inventoryJSON is info as the API sends it.
-func inventoryJSON(info *inventory.Info) client.Inventory {
+func (h *Handlers) inventoryJSON(info *inventory.Info) client.Inventory {
 	return client.Inventory{
 		LoadedAt:             info.LoadedAt,
 		LastAccessedAt:       info.LastAccessedAt,
@@ -36,6 +36,7 @@ func inventoryJSON(info *inventory.Info) client.Inventory {
 		LoadDuration:         info.LoadDuration,
 		Pinned:               info.Pinned,
 		HasTierData:          info.HasTierData,
+		Totals:               h.runTotalsJSON(info.Totals),
 	}
 }
 
@@ -74,9 +75,9 @@ func (h *Handlers) ListConfigurationsAPI(w http.ResponseWriter, r *http.Request)
 
 			return
 		}
-		resp.Configurations = h.groupDiscoveredForAPI(r, views)
+		resp.Configurations = h.groupDiscoveredForAPI(r, append(views, h.discovery.Past(views)...))
 	} else {
-		resp.Configurations = groupManagerForAPI(h.manager.List())
+		resp.Configurations = h.groupManagerForAPI(h.manager.List())
 	}
 	WriteJSON(w, http.StatusOK, resp)
 }
@@ -115,6 +116,7 @@ func (h *Handlers) groupDiscoveredForAPI(_ *http.Request, views []inventory.Merg
 			ManifestKey:    v.ManifestKey,
 			DiscoveryError: v.Inventory.Error,
 			Gone:           v.Gone,
+			Totals:         h.runTotalsJSON(v.Totals),
 		}
 		if info, ok := h.manager.Get(v.CompositeID()); ok {
 			if !info.LoadedAt.IsZero() {
@@ -131,7 +133,7 @@ func (h *Handlers) groupDiscoveredForAPI(_ *http.Request, views []inventory.Merg
 // groupManagerForAPI groups by parsing the composite ID. Used when
 // discovery is disabled (no S3 source configured) — the Manager is
 // the only source of truth.
-func groupManagerForAPI(all []inventory.Info) []client.Configuration {
+func (h *Handlers) groupManagerForAPI(all []inventory.Info) []client.Configuration {
 	groups := map[string]int{}
 	out := []client.Configuration{}
 	for i := range all {
@@ -157,6 +159,7 @@ func groupManagerForAPI(all []inventory.Info) []client.Configuration {
 			Error:       info.Error,
 			NodeCount:   info.NodeCount,
 			HasTierData: info.HasTierData,
+			Totals:      h.runTotalsJSON(info.Totals),
 		}
 		if !info.LoadedAt.IsZero() {
 			view.LoadedAt = info.LoadedAt.UTC().Format(time.RFC3339)
@@ -235,7 +238,7 @@ func (h *Handlers) RegisterInventoryAPI(w http.ResponseWriter, r *http.Request) 
 
 		return
 	}
-	WriteJSON(w, http.StatusCreated, inventoryJSON(&info))
+	WriteJSON(w, http.StatusCreated, h.inventoryJSON(&info))
 }
 
 // GetInventoryAPI returns a single inventory by ID.
@@ -249,7 +252,7 @@ func (h *Handlers) GetInventoryAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, inventoryJSON(&info))
+	WriteJSON(w, http.StatusOK, h.inventoryJSON(&info))
 }
 
 // LoadInventoryAPI loads an inventory index. Build runs under
@@ -295,7 +298,7 @@ func (h *Handlers) runInventoryOp(w http.ResponseWriter, r *http.Request, id inv
 
 		return
 	}
-	WriteJSON(w, http.StatusOK, inventoryJSON(&info))
+	WriteJSON(w, http.StatusOK, h.inventoryJSON(&info))
 }
 
 // DeleteInventoryAPI removes an inventory from the manager.

@@ -133,7 +133,7 @@ func TestGroupManagerForAPI_GroupsAndFallsBack(t *testing.T) {
 		{ID: "src/inv/2026-05-12T03-00Z", State: inventory.StateNotLoaded},
 		{ID: "two-part-only", State: inventory.StateLoaded}, // legacy
 	}
-	got := handlers.GroupManagerForAPIForTest(in)
+	got := newTestHandlers(t).GroupManagerForAPIForTest(in)
 	if len(got) != 2 {
 		t.Fatalf("groups = %d, want 2", len(got))
 	}

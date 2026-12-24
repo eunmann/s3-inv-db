@@ -7,7 +7,9 @@ build         Build an index from an S3 inventory manifest
 query         Look up a single prefix in an existing index
 top           Top-N descendants by bytes or count
 browse        List children of a prefix at a relative depth
+space         Say where the bytes under a prefix are, at any depth
 compare       Diff two index directories at a prefix
+changes       Say what changed most between two index directories, at any depth
 verify        Validate index integrity (manifest + MPHF roundtrip)
 stats         Inspect index metadata + per-file sizes
 config-check  Validate a JSON config file and print set fields
@@ -87,7 +89,8 @@ s3-inv-db query --index ./my-index --prefix "data/2024/"
 | `--pretty-logs` |  | false | Human-friendly console output |
 
 `--price-table` points at a JSON file with per-GB-month storage rates,
-per-1,000-object monitoring rates, and per-1,000-request PUT rates.
+per-1,000-object monitoring rates, per-1,000-request PUT rates, and an
+optional `name` that estimates are labelled with.
 The schema, defaults (us-east-1, 2025), and tier semantics (the `_SMALL`
 tiers, Glacier metadata overhead) live in `pkg/pricing` — see
 `DefaultUSEast1Prices` for the seed values and the inline package docs
@@ -98,6 +101,9 @@ parent class. `OUTPOSTS` and `SNOW`
 have no default price: AWS bills them by provisioned capacity, not per
 GB, so their bytes add nothing to an estimate unless the table prices
 them. Such a tier is listed as not priced (`unpriced_tiers` in JSON).
+
+When the inventory lists every version and says which are current, the
+output also says how much of the prefix is noncurrent versions.
 
 ## `top`
 
@@ -121,6 +127,19 @@ Lists the children at `--depth` (default 1) below `--prefix` (default
 not in the index is an error. Equivalent to the HTTP `/api/browse` endpoint
 without the server.
 
+## `space`
+
+```bash
+s3-inv-db space --index ./my-index --prefix "data/"
+```
+
+Splits the bytes under `--prefix` (default `""`, the root) over at most
+`--limit` prefixes (default 20, 0 for no limit) at any depth below it,
+and "everything else". Each counts only what the ones below it don't, so
+they add up to the total. See
+[the HTTP API](http-api.md#where-the-space-is-and-what-changed) for how
+they are picked. `--price-table` and `--config` are as in `query`.
+
 ## `compare`
 
 ```bash
@@ -135,6 +154,18 @@ the from / to counts and bytes, the deltas, and a status of `added`,
 A prefix present in both is `changed` when its object count, bytes or
 per-tier breakdown differ, so a row whose objects only moved between
 storage classes is `changed` with zero count and byte deltas.
+
+## `changes`
+
+```bash
+s3-inv-db changes --from ./old-index --to ./new-index
+```
+
+What `space` is to a prefix's bytes, `changes` is to what changed in
+them between two indexes: the prefixes at any depth whose own bytes grew
+or shrank most, and everything else. It takes the same flags. Objects
+that only moved to another storage class change no bytes; `compare`
+finds them.
 
 ## `verify`
 
@@ -154,7 +185,9 @@ non-zero on any failure.
 s3-inv-db stats --index ./my-index
 ```
 
-Prints node count, max depth, tier-data availability, total on-disk
+Prints node count, max depth, tier-data availability, what the index
+covers (the bucket, when S3 scanned it, whether noncurrent versions are
+counted), total on-disk
 size, and per-file sizes (largest first). Counts and sizes come from
 the manifest; tier-data availability opens the index.
 

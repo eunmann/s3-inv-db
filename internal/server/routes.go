@@ -245,6 +245,8 @@ func (s *Server) appRoutes(r chi.Router) {
 		r.Get("/configurations", s.handlers.ListConfigurationsAPI)
 		r.Get("/browse", s.handlers.BrowseLevelAPI)
 		r.Get("/compare", s.handlers.CompareLevelAPI)
+		r.With(s.handlers.MetricsMiddleware("space")).Get("/space", s.handlers.SpaceAPI)
+		r.With(s.handlers.MetricsMiddleware("changes")).Get("/changes", s.handlers.ChangesAPI)
 
 		// Auto-load + disk-budget controls.
 		r.Post("/configurations/{src}/{name}/auto-load", s.handlers.SetAutoLoadConfigAPI)

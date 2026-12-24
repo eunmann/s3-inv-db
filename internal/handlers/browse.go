@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"html/template"
@@ -74,6 +75,15 @@ type BrowseLevel struct {
 	// NoStorageClass: the inventory has no StorageClass column.
 	NoStorageClass bool
 	NotFound       bool
+	// Noncurrent is the noncurrent versions among the objects, nil when
+	// unknown.
+	Noncurrent *client.Amount
+	Coverage   *client.Coverage
+	// Before is the level in the run it is compared with, and
+	// ChildrenBefore its children, one per child of the page and nil where
+	// that run lacks it; both nil without such a run.
+	Before         *client.BrowseBefore
+	ChildrenBefore []*client.Amount
 }
 
 // BrowseLevelView is what the browse_level.html partial renders.
@@ -111,6 +121,7 @@ type BrowseRow struct {
 // the inner render functions don't take 6-positional signatures.
 type browseViewOptions struct {
 	inventoryID inventory.ID
+	compareWith inventory.ID // the JSON API's; empty for none
 	prefix      string
 	sortBy      string
 	dir         string
@@ -130,6 +141,7 @@ func parseBrowseOptions(q url.Values) browseViewOptions {
 
 	return browseViewOptions{
 		inventoryID: inventory.ID(q.Get(paramInventoryID)),
+		compareWith: inventory.ID(q.Get("compare_with")),
 		prefix:      typedPrefix(q),
 		sortBy:      sortParams.Col,
 		dir:         sortParams.Dir,
@@ -374,6 +386,7 @@ func (h *Handlers) buildBrowseLevel(idx *indexread.Index, opts browseViewOptions
 		NoStorageClass: idx.NoStorageClass(),
 		Sort:           opts.sortBy,
 		Dir:            opts.dir,
+		Coverage:       indexCoverage(idx),
 	}
 	if opts.typed {
 		level.Prefix = inventory.ResolvePrefix(opts.prefix, opts.inventoryID.Split().Source, func(p string) bool {
@@ -398,6 +411,7 @@ func (h *Handlers) buildBrowseLevel(idx *indexread.Index, opts browseViewOptions
 	level.TotalBytes = stats.TotalBytes
 
 	var cost inventory.CostFunc
+	level.Noncurrent = h.noncurrentAt(idx, pos)
 	if level.HasTierData {
 		breakdown := idx.TierBreakdown(pos)
 		level.TierBreakdown = assembleTierStats(breakdown)
@@ -491,10 +505,71 @@ func (h *Handlers) browseChild(idx *indexread.Index, p uint64, parent string, ti
 	}
 }
 
+// readBrowseLevel reads the level opts asks for, beside the run it is
+// compared with when there is one.
+func (h *Handlers) readBrowseLevel(ctx context.Context, opts browseViewOptions) (BrowseLevel, error) {
+	var level BrowseLevel
+	read := func(idx *indexread.Index) error {
+		var err error
+		level, err = h.buildBrowseLevel(idx, opts)
+
+		return err
+	}
+	var err error
+	if opts.compareWith == "" {
+		err = h.manager.WithIndex(opts.inventoryID, read)
+	} else {
+		err = h.manager.WithTwoIndexes(ctx, opts.inventoryID, opts.compareWith, func(idx, other *indexread.Index) error {
+			if err := read(idx); err != nil {
+				return err
+			}
+
+			return h.addBefore(&level, other, opts)
+		})
+	}
+	if err != nil {
+		return BrowseLevel{}, fmt.Errorf("browse level: %w", err)
+	}
+
+	return level, nil
+}
+
+// addBefore looks the level and the page's children up in other, one
+// lookup each.
+func (h *Handlers) addBefore(level *BrowseLevel, other *indexread.Index, opts browseViewOptions) error {
+	level.Before = &client.BrowseBefore{InventoryID: string(opts.compareWith), Coverage: indexCoverage(other), NoStorageClass: other.NoStorageClass()}
+	level.ChildrenBefore = make([]*client.Amount, len(level.Children))
+	var buf []indexread.TierBreakdown
+	held := func(prefix string) *client.Amount {
+		pos, ok := other.Lookup(prefix)
+		if !ok {
+			return nil
+		}
+		buf = other.AppendTierBreakdown(buf[:0], pos)
+		a := h.amount(other.Stats(pos), buf)
+
+		return &a
+	}
+	level.Before.Prefix = held(level.Prefix)
+	if pos, ok := other.Lookup(level.Prefix); ok && opts.direct {
+		direct, err := h.levels.DirectObjects(other, pos)
+		if err != nil {
+			return fmt.Errorf("direct objects: %w", err)
+		}
+		level.Before.Direct = new(h.directJSON(direct))
+	}
+	for i := range level.Children {
+		level.ChildrenBefore[i] = held(level.Children[i].Prefix)
+	}
+
+	return nil
+}
+
 // BrowseLevelAPI returns the same data the Browse page renders, in
 // JSON form. Accepts the same query parameters as the page: inventory_id,
-// prefix, sort, dir, page, page_size, and direct=true for the objects in
-// no child. Returns 400 on missing inventory_id,
+// prefix, sort, dir, page, page_size, direct=true for the objects in no
+// child, and compare_with, another run whose numbers are given beside.
+// Returns 400 on missing inventory_id,
 // 404 when the inventory isn't registered, 409 when not loaded.
 func (h *Handlers) BrowseLevelAPI(w http.ResponseWriter, r *http.Request) {
 	opts := parseBrowseOptions(r.URL.Query())
@@ -504,13 +579,13 @@ func (h *Handlers) BrowseLevelAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var level BrowseLevel
-	err := h.manager.WithIndex(opts.inventoryID, func(idx *indexread.Index) error {
-		var err error
-		level, err = h.buildBrowseLevel(idx, opts)
+	if opts.compareWith != "" && !sameConfig(opts.inventoryID, opts.compareWith) {
+		WriteJSONError(w, http.StatusBadRequest, "inventory_id and compare_with must belong to the same inventory configuration")
 
-		return err
-	})
+		return
+	}
+
+	level, err := h.readBrowseLevel(r.Context(), opts)
 	if err != nil {
 		respondManagerError(w, r, err, "browse level", WriteJSONError)
 
@@ -531,24 +606,31 @@ func (h *Handlers) BrowseLevelAPI(w http.ResponseWriter, r *http.Request) {
 			NoStorageClass: level.NoStorageClass,
 			TierBreakdown:  level.TierBreakdown,
 			CostEstimate:   level.CostEstimate,
+			Noncurrent:     level.Noncurrent,
 		},
+		Coverage:    level.Coverage,
+		Before:      level.Before,
 		Breadcrumbs: breadcrumbsJSON(inventory.Breadcrumbs(level.Prefix)),
 		Pagination:  paginationFromBrowse(level.Pagination, level.TotalChildren),
 	}
 	if d := level.Direct; d != nil {
-		resp.Direct = &client.DirectObjects{ObjectCount: d.ObjectCount, TotalBytes: d.TotalBytes, MonthlyCostMicrodollars: d.MonthlyCostMicrodollars}
+		resp.Direct = &client.Amount{ObjectCount: d.ObjectCount, TotalBytes: d.TotalBytes, MonthlyCostMicrodollars: d.MonthlyCostMicrodollars}
 	}
 	resp.Children = make([]client.BrowseChild, 0, len(level.Children))
 	for i := range level.Children {
 		c := &level.Children[i]
-		resp.Children = append(resp.Children, client.BrowseChild{
+		child := client.BrowseChild{
 			Segment:                 c.Segment,
 			Prefix:                  c.Prefix,
 			ObjectCount:             c.ObjectCount,
 			TotalBytes:              c.TotalBytes,
 			MonthlyCostMicrodollars: c.MonthlyCostMicrodollars,
 			HasChildren:             c.HasChildren,
-		})
+		}
+		if level.Before != nil {
+			child.Before = level.ChildrenBefore[i]
+		}
+		resp.Children = append(resp.Children, child)
 	}
 	WriteJSON(w, http.StatusOK, resp)
 }

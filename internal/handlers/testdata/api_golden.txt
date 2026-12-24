@@ -1,6 +1,6 @@
 GET /api/configurations
 200 application/json
-{"configurations":[{"source_bucket":"src","inventory_name":"inv","runs":[{"id":"src/inv/2026-10-27T03-00Z","run":"2026-10-27T03-00Z","state":"not_loaded","manifest_key":"src/inv/2026-10-27T03-00Z/manifest.json","has_tier_data":false},{"id":"src/inv/2026-10-26T03-00Z","run":"2026-10-26T03-00Z","state":"loaded","loaded_at":<volatile>,"manifest_key":"src/inv/2026-10-26T03-00Z/manifest.json","node_count":3,"cache_bytes":388,"has_tier_data":true},{"id":"src/inv/2026-10-25T03-00Z","run":"2026-10-25T03-00Z","state":"not_loaded","manifest_key":"src/inv/2026-10-25T03-00Z/manifest.json","has_tier_data":false},{"id":"src/inv/2026-10-24T03-00Z","run":"2026-10-24T03-00Z","state":"not_loaded","error":"boom","manifest_key":"src/inv/2026-10-24T03-00Z/manifest.json","has_tier_data":false},{"id":"src/inv/2026-10-23T03-00Z","run":"2026-10-23T03-00Z","state":"loaded","loaded_at":<volatile>,"manifest_key":"src/inv/2026-10-23T03-00Z/manifest.json","node_count":2,"cache_bytes":369,"has_tier_data":true},{"id":"src/inv/2026-10-22T03-00Z","run":"2026-10-22T03-00Z","state":"not_loaded","manifest_key":"src/inv/2026-10-22T03-00Z/manifest.json","has_tier_data":false}]}],"discovery_enabled":true}
+{"configurations":[{"source_bucket":"src","inventory_name":"inv","runs":[{"id":"src/inv/2026-10-27T03-00Z","run":"2026-10-27T03-00Z","state":"not_loaded","manifest_key":"src/inv/2026-10-27T03-00Z/manifest.json","has_tier_data":false},{"id":"src/inv/2026-10-26T03-00Z","run":"2026-10-26T03-00Z","state":"loaded","loaded_at":<volatile>,"manifest_key":"src/inv/2026-10-26T03-00Z/manifest.json","node_count":3,"cache_bytes":388,"has_tier_data":true,"totals":{"object_count":2,"total_bytes":3221225472,"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"2","bytes_human":"3.00 GiB","object_count":2,"bytes":3221225472}],"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":69000},"per_tier_formatted":{"STANDARD":"$0.07"},"total_formatted":"$0.07","total_microdollars":69000}}},{"id":"src/inv/2026-10-25T03-00Z","run":"2026-10-25T03-00Z","state":"not_loaded","manifest_key":"src/inv/2026-10-25T03-00Z/manifest.json","has_tier_data":false},{"id":"src/inv/2026-10-24T03-00Z","run":"2026-10-24T03-00Z","state":"not_loaded","error":"boom","manifest_key":"src/inv/2026-10-24T03-00Z/manifest.json","has_tier_data":false},{"id":"src/inv/2026-10-23T03-00Z","run":"2026-10-23T03-00Z","state":"loaded","loaded_at":<volatile>,"manifest_key":"src/inv/2026-10-23T03-00Z/manifest.json","node_count":2,"cache_bytes":369,"has_tier_data":true,"totals":{"object_count":1,"total_bytes":1073741824,"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 GiB","object_count":1,"bytes":1073741824}],"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":23000},"per_tier_formatted":{"STANDARD":"$0.03"},"total_formatted":"$0.03","total_microdollars":23000}}},{"id":"src/inv/2026-10-22T03-00Z","run":"2026-10-22T03-00Z","state":"not_loaded","manifest_key":"src/inv/2026-10-22T03-00Z/manifest.json","has_tier_data":false}]}],"discovery_enabled":true}
 
 GET /api/discovered
 200 application/json
@@ -8,7 +8,7 @@ GET /api/discovered
 
 GET /api/inventories/src/inv/2026-10-26T03-00Z
 200 application/json
-{"loaded_at":<volatile>,"last_accessed_at":<volatile>,"name":"n","path":<volatile>,"state":"loaded","id":"src/inv/2026-10-26T03-00Z","index_bytes":388,"node_count":3,"max_depth":1,"load_duration_ns":<volatile>,"pinned":true,"has_tier_data":true}
+{"loaded_at":<volatile>,"last_accessed_at":<volatile>,"name":"n","path":<volatile>,"state":"loaded","id":"src/inv/2026-10-26T03-00Z","index_bytes":388,"node_count":3,"max_depth":1,"load_duration_ns":<volatile>,"pinned":true,"has_tier_data":true,"totals":{"object_count":2,"total_bytes":3221225472,"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"2","bytes_human":"3.00 GiB","object_count":2,"bytes":3221225472}],"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":69000},"per_tier_formatted":{"STANDARD":"$0.07"},"total_formatted":"$0.07","total_microdollars":69000}}}
 
 GET /api/inventories/src/inv/2026-10-24T03-00Z
 200 application/json
@@ -20,7 +20,7 @@ GET /api/inventories/nope
 
 GET /api/inventories/src/inv/2026-10-26T03-00Z/stats?prefix=a%2F&show_tiers=true&estimate_cost=true
 200 application/json
-{"cost_estimate":{"per_tier_microdollars":{"STANDARD":23000},"per_tier_formatted":{"STANDARD":"$0.03"},"total_formatted":"$0.03","total_microdollars":23000},"prefix":"a/","object_count_human":"1","total_bytes_human":"1.00 GiB","tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 GiB","object_count":1,"bytes":1073741824}],"object_count":1,"total_bytes":1073741824}
+{"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":23000},"per_tier_formatted":{"STANDARD":"$0.03"},"total_formatted":"$0.03","total_microdollars":23000},"prefix":"a/","object_count_human":"1","total_bytes_human":"1.00 GiB","tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 GiB","object_count":1,"bytes":1073741824}],"object_count":1,"total_bytes":1073741824}
 
 GET /api/inventories/src/inv/2026-10-26T03-00Z/stats?prefix=
 200 application/json
@@ -36,7 +36,7 @@ GET /api/inventories/src/inv/2026-10-24T03-00Z/stats?prefix=
 
 GET /api/stats?inventory_id=src%2Finv%2F2026-10-26T03-00Z&prefix=&estimate_cost=true
 200 application/json
-{"cost_estimate":{"total_formatted":"$0.07","total_microdollars":69000},"prefix":"","object_count_human":"2","total_bytes_human":"3.00 GiB","object_count":2,"total_bytes":3221225472}
+{"cost_estimate":{"price_table":"us-east-1 list prices, 2025","total_formatted":"$0.07","total_microdollars":69000},"prefix":"","object_count_human":"2","total_bytes_human":"3.00 GiB","object_count":2,"total_bytes":3221225472}
 
 GET /api/stats?inventory_id=src%2Finv%2F2026-10-26T03-00Z
 400 application/json
@@ -68,11 +68,11 @@ GET /api/top?inventory_id=src%2Finv%2F2026-10-26T03-00Z&by=name
 
 POST /api/inventories/src/inv/2026-10-26T03-00Z/stats:batch
 200 application/json
-{"inventory_id":"src/inv/2026-10-26T03-00Z","rows":[{"prefix":"a/","found":true,"object_count":1,"total_bytes":1073741824,"object_count_human":"1","total_bytes_human":"1.00 GiB","tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 GiB","object_count":1,"bytes":1073741824}],"cost_estimate":{"per_tier_microdollars":{"STANDARD":23000},"per_tier_formatted":{"STANDARD":"$0.03"},"total_formatted":"$0.03","total_microdollars":23000}},{"prefix":"zzz/","found":false},{"prefix":"","found":true,"object_count":2,"total_bytes":3221225472,"object_count_human":"2","total_bytes_human":"3.00 GiB","tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"2","bytes_human":"3.00 GiB","object_count":2,"bytes":3221225472}],"cost_estimate":{"per_tier_microdollars":{"STANDARD":69000},"per_tier_formatted":{"STANDARD":"$0.07"},"total_formatted":"$0.07","total_microdollars":69000}}]}
+{"inventory_id":"src/inv/2026-10-26T03-00Z","rows":[{"prefix":"a/","found":true,"object_count":1,"total_bytes":1073741824,"object_count_human":"1","total_bytes_human":"1.00 GiB","tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 GiB","object_count":1,"bytes":1073741824}],"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":23000},"per_tier_formatted":{"STANDARD":"$0.03"},"total_formatted":"$0.03","total_microdollars":23000}},{"prefix":"zzz/","found":false},{"prefix":"","found":true,"object_count":2,"total_bytes":3221225472,"object_count_human":"2","total_bytes_human":"3.00 GiB","tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"2","bytes_human":"3.00 GiB","object_count":2,"bytes":3221225472}],"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":69000},"per_tier_formatted":{"STANDARD":"$0.07"},"total_formatted":"$0.07","total_microdollars":69000}}]}
 
 POST /api/inventories/src/inv/2026-10-26T03-00Z/stats:batch
 200 application/json
-{"inventory_id":"src/inv/2026-10-26T03-00Z","rows":[{"prefix":"a/","found":true,"object_count":1,"total_bytes":1073741824,"object_count_human":"1","total_bytes_human":"1.00 GiB","cost_estimate":{"total_formatted":"$0.03","total_microdollars":23000}}]}
+{"inventory_id":"src/inv/2026-10-26T03-00Z","rows":[{"prefix":"a/","found":true,"object_count":1,"total_bytes":1073741824,"object_count_human":"1","total_bytes_human":"1.00 GiB","cost_estimate":{"price_table":"us-east-1 list prices, 2025","total_formatted":"$0.03","total_microdollars":23000}}]}
 
 POST /api/inventories/src/inv/2026-10-26T03-00Z/stats:batch
 400 application/json
@@ -80,11 +80,11 @@ POST /api/inventories/src/inv/2026-10-26T03-00Z/stats:batch
 
 GET /api/browse?inventory_id=src%2Finv%2F2026-10-26T03-00Z&sort=cost
 200 application/json
-{"stats":{"cost_estimate":{"per_tier_microdollars":{"STANDARD":69000},"per_tier_formatted":{"STANDARD":"$0.07"},"total_formatted":"$0.07","total_microdollars":69000},"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"2","bytes_human":"3.00 GiB","object_count":2,"bytes":3221225472}],"object_count":2,"total_bytes":3221225472,"has_tier_data":true},"inventory_id":"src/inv/2026-10-26T03-00Z","prefix":"","sort":"cost","dir":"desc","breadcrumbs":[{"label":"Root","prefix":""}],"children":[{"segment":"b","prefix":"b/","object_count":1,"total_bytes":2147483648,"monthly_cost_microdollars":46000,"has_children":false},{"segment":"a","prefix":"a/","object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000,"has_children":false}],"pagination":{"page":1,"page_size":100,"pages":1,"total":2},"total_children":2}
+{"stats":{"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":69000},"per_tier_formatted":{"STANDARD":"$0.07"},"total_formatted":"$0.07","total_microdollars":69000},"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"2","bytes_human":"3.00 GiB","object_count":2,"bytes":3221225472}],"object_count":2,"total_bytes":3221225472,"has_tier_data":true},"inventory_id":"src/inv/2026-10-26T03-00Z","prefix":"","sort":"cost","dir":"desc","breadcrumbs":[{"label":"Root","prefix":""}],"children":[{"segment":"b","prefix":"b/","object_count":1,"total_bytes":2147483648,"monthly_cost_microdollars":46000,"has_children":false},{"segment":"a","prefix":"a/","object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000,"has_children":false}],"pagination":{"page":1,"page_size":100,"pages":1,"total":2},"total_children":2}
 
 GET /api/browse?inventory_id=src%2Finv%2F2026-10-26T03-00Z&prefix=a%2F&page_size=1&direct=true
 200 application/json
-{"stats":{"cost_estimate":{"per_tier_microdollars":{"STANDARD":23000},"per_tier_formatted":{"STANDARD":"$0.03"},"total_formatted":"$0.03","total_microdollars":23000},"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 GiB","object_count":1,"bytes":1073741824}],"object_count":1,"total_bytes":1073741824,"has_tier_data":true},"direct":{"object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000},"inventory_id":"src/inv/2026-10-26T03-00Z","prefix":"a/","sort":"size","dir":"desc","breadcrumbs":[{"label":"Root","prefix":""},{"label":"a","prefix":"a/"}],"children":[],"pagination":{"page":1,"page_size":1,"pages":0,"total":0},"total_children":0}
+{"stats":{"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":23000},"per_tier_formatted":{"STANDARD":"$0.03"},"total_formatted":"$0.03","total_microdollars":23000},"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 GiB","object_count":1,"bytes":1073741824}],"object_count":1,"total_bytes":1073741824,"has_tier_data":true},"direct":{"object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000},"inventory_id":"src/inv/2026-10-26T03-00Z","prefix":"a/","sort":"size","dir":"desc","breadcrumbs":[{"label":"Root","prefix":""},{"label":"a","prefix":"a/"}],"children":[],"pagination":{"page":1,"page_size":1,"pages":0,"total":0},"total_children":0}
 
 GET /api/browse?inventory_id=src%2Finv%2F2026-10-26T03-00Z&prefix=zzz%2F
 200 application/json
@@ -110,6 +110,50 @@ GET /api/compare?from=src%2Finv%2F2026-10-23T03-00Z
 400 application/json
 {"error":"from and to are required"}
 
+GET /api/browse?inventory_id=src%2Finv%2F2026-10-26T03-00Z&compare_with=src%2Finv%2F2026-10-23T03-00Z
+200 application/json
+{"stats":{"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":69000},"per_tier_formatted":{"STANDARD":"$0.07"},"total_formatted":"$0.07","total_microdollars":69000},"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"2","bytes_human":"3.00 GiB","object_count":2,"bytes":3221225472}],"object_count":2,"total_bytes":3221225472,"has_tier_data":true},"inventory_id":"src/inv/2026-10-26T03-00Z","prefix":"","sort":"size","dir":"desc","breadcrumbs":[{"label":"Root","prefix":""}],"children":[{"segment":"b","prefix":"b/","object_count":1,"total_bytes":2147483648,"monthly_cost_microdollars":46000,"has_children":false},{"segment":"a","prefix":"a/","object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000,"has_children":false,"before":{"object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000}}],"pagination":{"page":1,"page_size":100,"pages":1,"total":2},"total_children":2,"before":{"inventory_id":"src/inv/2026-10-23T03-00Z","prefix":{"object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000}}}
+
+GET /api/browse?inventory_id=src%2Finv%2F2026-10-26T03-00Z&compare_with=other%2Finv%2Fr
+400 application/json
+{"error":"inventory_id and compare_with must belong to the same inventory configuration"}
+
+GET /api/space?inventory_id=src%2Finv%2F2026-10-26T03-00Z
+200 application/json
+{"inventory_id":"src/inv/2026-10-26T03-00Z","prefix":"","parts":[{"prefix":"b/","own":{"object_count":1,"total_bytes":2147483648,"monthly_cost_microdollars":46000},"object_count":1,"total_bytes":2147483648,"has_children":false},{"prefix":"a/","own":{"object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000},"object_count":1,"total_bytes":1073741824,"has_children":false}],"total":{"object_count":2,"total_bytes":3221225472,"monthly_cost_microdollars":69000},"rest":{"object_count":0,"total_bytes":0},"min_bytes":161061274,"all_direct":true}
+
+GET /api/space?inventory_id=src%2Finv%2F2026-10-26T03-00Z&prefix=zzz%2F
+404 application/json
+{"error":"prefix not found"}
+
+GET /api/space?inventory_id=src%2Finv%2F2026-10-26T03-00Z&limit=0
+400 application/json
+{"error":"invalid query param: limit"}
+
+GET /api/space
+400 application/json
+{"error":"inventory_id is required"}
+
+GET /api/changes?from=src%2Finv%2F2026-10-23T03-00Z&to=src%2Finv%2F2026-10-26T03-00Z
+200 application/json
+{"prefix":"","parts":[{"prefix":"b/","status":"added","own":{"from":{"object_count":0,"total_bytes":0},"to":{"object_count":1,"total_bytes":2147483648,"monthly_cost_microdollars":46000}},"bytes_from":0,"bytes_to":2147483648}],"from":{"inventory_id":"src/inv/2026-10-23T03-00Z","found":true,"stats":{"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":23000},"per_tier_formatted":{"STANDARD":"$0.03"},"total_formatted":"$0.03","total_microdollars":23000},"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 GiB","object_count":1,"bytes":1073741824}],"object_count":1,"total_bytes":1073741824,"has_tier_data":true}},"to":{"inventory_id":"src/inv/2026-10-26T03-00Z","found":true,"stats":{"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":69000},"per_tier_formatted":{"STANDARD":"$0.07"},"total_formatted":"$0.07","total_microdollars":69000},"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"2","bytes_human":"3.00 GiB","object_count":2,"bytes":3221225472}],"object_count":2,"total_bytes":3221225472,"has_tier_data":true}},"rest":{"from":{"object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000},"to":{"object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000}},"min_bytes":107374183,"has_cost":true,"all_direct":true}
+
+GET /api/changes?from=src%2Finv%2F2026-10-23T03-00Z&to=src%2Finv%2F2026-10-26T03-00Z&prefix=zzz%2F
+404 application/json
+{"error":"prefix not found"}
+
+GET /api/changes?from=src%2Finv%2F2026-10-23T03-00Z&to=src%2Finv%2F2026-10-24T03-00Z
+409 application/json
+{"error":"inventory not loaded"}
+
+GET /api/changes?from=src%2Finv%2F2026-10-23T03-00Z&to=other%2Finv%2Fr
+400 application/json
+{"error":"from and to must belong to the same inventory configuration"}
+
+GET /api/changes?from=src%2Finv%2F2026-10-23T03-00Z
+400 application/json
+{"error":"from and to are required"}
+
 GET /api/disk-budget
 200 application/json
 {"cap_bytes":0,"used_bytes":757,"reserved_bytes":0,"headroom_bytes":0,"available_bytes":0}
@@ -132,7 +176,7 @@ POST /api/inventories
 
 POST /api/inventories/plain/load
 200 application/json
-{"loaded_at":<volatile>,"last_accessed_at":<volatile>,"name":"Plain","path":<volatile>,"state":"loaded","id":"plain","index_bytes":367,"node_count":2,"max_depth":1,"load_duration_ns":<volatile>,"pinned":true,"has_tier_data":true}
+{"loaded_at":<volatile>,"last_accessed_at":<volatile>,"name":"Plain","path":<volatile>,"state":"loaded","id":"plain","index_bytes":367,"node_count":2,"max_depth":1,"load_duration_ns":<volatile>,"pinned":true,"has_tier_data":true,"totals":{"object_count":1,"total_bytes":1048576,"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 MiB","object_count":1,"bytes":1048576}],"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":22},"per_tier_formatted":{"STANDARD":"\u003c$0.01"},"total_formatted":"\u003c$0.01","total_microdollars":22}}}
 
 POST /api/inventories/plain/load
 409 application/json
@@ -148,11 +192,11 @@ POST /api/inventories/nope/pin
 
 GET /api/inventories/plain
 200 application/json
-{"loaded_at":<volatile>,"last_accessed_at":<volatile>,"name":"Plain","path":<volatile>,"state":"loaded","id":"plain","index_bytes":367,"node_count":2,"max_depth":1,"load_duration_ns":<volatile>,"pinned":true,"has_tier_data":true}
+{"loaded_at":<volatile>,"last_accessed_at":<volatile>,"name":"Plain","path":<volatile>,"state":"loaded","id":"plain","index_bytes":367,"node_count":2,"max_depth":1,"load_duration_ns":<volatile>,"pinned":true,"has_tier_data":true,"totals":{"object_count":1,"total_bytes":1048576,"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 MiB","object_count":1,"bytes":1048576}],"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":22},"per_tier_formatted":{"STANDARD":"\u003c$0.01"},"total_formatted":"\u003c$0.01","total_microdollars":22}}}
 
 POST /api/inventories/plain/unload
 200 application/json
-{"last_accessed_at":<volatile>,"user_unloaded_at":<volatile>,"name":"Plain","path":<volatile>,"state":"not_loaded","id":"plain","pinned":false,"has_tier_data":true}
+{"last_accessed_at":<volatile>,"user_unloaded_at":<volatile>,"name":"Plain","path":<volatile>,"state":"not_loaded","id":"plain","pinned":false,"has_tier_data":true,"totals":{"object_count":1,"total_bytes":1048576,"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 MiB","object_count":1,"bytes":1048576}],"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":22},"per_tier_formatted":{"STANDARD":"\u003c$0.01"},"total_formatted":"\u003c$0.01","total_microdollars":22}}}
 
 DELETE /api/inventories/plain
 200 application/json

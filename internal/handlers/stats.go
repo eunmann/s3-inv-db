@@ -25,6 +25,9 @@ func assembleTierStats(breakdown []format.TierBreakdown) []client.TierStats {
 			ObjectCountHuman: humanfmt.CountUint64(tb.ObjectCount),
 			Bytes:            tb.Bytes,
 			BytesHuman:       humanfmt.BytesUint64(tb.Bytes),
+
+			NoncurrentObjectCount: tb.NoncurrentCount,
+			NoncurrentBytes:       tb.NoncurrentBytes,
 		}
 	}
 
@@ -41,6 +44,7 @@ func (h *Handlers) computeCostEstimate(breakdown []format.TierBreakdown, include
 	}
 	cost := pricing.ComputeMonthlyCost(breakdown, h.priceTable)
 	est := &client.CostEstimate{
+		PriceTable:                  h.priceTable.Name,
 		TotalMicrodollars:           cost.TotalMicrodollars,
 		TotalFormatted:              pricing.FormatCost(cost.TotalMicrodollars),
 		UnpricedTiers:               cost.Unpriced,
@@ -237,6 +241,7 @@ func (h *Handlers) buildStatsResponse(idx *indexread.Index, prefix string, showT
 	}
 
 	resp.NoStorageClass = (showTiers || estimateCost) && idx.NoStorageClass()
+	resp.Noncurrent = h.noncurrentAt(idx, pos)
 	if showTiers && idx.HasTierData() {
 		breakdown := idx.TierBreakdown(pos)
 		resp.TierBreakdown = assembleTierStats(breakdown)

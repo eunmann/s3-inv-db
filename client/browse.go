@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // BrowseQuery selects one page of a prefix's children in one run. Sort
@@ -15,6 +16,9 @@ type BrowseQuery struct {
 	Prefix      string
 	Sort        string
 	Dir         string
+	// CompareWith is another loaded run of the same configuration whose
+	// numbers are given beside this one's.
+	CompareWith string
 	Page        int
 	PageSize    int
 	// Direct asks for the objects in none of the prefix's children, which
@@ -28,6 +32,9 @@ func (q BrowseQuery) values() url.Values {
 	if q.Direct {
 		v.Set("direct", "true")
 	}
+	if q.CompareWith != "" {
+		v.Set("compare_with", q.CompareWith)
+	}
 
 	return v
 }
@@ -37,22 +44,55 @@ type BrowseResponse struct {
 	Stats BrowseStats `json:"stats"`
 	// Direct is set when BrowseQuery.Direct is; with every child the
 	// objects add up to Stats.
-	Direct        *DirectObjects `json:"direct,omitempty"`
-	InventoryID   string         `json:"inventory_id"`
-	Prefix        string         `json:"prefix"`
-	Sort          string         `json:"sort"`
-	Dir           string         `json:"dir"`
-	Breadcrumbs   []Breadcrumb   `json:"breadcrumbs"`
-	Children      []BrowseChild  `json:"children"`
-	Pagination    Pagination     `json:"pagination"`
-	TotalChildren int            `json:"total_children"`
+	Direct        *Amount       `json:"direct,omitempty"`
+	InventoryID   string        `json:"inventory_id"`
+	Prefix        string        `json:"prefix"`
+	Sort          string        `json:"sort"`
+	Dir           string        `json:"dir"`
+	Breadcrumbs   []Breadcrumb  `json:"breadcrumbs"`
+	Children      []BrowseChild `json:"children"`
+	Pagination    Pagination    `json:"pagination"`
+	TotalChildren int           `json:"total_children"`
 	// NotFound is set when the run has no such prefix.
 	NotFound bool `json:"not_found,omitempty"`
+	// Coverage is what the run's inventory covers.
+	Coverage *Coverage `json:"coverage,omitempty"`
+	// Before is the run asked for in CompareWith.
+	Before *BrowseBefore `json:"before,omitempty"`
 }
 
-// DirectObjects is the objects directly at a prefix: in none of its
-// child prefixes.
-type DirectObjects struct {
+// BrowseBefore is the browsed prefix in the run it is compared with. The
+// children are only those of the browsed run: Changes and Compare list
+// what is gone.
+type BrowseBefore struct {
+	InventoryID string `json:"inventory_id"`
+	// Prefix is nil when that run has no such prefix.
+	Prefix *Amount `json:"prefix,omitempty"`
+	// Direct is set when BrowseQuery.Direct is and that run has the prefix.
+	Direct *Amount `json:"direct,omitempty"`
+	// Coverage is what that run's inventory covers.
+	Coverage *Coverage `json:"coverage,omitempty"`
+	// NoStorageClass is as in BrowseStats.
+	NoStorageClass bool `json:"no_storage_class,omitempty"`
+}
+
+// Coverage is what a run's inventory covers. No inventory covers
+// incomplete multipart uploads, requests or data transfer.
+type Coverage struct {
+	// ScannedAt is when S3 made the inventory; zero when it doesn't say.
+	ScannedAt time.Time `json:"scanned_at,omitzero"`
+	// AllVersions says noncurrent versions are counted, not only current
+	// objects.
+	AllVersions bool `json:"all_versions"`
+	// MissingColumns are the inventory fields the numbers would use and
+	// the inventory lacks: "StorageClass", "IntelligentTieringAccessTier",
+	// and "IsLatest" when it lists all versions.
+	MissingColumns []string `json:"missing_columns,omitempty"`
+}
+
+// Amount is some objects, their bytes and what storing them costs a
+// month, in microdollars; the cost is 0 when unknown.
+type Amount struct {
 	ObjectCount             uint64 `json:"object_count"`
 	TotalBytes              uint64 `json:"total_bytes"`
 	MonthlyCostMicrodollars uint64 `json:"monthly_cost_microdollars,omitempty"`
@@ -74,6 +114,9 @@ type BrowseStats struct {
 	// NoStorageClass is set when the inventory has no StorageClass
 	// column: its storage classes and costs are unknown.
 	NoStorageClass bool `json:"no_storage_class,omitempty"`
+	// Noncurrent is the noncurrent versions among the objects; nil when
+	// the inventory doesn't say which they are.
+	Noncurrent *Amount `json:"noncurrent,omitempty"`
 }
 
 // BrowseChild is one child prefix.
@@ -84,6 +127,9 @@ type BrowseChild struct {
 	TotalBytes              uint64 `json:"total_bytes"`
 	MonthlyCostMicrodollars uint64 `json:"monthly_cost_microdollars,omitempty"`
 	HasChildren             bool   `json:"has_children"`
+	// Before is the child in the run of CompareWith, nil when that run
+	// lacks it.
+	Before *Amount `json:"before,omitempty"`
 }
 
 // Pagination is the page shown of Total children.
@@ -146,8 +192,8 @@ type CompareResponse struct {
 	Self        CompareSelf    `json:"self"`
 	// DirectFrom and DirectTo are each side's objects directly at the
 	// prefix.
-	DirectFrom    DirectObjects       `json:"direct_from"`
-	DirectTo      DirectObjects       `json:"direct_to"`
+	DirectFrom    Amount              `json:"direct_from"`
+	DirectTo      Amount              `json:"direct_to"`
 	StatusCounts  CompareStatusCounts `json:"status_counts"`
 	Pagination    Pagination          `json:"pagination"`
 	TotalChildren int                 `json:"total_children"`
