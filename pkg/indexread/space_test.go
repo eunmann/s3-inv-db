@@ -1,0 +1,431 @@
+package indexread_test
+
+import (
+	"cmp"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/eunmann/s3-inv-db/pkg/indexread"
+	"github.com/eunmann/s3-inv-db/pkg/tiers"
+	gocmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+)
+
+// The space tests check SplitSpace and SplitChanges against the
+// definition worked out over every prefix of the plain object list,
+// never the index.
+
+// scanNode is a prefix as a direct scan of the objects gives it.
+type scanNode struct {
+	stats indexread.Stats
+	tiers map[tiers.ID]indexread.Stats
+	kids  map[string]bool
+}
+
+type scan map[string]*scanNode
+
+func scanObjects(objects []testObject) scan {
+	s := scan{}
+	node := func(p string) *scanNode {
+		n := s[p]
+		if n == nil {
+			n = &scanNode{tiers: map[tiers.ID]indexread.Stats{}, kids: map[string]bool{}}
+			s[p] = n
+		}
+
+		return n
+	}
+	node("")
+	for _, o := range objects {
+		parent := ""
+		for i := 0; ; {
+			n := node(parent)
+			n.stats.ObjectCount++
+			n.stats.TotalBytes += o.Size
+			t := n.tiers[o.TierID]
+			t.ObjectCount++
+			t.TotalBytes += o.Size
+			n.tiers[o.TierID] = t
+			slash := strings.IndexByte(o.Key[i:], '/')
+			if slash < 0 {
+				break
+			}
+			i += slash + 1
+			n.kids[o.Key[:i]] = true
+			parent = o.Key[:i]
+		}
+	}
+
+	return s
+}
+
+// scanPart is a part of the split by its definition.
+type scanPart struct {
+	prefix        string
+	before, after ownScan
+	moved         uint64
+}
+
+// scanSplit is a whole split: its parts, largest first, what is left at
+// the root, and the least a part moved.
+type scanSplit struct {
+	parts    []scanPart
+	rest     scanPart
+	minBytes uint64
+}
+
+// ownScan is what a prefix holds on one side less the parts below it.
+type ownScan struct {
+	stats indexread.Stats
+	tiers map[tiers.ID]indexread.Stats
+}
+
+func (o *ownScan) add(p ownScan) {
+	o.stats.ObjectCount += p.stats.ObjectCount
+	o.stats.TotalBytes += p.stats.TotalBytes
+	for id, t := range p.tiers {
+		if o.tiers == nil {
+			o.tiers = map[tiers.ID]indexread.Stats{}
+		}
+		h := o.tiers[id]
+		h.ObjectCount += t.ObjectCount
+		h.TotalBytes += t.TotalBytes
+		o.tiers[id] = h
+	}
+}
+
+func (s scan) less(prefix string, below ownScan) ownScan {
+	n := s[prefix]
+	if n == nil {
+		return ownScan{}
+	}
+	out := ownScan{stats: indexread.Stats{
+		ObjectCount: n.stats.ObjectCount - below.stats.ObjectCount,
+		TotalBytes:  n.stats.TotalBytes - below.stats.TotalBytes,
+	}, tiers: map[tiers.ID]indexread.Stats{}}
+	for id, t := range n.tiers {
+		b := below.tiers[id]
+		t.ObjectCount -= b.ObjectCount
+		t.TotalBytes -= b.TotalBytes
+		if t != (indexread.Stats{}) {
+			out.tiers[id] = t
+		}
+	}
+
+	return out
+}
+
+// splitScan visits every prefix under root on either side, bottom up,
+// and returns those whose own bytes differ by at least minBytes, largest
+// first, and what is left at root.
+func splitScan(before, after scan, root string, minBytes uint64) scanSplit {
+	out := scanSplit{minBytes: minBytes}
+	var visit func(prefix string) (ownScan, ownScan)
+	visit = func(prefix string) (ownScan, ownScan) {
+		var belowA, belowB ownScan
+		kids := map[string]bool{}
+		for _, s := range []scan{before, after} {
+			if n := s[prefix]; n != nil {
+				for k := range n.kids {
+					kids[k] = true
+				}
+			}
+		}
+		for k := range kids {
+			a, b := visit(k)
+			belowA.add(a)
+			belowB.add(b)
+		}
+		p := scanPart{prefix: prefix, before: before.less(prefix, belowA), after: after.less(prefix, belowB)}
+		x, y := p.before.stats.TotalBytes, p.after.stats.TotalBytes
+		p.moved = max(x, y) - min(x, y)
+		if prefix == root {
+			out.rest = p
+
+			return ownScan{}, ownScan{}
+		}
+		if p.moved < minBytes {
+			return belowA, belowB
+		}
+		out.parts = append(out.parts, p)
+
+		return before.less(prefix, ownScan{}), after.less(prefix, ownScan{})
+	}
+	visit(root)
+	slices.SortFunc(out.parts, func(a, b scanPart) int {
+		return cmp.Or(cmp.Compare(b.moved, a.moved), cmp.Compare(a.prefix, b.prefix))
+	})
+
+	return out
+}
+
+func partOf(total, k uint64) uint64 { return max(1, (total+k-1)/k) }
+
+func movedBy(parts []scanPart) uint64 {
+	var sum uint64
+	for _, p := range parts {
+		sum += p.moved
+	}
+
+	return sum
+}
+
+// wantSpace is SplitSpace by its definition.
+func wantSpace(s scan, root string) scanSplit {
+	total := s[root].stats.TotalBytes
+	for _, k := range []uint64{20, 50, 100, 200} {
+		if p := splitScan(nil, s, root, partOf(total, k)); 2*movedBy(p.parts) >= total {
+			return p
+		}
+	}
+
+	return splitScan(nil, s, root, partOf(total, 1000))
+}
+
+// wantChanges is SplitChanges by its definition.
+func wantChanges(before, after scan, root string) scanSplit {
+	var size uint64
+	for _, s := range []scan{before, after} {
+		if n := s[root]; n != nil {
+			size = max(size, n.stats.TotalBytes)
+		}
+	}
+	finest := splitScan(before, after, root, partOf(size, 1000))
+	moved := movedBy(finest.parts) + finest.rest.moved
+	for _, k := range []uint64{20, 50, 100, 200, 1000} {
+		minBytes := partOf(moved, k)
+		if minBytes <= finest.minBytes {
+			break
+		}
+		if p := splitScan(before, after, root, minBytes); 2*movedBy(p.parts) >= moved {
+			return p
+		}
+	}
+
+	return finest
+}
+
+// spaceShapes are object lists whose bytes lie differently in the tree.
+// Each takes a run number: later runs add, remove, grow and shrink.
+var spaceShapes = map[string]func(rng *rand.Rand, run int) []testObject{
+	"random tree": func(rng *rand.Rand, run int) []testObject {
+		return randomTree(rng, 1500, 6, 4, run, func() uint64 { return rng.Uint64N(1 << 30) })
+	},
+	"heavy tail": func(rng *rand.Rand, run int) []testObject {
+		return randomTree(rng, 1500, 9, 3, run, func() uint64 { return rng.Uint64N(1<<40) >> rng.UintN(40) })
+	},
+	"equal sizes": func(rng *rand.Rand, run int) []testObject {
+		return randomTree(rng, 1000, 4, 5, run, func() uint64 { return 1000 })
+	},
+	"mostly empty objects": func(rng *rand.Rand, run int) []testObject {
+		return randomTree(rng, 600, 5, 4, run, func() uint64 {
+			return uint64(max(0, rng.IntN(12)-9))
+		})
+	},
+	"no bytes": func(rng *rand.Rand, run int) []testObject {
+		return randomTree(rng, 200, 4, 4, run, func() uint64 { return 0 })
+	},
+	"one wide level": func(rng *rand.Rand, run int) []testObject {
+		// Past 64 blocks of 64, so the search starts above the blocks.
+		var out []testObject
+		for i := range 9000 {
+			size := rng.Uint64N(100)
+			if i%1700 == run*3 {
+				size = 1 << 22
+			}
+			out = append(out, testObject{Key: fmt.Sprintf("wide/k%05d/x", i), Size: size})
+		}
+
+		return append(out, testObject{Key: "other/x", Size: 1 << 20})
+	},
+	"chains": func(rng *rand.Rand, run int) []testObject {
+		out := make([]testObject, 0, 12*(4+run))
+		for i := range 12 {
+			chain := strings.Repeat(fmt.Sprintf("c%d/", i), 1+rng.IntN(60))
+			for j := range 4 + run {
+				out = append(out, testObject{Key: fmt.Sprintf("%sd%d/x", chain, j), Size: rng.Uint64N(1 << 20)})
+			}
+		}
+
+		return out
+	},
+	"one object at the root": func(_ *rand.Rand, run int) []testObject {
+		return []testObject{{Key: "x", Size: uint64(1 + run)}}
+	},
+}
+
+// randomTree is n objects in directories of up to depth levels, each
+// level one of fan names; a later run drops some and renames others.
+func randomTree(rng *rand.Rand, n, depth, fan, run int, size func() uint64) []testObject {
+	ids := []tiers.ID{tiers.Standard, tiers.StandardIA, tiers.GlacierFR, tiers.DeepArchive}
+	out := make([]testObject, 0, n)
+	for i := range n {
+		var key strings.Builder
+		for range rng.IntN(depth + 1) {
+			// Names share prefixes and sort around the slash.
+			fmt.Fprintf(&key, "%s/", []string{"a", "a-b", "a.b", "a0", "b", "c c"}[min(rng.IntN(fan), rng.IntN(fan))])
+		}
+		fmt.Fprintf(&key, "o%d", i)
+		o := testObject{Key: key.String(), Size: size(), TierID: ids[rng.IntN(len(ids))]}
+		if run > 0 && rng.IntN(4) == 0 {
+			continue
+		}
+		out = append(out, o)
+	}
+
+	return append(out, testObject{Key: "o", Size: size()})
+}
+
+func openObjects(t *testing.T, objects []testObject) *indexread.Index {
+	t.Helper()
+	dir := setupTestIndex(t)
+	if err := buildIndexWithTiers(t, dir, objects); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := indexread.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+
+	return idx
+}
+
+// samplePrefixes is the root and some prefixes of either scan, sorted.
+func samplePrefixes(rng *rand.Rand, n int, scans ...scan) []string {
+	seen := map[string]bool{"": true}
+	for _, s := range scans {
+		for p := range s {
+			seen[p] = true
+		}
+	}
+	all := make([]string, 0, len(seen))
+	for p := range seen {
+		all = append(all, p)
+	}
+	slices.Sort(all)
+	rng.Shuffle(len(all)-1, func(i, j int) { all[i+1], all[j+1] = all[j+1], all[i+1] })
+
+	return all[:min(n, len(all))]
+}
+
+func tierList(m map[tiers.ID]indexread.Stats) []indexread.TierBreakdown {
+	var out []indexread.TierBreakdown
+	for _, info := range tiers.AllTiers() {
+		if s, ok := m[info.ID]; ok {
+			out = append(out, indexread.TierBreakdown{TierID: info.ID, TierName: info.Name, ObjectCount: s.ObjectCount, Bytes: s.TotalBytes})
+		}
+	}
+
+	return out
+}
+
+func TestSplitSpaceMatchesAScan(t *testing.T) {
+	for name, shape := range spaceShapes {
+		for seed := range uint64(4) {
+			t.Run(fmt.Sprintf("%s/%d", name, seed), func(t *testing.T) {
+				rng := rand.New(rand.NewPCG(seed, 5))
+				objects := shape(rng, int(seed%2))
+				idx, s := openObjects(t, objects), scanObjects(objects)
+				for _, root := range samplePrefixes(rng, 25, s) {
+					checkSpace(t, idx, s, root)
+				}
+			})
+		}
+	}
+}
+
+func checkSpace(t *testing.T, idx *indexread.Index, s scan, root string) {
+	t.Helper()
+	pos, ok := idx.Lookup(root)
+	if !ok {
+		t.Fatalf("no prefix %q", root)
+	}
+	got, err := idx.SplitSpace(pos)
+	if err != nil {
+		t.Fatalf("%q: %v", root, err)
+	}
+	total := s[root].stats
+	split := wantSpace(s, root)
+	want := indexread.Space{Total: total, Rest: split.rest.after.stats, RestTiers: tierList(split.rest.after.tiers), MinBytes: split.minBytes}
+	if total.TotalBytes == 0 {
+		want = indexread.Space{Total: total, Rest: total, RestTiers: tierList(s[root].tiers)}
+		split.parts = nil
+	}
+	for _, p := range split.parts {
+		at, _ := idx.Lookup(p.prefix)
+		want.Parts = append(want.Parts, indexread.SpacePart{
+			Pos: at, Own: p.after.stats, OwnTiers: tierList(p.after.tiers), Total: s[p.prefix].stats,
+			Children: uint64(len(s[p.prefix].kids)), Direct: s[root].kids[p.prefix],
+		})
+	}
+	if diff := gocmp.Diff(want, got, cmpopts.IgnoreUnexported(indexread.Space{}), cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("%q (-want +got):\n%s", root, diff)
+	}
+	sum := got.Rest
+	for _, p := range got.Parts {
+		sum.ObjectCount += p.Own.ObjectCount
+		sum.TotalBytes += p.Own.TotalBytes
+	}
+	if sum != got.Total {
+		t.Fatalf("%q: parts and rest add up to %+v, the prefix holds %+v", root, sum, got.Total)
+	}
+}
+
+func TestSplitChangesMatchesAScan(t *testing.T) {
+	for name, shape := range spaceShapes {
+		for seed := range uint64(4) {
+			t.Run(fmt.Sprintf("%s/%d", name, seed), func(t *testing.T) {
+				rng := rand.New(rand.NewPCG(seed, 9))
+				// The same seed lays both runs out alike; the later one
+				// then drops and moves some.
+				objectsA := shape(rand.New(rand.NewPCG(seed, 5)), 0)
+				objectsB := shape(rand.New(rand.NewPCG(seed+seed%2, 5)), 1)
+				a, b := openObjects(t, objectsA), openObjects(t, objectsB)
+				sa, sb := scanObjects(objectsA), scanObjects(objectsB)
+				for _, root := range append(samplePrefixes(rng, 25, sa, sb), "not/there/") {
+					checkChanges(t, a, b, sa, sb, root)
+				}
+				checkChanges(t, a, a, sa, sa, "")
+			})
+		}
+	}
+}
+
+func checkChanges(t *testing.T, a, b *indexread.Index, sa, sb scan, root string) {
+	t.Helper()
+	got, err := indexread.SplitChanges(a, b, root)
+	if err != nil {
+		t.Fatalf("%q: %v", root, err)
+	}
+	split := wantChanges(sa, sb, root)
+	stats := func(s scan, p string) (indexread.Stats, bool) {
+		if n := s[p]; n != nil {
+			return n.stats, true
+		}
+
+		return indexread.Stats{}, false
+	}
+	side := func(o ownScan) indexread.SideOwn {
+		return indexread.SideOwn{Stats: o.stats, Tiers: tierList(o.tiers)}
+	}
+	want := indexread.Changes{RestBefore: side(split.rest.before), RestAfter: side(split.rest.after), MinBytes: split.minBytes}
+	want.Before, want.InBefore = stats(sa, root)
+	want.After, want.InAfter = stats(sb, root)
+	if max(want.Before.TotalBytes, want.After.TotalBytes) == 0 {
+		want.MinBytes = 0
+	}
+	for _, p := range split.parts {
+		c := indexread.ChangePart{Prefix: p.prefix, OwnBefore: side(p.before), OwnAfter: side(p.after)}
+		c.Before, c.InBefore = stats(sa, p.prefix)
+		c.After, c.InAfter = stats(sb, p.prefix)
+		c.Direct = strings.Count(p.prefix[len(root):], "/") == 1
+		want.Parts = append(want.Parts, c)
+	}
+	if diff := gocmp.Diff(want, got, cmpopts.IgnoreUnexported(indexread.Changes{}), cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("%q (-want +got):\n%s", root, diff)
+	}
+}
