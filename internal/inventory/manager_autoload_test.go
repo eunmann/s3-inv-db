@@ -2,42 +2,11 @@ package inventory_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 )
-
-func TestManagerSetPinned(t *testing.T) {
-	m := inventory.NewCatalog(nil)
-	const id = "src/inv/runA"
-	if err := m.Register(t.Context(), id, "n", "p"); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	if info, _ := m.Get(id); info.Pinned {
-		t.Fatal("freshly registered run should not be pinned")
-	}
-	if err := m.SetPinned(t.Context(), id, true); err != nil {
-		t.Fatalf("SetPinned true: %v", err)
-	}
-	if info, _ := m.Get(id); !info.Pinned {
-		t.Error("Pinned not set after SetPinned(true)")
-	}
-	if err := m.SetPinned(t.Context(), id, false); err != nil {
-		t.Fatalf("SetPinned false: %v", err)
-	}
-	if info, _ := m.Get(id); info.Pinned {
-		t.Error("Pinned not cleared after SetPinned(false)")
-	}
-}
-
-func TestManagerSetPinned_NotFound(t *testing.T) {
-	m := inventory.NewCatalog(nil)
-	if err := m.SetPinned(t.Context(), "nope", true); !errors.Is(err, inventory.ErrNotFound) {
-		t.Errorf("SetPinned on unknown id = %v, want inventory.ErrNotFound", err)
-	}
-}
 
 func TestManagerRecordAutoLoadFailure(t *testing.T) {
 	m := inventory.NewCatalog(nil)

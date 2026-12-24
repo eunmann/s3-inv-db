@@ -21,8 +21,8 @@ type NotificationKind string
 
 // Notification kinds.
 const (
-	// NotificationPoll is a failed discovery poll of a configuration.
-	NotificationPoll NotificationKind = "poll"
+	// NotificationListing is a failed listing of the server's source.
+	NotificationListing NotificationKind = "listing"
 	// NotificationLoad is a failed auto-load of a run.
 	NotificationLoad NotificationKind = "load"
 )

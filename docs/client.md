@@ -93,6 +93,9 @@ for _, p := range space.Parts {
 changes, err := c.Changes(ctx, client.ChangesQuery{From: previous.ID, To: newest.ID})
 ```
 
+A prefix spread evenly over very many children has few parts or none;
+`Children` and `LargestChildBytes` say so.
+
 `Inventory` and `Configurations` give each run's `Totals`, also after it
 is unloaded.
 
@@ -106,7 +109,7 @@ apart:
 | Sentinel | Status | For example |
 |---|---|---|
 | `client.ErrNotFound` | 404 | no such inventory, prefix or running job |
-| `client.ErrConflict` | 409 | the inventory is not loaded, or a setting is in the server's config file |
+| `client.ErrConflict` | 409 | the inventory is not loaded, or is loading |
 | `client.ErrTooLarge` | 413 | a `BatchStats` body over the server's limit |
 | `client.ErrTooManyRequests` | 429 | a proxy in front of the server is rate limiting |
 | `client.ErrUnavailable` | 503 | the server has no S3 or index source for a route that needs one |

@@ -80,7 +80,7 @@ func runQuery(args []string) error {
 
 	pos, ok := idx.Lookup(*prefix)
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrPrefixNotFound, *prefix)
+		return prefixNotFound(*prefix, idx)
 	}
 
 	stats := idx.Stats(pos)

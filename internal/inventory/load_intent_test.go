@@ -108,35 +108,3 @@ func TestCatalog_SucceededLoadIntent(t *testing.T) {
 		t.Errorf("auto-load: Pinned = %v, UserUnloadedAt = %v; want unpinned, mark kept", got.Pinned, got.UserUnloadedAt)
 	}
 }
-
-// A pin set while a manual load builds is the user's latest word: the
-// load's outcome, success or failure, doesn't overwrite it.
-func TestCatalog_PinSetDuringManualLoadStands(t *testing.T) {
-	indexDir := buildMinimalIndex(t)
-	for _, fail := range []bool{false, true} {
-		for _, before := range []bool{false, true} {
-			t.Run(fmt.Sprintf("fail=%v/pinned=%v", fail, before), func(t *testing.T) {
-				m := inventory.NewCatalog(nil)
-				defer m.Close()
-				const id = "src/inv/run1"
-				hydrateIntent(t, m, id, before, time.Time{})
-				err := m.LoadWith(t.Context(), id, func(ctx context.Context, _ inventory.Info) (string, error) {
-					if err := m.SetPinned(ctx, id, !before); err != nil {
-						return "", fmt.Errorf("pin: %w", err)
-					}
-					if fail {
-						return "", errFakeLoadFailed
-					}
-
-					return indexDir, nil
-				})
-				if (err != nil) != fail {
-					t.Fatalf("LoadWith = %v, want failure %v", err, fail)
-				}
-				if got, _ := m.Get(id); got.Pinned != !before {
-					t.Errorf("Pinned = %v, want %v as set during the load", got.Pinned, !before)
-				}
-			})
-		}
-	}
-}

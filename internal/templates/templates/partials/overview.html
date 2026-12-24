@@ -1,0 +1,54 @@
+{{- /* The overview. Takes a handlers.OverviewData; it refreshes itself
+       when any run changes. */ -}}
+<div id="overview" data-live-any data-background-refresh hx-get="{{path "/"}}" hx-trigger="live-refresh" hx-sync="this:queue last" hx-swap="outerHTML" hx-disinherit="*">
+{{template "listing_notice" .Notice}}
+{{if .Rows}}
+<section class="hero t" aria-label="Total">
+    {{- with .Total}}
+    {{if not .NoClasses}}<span><b>{{.CostH.HTML}}</b> est./mo{{with .Change}}{{template "since" .Cost}} <span class="m">since the runs before</span>{{end}}</span>{{end}}
+    <span><b>{{.SizeH.HTML}}</b>{{with .Change}}{{template "since" .Size}}{{end}}</span>
+    {{end}}
+    <span class="m">{{.Scope}}</span>
+</section>
+<div class="p">
+<table class="stack" role="table" aria-label="Inventories">
+    <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Bucket / inventory</th><th scope="col" role="columnheader" aria-sort="descending">Est. $/mo <span aria-hidden="true">↓</span></th><th scope="col" role="columnheader">Change</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">Change</th><th scope="col" role="columnheader">Objects</th><th scope="col" role="columnheader">Costs most</th><th scope="col" role="columnheader">Run</th></tr></thead>
+    <tbody role="rowgroup">
+    {{range .Rows}}
+    <tr role="row" id="{{.DomID}}">
+        <td class="n" role="cell">
+            {{- if .BrowseHref}}<a id="{{.DomID}}-browse" href="{{.BrowseHref}}">{{template "inventory_name" .}}</a>{{else}}{{template "inventory_name" .}}{{end}}
+            {{- with .Next}}
+            {{- if .Busy}}<div class="s m">Loading the {{.Date}} run: {{template "run_progress" .}}</div>
+            {{- else if and $.HasDiscovery .Failed}}<div class="s">The {{.Date}} run: {{template "run_failed" .}}</div>
+            {{- else}}<div class="s m">{{if .Cancelled}}Loading the {{.Date}} run was cancelled{{else if .State.IsLoaded}}{{else}}The {{.Date}} run isn't loaded{{end}}{{with .ManifestError}}. {{.}}{{end}}</div>{{end}}
+            {{- end}}
+            {{- with .ListError}}<div class="s"><span class="tag warn">{{template "icon_warn"}}Not listed</span> {{.}}</div>{{end}}
+        </td>
+        {{- if .Loaded}}{{$c := .Change}}{{with .Loaded.Figures}}
+        <td role="cell" data-u="/mo">{{.CostH.HTML}}</td>
+        <td role="cell">{{with $c}}{{.Cost.HTML}}{{end}}</td>
+        <td role="cell">{{.SizeH.HTML}}</td>
+        <td role="cell">{{with $c}}{{.Size.HTML}}{{end}}</td>
+        <td role="cell" data-u="objects">{{.ObjectsH.HTML}}</td>
+        <td role="cell">{{.CostsMost}}</td>
+        {{- end}}
+        {{- else}}
+        <td role="cell" class="why m" colspan="6">{{with .Next}}{{.NoRoom}}{{else}}{{if not .Runs}}No completed run yet{{end}}{{end}}</td>
+        {{- end}}
+        <td role="cell"><span class="acts">
+            {{- with .Next}}{{template "run_load" .}}{{end}}
+            {{- if .Loaded}}{{with .Age}}{{if .Old}}<span class="tag warn">{{template "icon_warn"}}{{.Text}}</span>{{else if .Text}}<span>{{.Text}}</span>{{end}}{{end}}{{end}}
+            {{- if .RunsHref}}<a id="{{.DomID}}-runs" href="{{.RunsHref}}">{{plural .Runs "run" "runs"}}</a>{{end -}}
+        </span></td>
+    </tr>
+    {{end}}
+    </tbody>
+</table>
+</div>
+{{else}}
+<div class="p"><div class="foot">{{if .HasDiscovery}}{{if .Notice}}No inventories to show yet.{{else}}No inventories found under {{.S3Source}}. S3 delivers the first report within 48 hours of an inventory being set up.{{end}}{{else}}No inventory source is configured. Start the server with <code>-s3-source</code> to list inventories.{{end}}</div></div>
+{{end}}
+<p class="s m">{{if .HasDiscovery}}<span>{{.S3Source}}{{if not .ListedAt.IsZero}} listed {{formatTimeRelative .ListedAt}}{{end}}.</span> <button type="button" id="refresh" class="lnk" hx-post="{{path "/api/indexes/refresh"}}" hx-swap="none" hx-disabled-elt="this">Refresh</button>&ensp;{{end}}{{.Disk}}</p>
+</div>
+{{define "inventory_name"}}{{if .SourceBucket}}<strong>{{.SourceBucket}}</strong> / {{end}}{{.Name}}{{end}}

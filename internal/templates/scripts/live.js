@@ -24,8 +24,7 @@
 // records the state it was rendered with. Inside it, [data-live-bar] and
 // [data-live-text] are kept current. The nearest [data-background-refresh]
 // around it is what refreshes. [data-run-group="<source>/<name>"] shows a
-// configuration's runs, [data-live-list] all configurations, and
-// [data-live-any] depends on every run. [data-elapsed-since] (RFC 3339)
+// configuration's runs, and [data-live-any] depends on every run. [data-elapsed-since] (RFC 3339)
 // renders a ticking "elapsed" clock and [data-deadline] a "~T left"
 // countdown.
 (function () {
@@ -82,27 +81,11 @@
     // ask requests block b, coalescing bursts into one request.
     function ask(b, delay) {
         if (b._liveTimer) return;
-        b._liveTimer = setTimeout(function send() {
+        b._liveTimer = setTimeout(function () {
             b._liveTimer = null;
             if (!document.body.contains(b)) return;
-            if (!b.hasAttribute('data-live-list')) {
-                window.htmx.trigger(b, 'live-refresh');
-            } else if (editing(b)) {
-                b._liveTimer = setTimeout(send, 1000);
-            } else {
-                window.htmx.trigger(b, 'list-refresh');
-            }
+            window.htmx.trigger(b, 'live-refresh');
         }, delay || 80);
-    }
-
-    // editing: replacing the list would lose an auto-load setting that is
-    // being changed or saved.
-    function editing(list) {
-        return Array.prototype.some.call(list.querySelectorAll('[data-autoload-form]'), function (form) {
-            return form.classList.contains('htmx-request') || Array.prototype.some.call(form.elements, function (i) {
-                return i.type === 'number' && (i === document.activeElement || i.value !== i.defaultValue);
-            });
-        });
     }
 
     function refreshRun(inv) {
@@ -111,7 +94,7 @@
     }
 
     function refreshAll() {
-        document.querySelectorAll('[data-live-list], #run-drawer-body').forEach(function (el) { refresh(el); });
+        document.querySelectorAll('[data-run-group]').forEach(function (el) { refresh(el); });
         refreshAny();
     }
 
@@ -261,10 +244,10 @@
         if (cells.length !== segs.length) {
             bar.innerHTML = '';
             segs.forEach(function () {
-                var seg = document.createElement('div');
+                var seg = document.createElement('span');
                 seg.setAttribute('data-seg', '');
                 seg.className = 'live-seg';
-                seg.appendChild(document.createElement('div'));
+                seg.appendChild(document.createElement('span'));
                 bar.appendChild(seg);
             });
             cells = bar.querySelectorAll('[data-seg]');
@@ -351,11 +334,7 @@
     // may have.
     function onListing(cfg) {
         if (!cfg) { refreshAll(); return; }
-        var shown = groups(cfg);
-        if (!shown.length) shown = Array.prototype.slice.call(document.querySelectorAll('[data-live-list]'));
-        shown.forEach(function (el) { refresh(el); });
-        var drawer = document.getElementById('run-drawer-body');
-        if (drawer && configOf(drawer.getAttribute('data-live-inv')) === cfg) refresh(drawer);
+        groups(cfg).forEach(function (el) { refresh(el); });
         refreshAny();
     }
 
@@ -487,10 +466,9 @@
         setTimeout(refocus, 0);
     });
 
-    // An inventory that is no longer listed: drop its card.
+    // An inventory that is no longer known: its page says so.
     document.body.addEventListener('htmx:responseError', function (e) {
-        var list = document.querySelector('[data-live-list]');
-        if (list && e.detail.xhr.status === 404 && e.detail.elt.hasAttribute('data-run-group')) refresh(list);
+        if (e.detail.xhr.status === 404 && e.detail.elt.hasAttribute('data-run-group')) window.location.reload();
     });
 
     // A control that a refresh replaced or a request disabled drops focus

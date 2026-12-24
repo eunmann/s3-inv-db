@@ -170,7 +170,7 @@ func newUIServer(t *testing.T) *uiServer {
 	t.Helper()
 	cfg := Config{
 		Logger: zerolog.Nop(), PriceTable: pricing.DefaultUSEast1Prices(), DB: testDB(t),
-		MaxConcurrentJobs: 2, AutoLoadRetentionDefault: 2, S3Source: "s3://dest/inventories/",
+		MaxConcurrentJobs: 2, S3Source: "s3://dest/inventories/",
 	}
 	stores, err := newStores(cfg)
 	if err != nil {
@@ -184,12 +184,12 @@ func newUIServer(t *testing.T) *uiServer {
 	discovery := inventory.NewDiscovery(stores.catalog, inventory.WithBackend(src, src), inventory.WithOnListing(stores.jobBus.PublishListing))
 	tracker := budget.New(0, 0, stores.catalog.LoadedBytes)
 	h := handlers.New(stores.catalog, renderer, cfg.PriceTable,
-		handlers.Deps{JobMgr: stores.jobs, JobStore: stores.jobStore, JobBus: stores.jobBus, ConfigStore: stores.config, Tracker: tracker},
-		handlers.WithDiscovery(discovery), handlers.WithDiscoveryRefreshInterval(time.Minute),
-		handlers.WithS3Source(cfg.S3Source), handlers.WithAutoLoad(true),
+		handlers.Deps{JobMgr: stores.jobs, JobStore: stores.jobStore, JobBus: stores.jobBus, Tracker: tracker},
+		handlers.WithDiscovery(discovery), handlers.WithS3Source(cfg.S3Source),
+		handlers.WithPolicies(cfg.Policies), handlers.WithAutoLoad(true),
 	)
 	u := &uiServer{src: src, Server: &Server{
-		config: cfg, router: chi.NewRouter(), manager: stores.catalog, invStore: stores.inv, configStore: stores.config,
+		config: cfg, router: chi.NewRouter(), manager: stores.catalog, invStore: stores.inv,
 		jobStore: stores.jobStore, jobMgr: stores.jobs, tracker: tracker, discovery: discovery, handlers: h,
 	}}
 	u.setupRoutes()

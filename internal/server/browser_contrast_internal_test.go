@@ -4,11 +4,9 @@ package server
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/chromedp/chromedp"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
 )
 
@@ -37,7 +35,7 @@ const contrastJS = `(() => {
 })()`
 
 // Every page's text meets WCAG AA in both themes, in the states a user
-// sees: loaded, failed, building, unlisted, and with the drawer open.
+// sees: loaded, failed, building, unlisted, and with a log open.
 func TestBrowser_TextContrast(t *testing.T) {
 	u := newUIServer(t)
 	u.src.addRun(runOld, someObjects)
@@ -61,23 +59,20 @@ func TestBrowser_TextContrast(t *testing.T) {
 	u.src.holdBuilds()
 
 	tb := newTab(t)
-	tb.open(u.url + "/inventories")
-	tb.click(`tr[data-live-inv^="src/other"] button[id$="-load"]`)
-	tb.wait(`document.querySelector('tr[data-job-state=running]')`)
+	tb.open(u.url + "/")
+	tb.click(`#ov-src_2fother button[id$="-load"]`)
+	tb.wait(`document.querySelector('[data-job-state=running]')`)
 	old, mid := "src%2Finv%2F2026-10-22T03-00Z", "src%2Finv%2F2026-10-23T03-00Z"
 	for _, theme := range []string{"light", "dark"} {
 		eval[bool](tb, `(localStorage.setItem('theme', '`+theme+`'), true)`)
 		for _, path := range []string{
-			"/", "/inventories", "/inventories#run=" + string(runMid), "/inventories#run=" + string(runNew), "/inventories#run=src/other/2026-10-24T03-00Z",
-			"/browse", "/browse?inventory_id=" + old, "/compare", "/compare?from=" + old + "&to=" + mid, "/help", "/nowhere",
+			"/", runsURL, runsURL + "?log=2026-10-24T03-00Z", "/runs/src/other?log=2026-10-24T03-00Z",
+			"/browse", "/browse?inventory=src/inv&prefix=a", "/browse?inventory=src/inv&run=2020-01-01T00-00Z",
+			"/compare", "/compare?from=" + old + "&to=" + mid, "/about", "/nowhere",
 		} {
-			tb.do(chromedp.Navigate("about:blank")) // a new #run alone wouldn't load the page
 			tb.open(u.url + path)
 			if want := eval[string](tb, `getComputedStyle(document.documentElement).colorScheme`); want != theme {
 				t.Errorf("%s: native controls are %s in the %s theme", path, want, theme)
-			}
-			if strings.Contains(path, "#run=") {
-				tb.wait(`document.querySelector('#run-drawer[data-open]')`)
 			}
 			tb.frames()
 			var bad []string

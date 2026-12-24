@@ -75,7 +75,7 @@ func TestHTMLResponses_VaryAndNoCache(t *testing.T) {
 		url     string
 		handler http.HandlerFunc
 	}{
-		{"browse", "/browse?inventory_id=src/inv/runA&prefix=", h.BrowsePage},
+		{"browse", "/browse?inventory=src/inv&run=runA&prefix=", h.BrowsePage},
 		{"compare", "/compare?from=src/inv/runA&to=src/inv/runB&prefix=", h.ComparePage},
 	}
 	for _, p := range pages {
@@ -109,29 +109,6 @@ func TestHTMLResponses_VaryAndNoCache(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// TestInventoriesPage_AutoLoadFormReportsOwnErrors: the auto-load form
-// shows its own "Not saved: …" line, so it opts out of the layout's
-// error toast rather than reporting a failure twice.
-func TestInventoriesPage_AutoLoadFormReportsOwnErrors(t *testing.T) {
-	list := []inventory.Inventory{{SourceBucket: "src", Name: "inv", Run: "2026-01-01T03-00Z", ManifestKey: "k/inv/manifest.json"}}
-	h := newWiredHandlers(t, nil,
-		handlers.WithDiscoverer(&fakeDiscoverer{listResp: list, bucket: "dst"}),
-		handlers.WithLoader(&fakeBuilder{}),
-		handlers.WithAutoLoad(true))
-	w := httptest.NewRecorder()
-	h.InventoriesPage(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/inventories", http.NoBody))
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d", w.Code)
-	}
-	forms := parseHTML(t, w.Body.String()).Find("form[data-autoload-form]")
-	if forms.Length() == 0 {
-		t.Fatal("no auto-load form rendered")
-	}
-	if forms.Not("[data-own-errors]").Length() != 0 {
-		t.Error("auto-load form lacks data-own-errors")
 	}
 }
 

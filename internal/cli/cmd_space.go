@@ -99,7 +99,7 @@ func runSpace(args []string) error {
 	defer idx.Close()
 	pos, ok := idx.Lookup(*flags.prefix)
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrPrefixNotFound, *flags.prefix)
+		return prefixNotFound(*flags.prefix, idx)
 	}
 	split, err := idx.SplitSpace(pos, *flags.limit)
 	if err != nil {
@@ -205,7 +205,7 @@ func runChanges(args []string) error {
 		return fmt.Errorf("split changes: %w", err)
 	}
 	if !split.InBefore && !split.InAfter {
-		return fmt.Errorf("%w: %s", ErrPrefixNotFound, *flags.prefix)
+		return prefixNotFound(*flags.prefix, to, from)
 	}
 	own := func(s indexread.SideOwn) amount { return amountOf(s.Stats, s.Tiers, pt) }
 	resp := changesOutput{

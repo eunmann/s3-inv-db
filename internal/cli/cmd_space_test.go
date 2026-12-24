@@ -3,6 +3,7 @@ package cli_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -119,6 +120,31 @@ func TestSpaceAndChanges(t *testing.T) {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s lacks %q:\n%s", name, want, got)
 			}
+		}
+	}
+}
+
+// A prefix cut short names what it may be the start of.
+func TestUnknownPrefix_NamesMatches(t *testing.T) {
+	objs := make([]cliObject, 0, 13)
+	for i := range 12 {
+		objs = append(objs, cliObject{fmt.Sprintf("data/raw%02d/x", i), 1, tiers.Standard})
+	}
+	dir := buildVersionedIndex(t, append(objs, cliObject{"tmp/x", 1, tiers.Standard})...)
+	older := buildVersionedIndex(t, cliObject{"gone/deep/x", 1, tiers.Standard})
+	for _, tc := range []struct {
+		want string
+		args []string
+	}{
+		{"prefix not found: tm; it may be tmp/", []string{"query", "--index", dir, "--prefix", "tm"}},
+		{"prefix not found: data/raw0/; it may be data/raw00/, data/raw01/, data/raw02/, data/raw03/, data/raw04/, data/raw05/, data/raw06/, data/raw07/, data/raw08/, data/raw09/", []string{"space", "--index", dir, "--prefix", "data/raw0/"}},
+		{"data/raw09/ or one of 2 more", []string{"browse", "--index", dir, "--prefix", "data/raw"}},
+		{"prefix not found: gone/d; it may be gone/deep/", []string{"changes", "--from", older, "--to", dir, "--prefix", "gone/d"}},
+		{"prefix not found: zz", []string{"top", "--index", dir, "--parent", "zz"}},
+	} {
+		err := cli.Run(tc.args)
+		if !errors.Is(err, cli.ErrPrefixNotFound) || !strings.HasSuffix(err.Error(), tc.want) {
+			t.Errorf("%v: %v, want …%s", tc.args, err, tc.want)
 		}
 	}
 }

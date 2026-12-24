@@ -55,6 +55,9 @@ type BrowseResponse struct {
 	TotalChildren int           `json:"total_children"`
 	// NotFound is set when the run has no such prefix.
 	NotFound bool `json:"not_found,omitempty"`
+	// Matches are the first prefixes, at most 50, that a missing one may
+	// be the start of.
+	Matches []string `json:"matches,omitempty"`
 	// Coverage is what the run's inventory covers.
 	Coverage *Coverage `json:"coverage,omitempty"`
 	// Before is the run asked for in CompareWith.

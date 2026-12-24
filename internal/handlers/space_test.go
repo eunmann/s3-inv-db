@@ -95,7 +95,7 @@ func TestSpaceAPI(t *testing.T) {
 			{Prefix: "data/logs/", Own: standard(1, 5), ObjectCount: 1, TotalBytes: 5 * gib},
 		},
 		Total:    standard(4, 75),
-		MinBytes: 75 * gib / 20,
+		MinBytes: 75 * gib / 20, Children: 2, LargestChildBytes: 55 * gib,
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("space (-want +got):\n%s", diff)

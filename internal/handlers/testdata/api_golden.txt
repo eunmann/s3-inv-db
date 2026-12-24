@@ -120,7 +120,7 @@ GET /api/browse?inventory_id=src%2Finv%2F2026-10-26T03-00Z&compare_with=other%2F
 
 GET /api/space?inventory_id=src%2Finv%2F2026-10-26T03-00Z
 200 application/json
-{"inventory_id":"src/inv/2026-10-26T03-00Z","prefix":"","parts":[{"prefix":"b/","own":{"object_count":1,"total_bytes":2147483648,"monthly_cost_microdollars":46000},"object_count":1,"total_bytes":2147483648,"has_children":false},{"prefix":"a/","own":{"object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000},"object_count":1,"total_bytes":1073741824,"has_children":false}],"total":{"object_count":2,"total_bytes":3221225472,"monthly_cost_microdollars":69000},"rest":{"object_count":0,"total_bytes":0},"min_bytes":161061274,"all_direct":true}
+{"inventory_id":"src/inv/2026-10-26T03-00Z","prefix":"","parts":[{"prefix":"b/","own":{"object_count":1,"total_bytes":2147483648,"monthly_cost_microdollars":46000},"object_count":1,"total_bytes":2147483648,"children":0},{"prefix":"a/","own":{"object_count":1,"total_bytes":1073741824,"monthly_cost_microdollars":23000},"object_count":1,"total_bytes":1073741824,"children":0}],"total":{"object_count":2,"total_bytes":3221225472,"monthly_cost_microdollars":69000},"rest":{"object_count":0,"total_bytes":0},"min_bytes":161061274,"all_direct":true,"children":2,"largest_child_bytes":2147483648}
 
 GET /api/space?inventory_id=src%2Finv%2F2026-10-26T03-00Z&prefix=zzz%2F
 404 application/json
@@ -160,7 +160,7 @@ GET /api/disk-budget
 
 GET /api/notifications
 200 application/json
-{"notifications":[{"at":"2026-10-27T04:01:00Z","kind":"poll","title":"Discovery poll failed","message":"poll boom","summary":"Poll boom.","target":"src/inv"},{"at":"2026-10-27T04:00:00Z","kind":"load","title":"Auto-load failed","message":"boom","summary":"Boom.","target":"src/inv/2026-10-24T03-00Z"}]}
+{"notifications":[{"at":"2026-10-27T04:00:00Z","kind":"load","title":"Auto-load failed","message":"boom","summary":"Boom.","target":"src/inv/2026-10-24T03-00Z"}]}
 
 POST /api/inventories
 201 application/json
@@ -182,14 +182,6 @@ POST /api/inventories/plain/load
 409 application/json
 {"error":"invalid state for operation: cannot load from state loaded"}
 
-POST /api/inventories/plain/pin
-200 application/json
-{"ok":true}
-
-POST /api/inventories/nope/pin
-404 application/json
-{"error":"inventory not found"}
-
 GET /api/inventories/plain
 200 application/json
 {"loaded_at":<volatile>,"last_accessed_at":<volatile>,"name":"Plain","path":<volatile>,"state":"loaded","id":"plain","index_bytes":367,"node_count":2,"max_depth":1,"load_duration_ns":<volatile>,"pinned":true,"has_tier_data":true,"totals":{"object_count":1,"total_bytes":1048576,"tier_breakdown":[{"tier_name":"STANDARD","object_count_human":"1","bytes_human":"1.00 MiB","object_count":1,"bytes":1048576}],"cost_estimate":{"price_table":"us-east-1 list prices, 2025","per_tier_microdollars":{"STANDARD":22},"per_tier_formatted":{"STANDARD":"\u003c$0.01"},"total_formatted":"\u003c$0.01","total_microdollars":22}}}
@@ -205,14 +197,6 @@ DELETE /api/inventories/plain
 DELETE /api/inventories/plain
 404 application/json
 {"error":"inventory not found"}
-
-POST /api/configurations/src/inv/auto-load
-200 application/json
-{"ok":true}
-
-POST /api/configurations/src/inv/auto-load
-400 application/json
-{"error":"retention must be a positive integer"}
 
 POST /api/jobs/no-such-job/cancel
 404 application/json

@@ -246,7 +246,6 @@ func readRequestCases() []requestCase {
 
 func actionRequestCases() []requestCase {
 	inv := "/api/inventories/" + runIDInURL
-	on := true
 
 	return []requestCase{
 		{
@@ -277,28 +276,6 @@ func actionRequestCases() []requestCase {
 			name: "delete",
 			call: func(ctx context.Context, c *client.Client) error { return c.Delete(ctx, runID) },
 			want: recorded{method: http.MethodDelete, path: inv},
-		},
-		{
-			name: "set_pinned",
-			call: func(ctx context.Context, c *client.Client) error { return c.SetPinned(ctx, runID, false) },
-			want: recorded{method: http.MethodPost, path: inv + "/pin", contentType: formType, body: "pinned=false"},
-		},
-		{
-			name: "set_auto_load",
-			call: func(ctx context.Context, c *client.Client) error {
-				return c.SetAutoLoad(ctx, "src bucket", "inv/1", client.AutoLoadSettings{AutoLoad: &on, Retention: 3})
-			},
-			want: recorded{
-				method: http.MethodPost, path: "/api/configurations/src%20bucket/inv%2F1/auto-load",
-				contentType: formType, body: "auto_load=on&retention=3",
-			},
-		},
-		{
-			name: "set_auto_load_retention_only",
-			call: func(ctx context.Context, c *client.Client) error {
-				return c.SetAutoLoad(ctx, "src", "inv", client.AutoLoadSettings{Retention: 2})
-			},
-			want: recorded{method: http.MethodPost, path: "/api/configurations/src/inv/auto-load", contentType: formType, body: "retention=2"},
 		},
 		{
 			name: "refresh",

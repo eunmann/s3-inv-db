@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +28,18 @@ import (
 // presentation so the two pages feel coherent.
 type ComparePicker struct {
 	Groups []ComparePickerGroup
+}
+
+// PickerSide is the picker with one side's choice.
+type PickerSide struct {
+	ComparePicker
+
+	Chosen inventory.ID
+}
+
+// With is the picker with chosen selected.
+func (p ComparePicker) With(chosen inventory.ID) PickerSide {
+	return PickerSide{ComparePicker: p, Chosen: chosen}
 }
 
 // ComparePickerGroup is one configuration with all of its loaded runs.
@@ -58,6 +71,8 @@ type ComparePageData struct {
 	// Note says which run was picked for the side the request left
 	// out, when that wasn't the obvious neighbour.
 	Note string
+	// RunsHref lists the runs of the one named.
+	RunsHref string
 	// Suggestions are the one-click comparisons the empty page offers.
 	Suggestions []CompareSuggestion
 	Picker      ComparePicker
@@ -172,14 +187,16 @@ type CompareLevelView struct {
 	// ShowUnchangedURL is the link toggling the show_unchanged filter.
 	ShowUnchangedURL string
 	SwapURL          string
-	Prefix           string
-	PrefixName       template.HTML
-	Self             CompareSelfView
-	Children         []CompareChildView
-	Pagination       BrowsePagination
-	Status           CompareStatusCounts
-	TotalChildren    int
-	HideUnchanged    bool
+	// BrowseURL opens the prefix in the later run.
+	BrowseURL     string
+	Prefix        string
+	PrefixName    template.HTML
+	Self          CompareSelfView
+	Children      []CompareChildView
+	Pagination    BrowsePagination
+	Status        CompareStatusCounts
+	TotalChildren int
+	HideUnchanged bool
 	// HasCost is set when both runs' storage classes are known; NoCost
 	// says which isn't otherwise.
 	HasCost  bool
@@ -197,11 +214,10 @@ type CompareStatusCounts struct {
 type CompareMetric struct {
 	Before templates.Quantity
 	After  templates.Quantity
-	Delta  templates.Quantity
+	Delta  templates.Change
 	// Change is the change relative to Before: "+20%", "×12", "new" or
 	// "gone"; empty when there is none to give.
 	Change string
-	Sign   int
 }
 
 // CompareSelfView is the prefix-level summary card.
@@ -261,6 +277,10 @@ func (h *Handlers) renderCompareFullPage(w http.ResponseWriter, r *http.Request,
 		Note:        sides.note,
 		SingleRun:   sides.singleRun,
 		Unavailable: sides.unavailable,
+	}
+
+	if sides.singleRun {
+		data.RunsHref = runsHref(h.base, cmp.Or(opts.from, opts.to).ConfigID())
 	}
 
 	status := http.StatusOK
@@ -394,8 +414,24 @@ func (h *Handlers) computeCompareLevel(ctx context.Context, opts compareViewOpti
 	swapped.from, swapped.to = opts.to, opts.from
 	view.ShowUnchangedURL = toggled.levelQuery(h.base).url(opts.prefix, opts.sortBy, opts.dir, 1)
 	view.SwapURL = swapped.levelQuery(h.base).url(opts.prefix, opts.sortBy, opts.dir, 1)
+	from, to := opts.from.Split(), opts.to.Split()
+	if to.Run < from.Run {
+		from, to = to, from
+	}
+	view.BrowseURL = h.base.BrowseLink(templates.BrowseView{Inventory: opts.to.ConfigID(), Run: to.Run, Since: from.Run}, opts.prefix)
+	view.markBig()
 
 	return &view, nil
+}
+
+// markBig fills the cells of the page's largest changes.
+func (v *CompareLevelView) markBig() {
+	cost, size := make([]*templates.Change, len(v.Children)), make([]*templates.Change, len(v.Children))
+	for i := range v.Children {
+		cost[i], size[i] = &v.Children[i].Cost.Delta, &v.Children[i].Size.Delta
+	}
+	markBig(cost)
+	markBig(size)
 }
 
 // compareNoCost says why no costs are compared; "" when they are.
@@ -498,7 +534,7 @@ func buildCompareChildView(c *inventory.CompareChild) CompareChildView {
 	inA, inB := c.Status != inventory.CompareAdded, c.Status != inventory.CompareRemoved
 
 	return CompareChildView{
-		Name:    templates.KeyHTML(c.Segment),
+		Name:    childName(c.Segment + "/"),
 		Status:  c.Status.String(),
 		Size:    compareMetric(c.Bytes.Before, c.Bytes.After, inA, inB, templates.Bytes),
 		Objects: compareMetric(c.Objects.Before, c.Objects.After, inA, inB, templates.Count),
@@ -517,19 +553,12 @@ func compareMetric(before, after uint64, inA, inB bool, format func(uint64) temp
 	if inB {
 		m.After = format(after)
 	}
-	switch {
-	case after > before:
-		m.Delta, m.Sign = format(after-before).Signed("+"), 1
-	case after < before:
-		m.Delta, m.Sign = format(before-after).Signed("−"), -1
-	default:
-		m.Delta = templates.Quantity{Short: "±0"}
-	}
+	m.Delta = templates.ChangeOf(before, after, format)
 	switch {
 	case !inA && inB:
-		m.Change = "new"
+		m.Change = tagNew
 	case inA && !inB:
-		m.Change = "gone"
+		m.Change = tagGone
 	case inA && inB:
 		m.Change = relativeChange(before, after)
 	}
@@ -550,10 +579,10 @@ func compareCostMetric(before, after uint64, inA, inB, pricedA, pricedB bool) Co
 	m := compareMetric(before, after, inA, inB, templates.Cost)
 	unpriced := templates.Quantity{Short: notPriced}
 	if inA && !pricedA {
-		m.Before, m.Delta, m.Change, m.Sign = unpriced, templates.Quantity{Short: missingValueGlyph}, "", 0
+		m.Before, m.Delta, m.Change = unpriced, templates.Change{}, ""
 	}
 	if inB && !pricedB {
-		m.After, m.Delta, m.Change, m.Sign = unpriced, templates.Quantity{Short: missingValueGlyph}, "", 0
+		m.After, m.Delta, m.Change = unpriced, templates.Change{}, ""
 	}
 
 	return m

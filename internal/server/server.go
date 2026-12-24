@@ -38,9 +38,6 @@ type Config struct {
 	// When empty, the discovery API returns an empty list and the
 	// /api/discovered routes still work (just with nothing to show).
 	S3Source string
-	// ManagedConfigs lists the configuration settings the config file
-	// sets; the UI and API refuse to change them.
-	ManagedConfigs inventory.ManagedConfigs
 	// IndexSource is the s3:// URI builds publish indexes under
 	// (s3-inv-db build --out s3://...). When set, a load downloads the
 	// run's published index if there is one. Without S3Source, the
@@ -55,12 +52,14 @@ type Config struct {
 
 	// AutoLoad and friends govern the background poller and budget
 	// gate. When AutoLoad is true, MaxIndexDisk must be > 0.
-	AutoLoad                 bool
-	PollInterval             time.Duration
-	MaxIndexDisk             uint64
-	IndexHeadroomBytes       uint64
-	MaxConcurrentJobs        int
-	AutoLoadRetentionDefault uint32
+	AutoLoad           bool
+	PollInterval       time.Duration
+	MaxIndexDisk       uint64
+	IndexHeadroomBytes uint64
+	MaxConcurrentJobs  int
+	// Policies say which configurations AutoLoad loads, and how many
+	// runs of each stay loaded.
+	Policies inventory.Policies
 
 	// DiscoveryRefreshInterval governs how often the background
 	// discovery refresher rebuilds the cached snapshot the HTTP
@@ -91,27 +90,26 @@ type Config struct {
 }
 
 // DefaultDiscoveryRefreshInterval is the fallback cadence for the
-// discovery snapshot refresher. The dashboard reads the snapshot,
+// discovery snapshot refresher. The pages read the snapshot,
 // so this value sets the page-load freshness ceiling.
 const DefaultDiscoveryRefreshInterval = time.Minute
 
 // Server is the HTTP server.
 type Server struct {
-	config      Config
-	base        templates.BasePath
-	router      *chi.Mux
-	manager     *inventory.Catalog
-	invStore    *inventory.Store
-	configStore *inventory.ConfigStore
-	jobStore    *jobs.Store
-	jobMgr      *jobs.Scheduler
-	bldr        *loader.Loader
-	tracker     *budget.Tracker
-	gate        *loadcontrol.Gate
-	autoloader  *autoload.AutoLoader
-	discovery   *inventory.Discovery
-	handlers    *handlers.Handlers
-	server      *http.Server
+	config     Config
+	base       templates.BasePath
+	router     *chi.Mux
+	manager    *inventory.Catalog
+	invStore   *inventory.Store
+	jobStore   *jobs.Store
+	jobMgr     *jobs.Scheduler
+	bldr       *loader.Loader
+	tracker    *budget.Tracker
+	gate       *loadcontrol.Gate
+	autoloader *autoload.AutoLoader
+	discovery  *inventory.Discovery
+	handlers   *handlers.Handlers
+	server     *http.Server
 }
 
 // New creates a new server. The ctx bounds any startup-time I/O the
@@ -143,7 +141,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		wiring = &w
 	}
 	tracker := budget.New(cfg.MaxIndexDisk, cfg.IndexHeadroomBytes, stores.catalog.LoadedBytes)
-	planner := budget.NewPlanner(tracker, retentionLookup(stores.config, cfg.AutoLoadRetentionDefault))
+	planner := budget.NewPlanner(tracker, cfg.Policies)
 	gate := loadcontrol.New(stores.catalog, tracker, planner)
 	if wiring != nil {
 		stores.catalog.SetIndexRemover(cacheRemover(wiring.Loader))
@@ -153,31 +151,29 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	h := handlers.New(
 		stores.catalog, renderer, cfg.PriceTable,
 		handlers.Deps{
-			JobMgr:      stores.jobs,
-			JobStore:    stores.jobStore,
-			JobBus:      stores.jobBus,
-			ConfigStore: stores.config,
-			Tracker:     tracker,
+			JobMgr:   stores.jobs,
+			JobStore: stores.jobStore,
+			JobBus:   stores.jobBus,
+			Tracker:  tracker,
 		},
 		buildHandlerOptions(cfg, discovery)...,
 	)
 	cfg.Logger.Info().Int64("level_cache_bytes", h.LevelCacheBytes()).Msg("level cache configured")
 
 	s := &Server{
-		config:      cfg,
-		base:        base,
-		router:      chi.NewRouter(),
-		manager:     stores.catalog,
-		invStore:    stores.inv,
-		configStore: stores.config,
-		jobStore:    stores.jobStore,
-		jobMgr:      stores.jobs,
-		bldr:        bldr,
-		tracker:     tracker,
-		gate:        gate,
-		autoloader:  newAutoLoader(cfg, discovery, stores),
-		discovery:   discovery,
-		handlers:    h,
+		config:     cfg,
+		base:       base,
+		router:     chi.NewRouter(),
+		manager:    stores.catalog,
+		invStore:   stores.inv,
+		jobStore:   stores.jobStore,
+		jobMgr:     stores.jobs,
+		bldr:       bldr,
+		tracker:    tracker,
+		gate:       gate,
+		autoloader: newAutoLoader(cfg, discovery, stores),
+		discovery:  discovery,
+		handlers:   h,
 	}
 
 	s.setupRoutes()
@@ -196,7 +192,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 // testable in isolation.
 type serverStores struct {
 	inv      *inventory.Store
-	config   *inventory.ConfigStore
+	ratios   *inventory.RatioStore
 	jobStore *jobs.Store
 	jobBus   *jobs.Bus
 	jobs     *jobs.Scheduler
@@ -211,13 +207,13 @@ func newStores(cfg Config) (serverStores, error) {
 	jobStore := jobs.NewStore(cfg.DB)
 	jobBus := jobs.NewBus(jobBusMaxPending)
 	catalog := inventory.NewCatalog(invStore)
-	// Catalog changes made outside a job (eviction, unload, pin, restore)
+	// Catalog changes made outside a job (eviction, unload, restore)
 	// reach the UI's live stream the same way job progress does.
 	catalog.SetOnChange(jobBus.PublishInventory)
 
 	return serverStores{
 		inv:      invStore,
-		config:   inventory.NewConfigStore(cfg.DB).WithDefaultRetention(cfg.AutoLoadRetentionDefault),
+		ratios:   inventory.NewRatioStore(cfg.DB),
 		jobStore: jobStore,
 		jobBus:   jobBus,
 		jobs:     jobs.NewScheduler(jobStore, jobBus, jobs.WithLogger(cfg.Logger), jobs.WithMaxConcurrency(cfg.MaxConcurrentJobs)),
@@ -257,7 +253,8 @@ func newDiscovery(cfg Config, stores serverStores, gate *loadcontrol.Gate, wirin
 	disc := inventory.NewDiscovery(stores.catalog,
 		inventory.WithBackend(wiring.Discoverer, wiring.Loader),
 		inventory.WithGate(gate.Load, size),
-		inventory.WithIndexRatios(stores.config),
+		inventory.WithFit(gate.Fit),
+		inventory.WithIndexRatios(stores.ratios),
 		inventory.WithOnListing(stores.jobBus.PublishListing),
 	)
 	cfg.Logger.Info().
@@ -271,13 +268,8 @@ func newDiscovery(cfg Config, stores serverStores, gate *loadcontrol.Gate, wirin
 }
 
 func buildHandlerOptions(cfg Config, discovery *inventory.Discovery) []handlers.Option {
-	refreshInterval := cfg.DiscoveryRefreshInterval
-	if refreshInterval <= 0 {
-		refreshInterval = DefaultDiscoveryRefreshInterval
-	}
 	hopts := []handlers.Option{
 		handlers.WithDiscovery(discovery),
-		handlers.WithDiscoveryRefreshInterval(refreshInterval),
 	}
 	addIf := func(cond bool, opts ...handlers.Option) {
 		if cond {
@@ -286,9 +278,9 @@ func buildHandlerOptions(cfg Config, discovery *inventory.Discovery) []handlers.
 	}
 	addIf(cfg.discoveryRoot() != "", handlers.WithS3Source(cfg.discoveryRoot()))
 	addIf(cfg.QueryBatchMax > 0, handlers.WithQueryBatchMax(cfg.QueryBatchMax))
-	addIf(len(cfg.ManagedConfigs) > 0, handlers.WithManagedConfigs(cfg.ManagedConfigs))
 	hopts = append(hopts,
 		handlers.WithLevelCacheBytes(cfg.LevelCacheBytes),
+		handlers.WithPolicies(cfg.Policies),
 		handlers.WithAutoLoad(cfg.AutoLoad && discovery.Enabled()))
 
 	return hopts
@@ -302,15 +294,14 @@ func newAutoLoader(cfg Config, discovery *inventory.Discovery, stores serverStor
 		return discovery.AutoLoadWith(c, d, onProgress, eventBus)
 	}
 	al := autoload.New(autoload.Config{
-		PollInterval:     cfg.PollInterval,
-		DefaultRetention: cfg.AutoLoadRetentionDefault,
+		PollInterval: cfg.PollInterval,
+		Policies:     cfg.Policies,
 	}, autoload.Deps{
-		Discovery:   discovery,
-		Loader:      loadFn,
-		Submitter:   stores.jobs,
-		History:     stores.jobStore,
-		ConfigStore: stores.config,
-		Manager:     stores.catalog,
+		Discovery: discovery,
+		Loader:    loadFn,
+		Submitter: stores.jobs,
+		History:   stores.jobStore,
+		Manager:   stores.catalog,
 	}, &cfg.Logger)
 	cfg.Logger.Info().Msg("auto-loader configured")
 
@@ -322,23 +313,6 @@ func newAutoLoader(cfg Config, discovery *inventory.Discovery, stores serverStor
 // disconnected and resynchronises. Far above the jobs and runs that
 // change within one pacing interval.
 const jobBusMaxPending = 1024
-
-// retentionLookup returns a budget.RetentionFunc that resolves
-// per-configuration retention from the ConfigStore, falling back to
-// the server-wide default when the store has no row.
-func retentionLookup(store *inventory.ConfigStore, fallback uint32) budget.RetentionFunc {
-	return func(ctx context.Context, source, name string) uint32 {
-		cfg, err := store.Get(ctx, source, name)
-		if err == nil && cfg.RetentionCount > 0 {
-			return cfg.RetentionCount
-		}
-		if fallback > 0 {
-			return fallback
-		}
-
-		return 0
-	}
-}
 
 // backfillIndexSizes records the on-disk size of loaded inventories
 // whose size was never measured (indexes from before sizes were

@@ -114,21 +114,21 @@ func span(d time.Duration) string {
 }
 
 // NavLink is one primary navigation entry. Page is the Title the page's
-// handler renders with, which marks the link current.
+// handler renders with, which marks the link current; More ends the label
+// where there is room.
 type NavLink struct {
 	Href  string
 	Label string
+	More  string
 	Page  string
 }
 
 // navLinks lists the primary navigation under base, in order.
 func navLinks(base BasePath) []NavLink {
 	return []NavLink{
-		{Href: base.Path("/"), Label: "Dashboard", Page: "Dashboard"},
-		{Href: base.Path("/inventories"), Label: "Inventories", Page: "Inventories"},
+		{Href: base.Path("/"), Label: "Overview", Page: "Overview"},
 		{Href: base.Path("/browse"), Label: "Browse", Page: "Browse"},
-		{Href: base.Path("/compare"), Label: "Compare", Page: "Compare runs"},
-		{Href: base.Path("/help"), Label: "Help", Page: "Help"},
+		{Href: base.Path("/about"), Label: "About", More: " these numbers", Page: "About these numbers"},
 	}
 }
 

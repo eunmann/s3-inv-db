@@ -48,24 +48,21 @@ var sseMaxConnsPerIP = 8
 type Handlers struct {
 	manager     *inventory.Catalog
 	discovery   *inventory.Discovery
-	configStore *inventory.ConfigStore
 	tracker     *budget.Tracker
 	renderer    *templates.Renderer
 	jobMgr      *jobs.Scheduler
 	jobStore    *jobs.Store
 	jobBus      *jobs.Bus
 	s3SourceURI string
-	// managed lists the settings the config file sets per configuration:
-	// read-only here (SetAutoLoadConfigAPI, the inventories page).
-	managed    inventory.ManagedConfigs
+	// policies say which configurations load by themselves.
+	policies   inventory.Policies
 	priceTable pricing.PriceTable
 	// prices is priceTable compiled per tier ID, for pricing every child
 	// of a level when sorting by cost.
 	prices *pricing.Compiled
 	// levels keeps the order of large browse and compare levels across
 	// page views; nil caches nothing. Its cost orders use prices.
-	levels                   *inventory.LevelCache
-	discoveryRefreshInterval time.Duration
+	levels *inventory.LevelCache
 	// autoLoadRunning: the server runs the auto-load poller (WithAutoLoad).
 	autoLoadRunning bool
 
@@ -94,8 +91,7 @@ type Handlers struct {
 }
 
 // Option configures optional Handlers fields. See WithLoader,
-// WithDiscovery, WithS3Source, WithDiscoveryRefreshInterval,
-// WithDiscoverer.
+// WithDiscovery, WithS3Source, WithDiscoverer.
 type Option func(*Handlers)
 
 // WithLoader installs the IndexBuilder used by the Discovery that New
@@ -119,15 +115,15 @@ func WithDiscoverer(d inventory.Discoverer) Option {
 }
 
 // WithS3Source sets the s3:// URI discovery lists runs under, shown on
-// the dashboard and inventories pages.
+// the overview.
 func WithS3Source(uri string) Option {
 	return func(h *Handlers) { h.s3SourceURI = uri }
 }
 
-// WithManagedConfigs sets which configuration settings the config file
-// manages: the UI and API show them but refuse to change them.
-func WithManagedConfigs(m inventory.ManagedConfigs) Option {
-	return func(h *Handlers) { h.managed = m }
+// WithPolicies says which configurations auto-load loads and how many
+// runs of each it keeps, for the pages and notifications.
+func WithPolicies(p inventory.Policies) Option {
+	return func(h *Handlers) { h.policies = p }
 }
 
 // acquireSSESlot atomically increments the per-IP counter and returns
@@ -160,15 +156,9 @@ func (h *Handlers) releaseSSESlot(ip string) {
 }
 
 // WithAutoLoad tells the handlers whether the server runs the auto-load
-// poller, so the inventories page can say when the toggle is inert.
+// poller.
 func WithAutoLoad(running bool) Option {
 	return func(h *Handlers) { h.autoLoadRunning = running }
-}
-
-// WithDiscoveryRefreshInterval sets the cadence the dashboard reports
-// for the discovery snapshot refresher.
-func WithDiscoveryRefreshInterval(d time.Duration) Option {
-	return func(h *Handlers) { h.discoveryRefreshInterval = d }
 }
 
 // DefaultLevelCacheBytes is the default budget of the level-order cache.
@@ -304,11 +294,10 @@ func (h *Handlers) renderHTMLPartialStatus(w http.ResponseWriter, r *http.Reques
 // New. All fields must be non-nil; the spine args (mgr, renderer,
 // priceTable) stay positional so swapping them is a compile error.
 type Deps struct {
-	JobMgr      *jobs.Scheduler
-	JobStore    *jobs.Store
-	JobBus      *jobs.Bus
-	ConfigStore *inventory.ConfigStore
-	Tracker     *budget.Tracker
+	JobMgr   *jobs.Scheduler
+	JobStore *jobs.Store
+	JobBus   *jobs.Bus
+	Tracker  *budget.Tracker
 }
 
 // New builds a Handlers. Mgr/renderer/priceTable are the typed spine
@@ -325,18 +314,17 @@ func New(
 	opts ...Option,
 ) *Handlers {
 	h := &Handlers{
-		manager:     mgr,
-		renderer:    renderer,
-		base:        renderer.BasePath(),
-		priceTable:  priceTable,
-		prices:      pricing.Compile(priceTable),
-		levels:      inventory.NewLevelCache(DefaultLevelCacheBytes),
-		jobMgr:      deps.JobMgr,
-		jobStore:    deps.JobStore,
-		jobBus:      deps.JobBus,
-		configStore: deps.ConfigStore,
-		tracker:     deps.Tracker,
-		reg:         metrics.New(),
+		manager:    mgr,
+		renderer:   renderer,
+		base:       renderer.BasePath(),
+		priceTable: priceTable,
+		prices:     pricing.Compile(priceTable),
+		levels:     inventory.NewLevelCache(DefaultLevelCacheBytes),
+		jobMgr:     deps.JobMgr,
+		jobStore:   deps.JobStore,
+		jobBus:     deps.JobBus,
+		tracker:    deps.Tracker,
+		reg:        metrics.New(),
 
 		sseConnsByIP: make(map[string]int64),
 	}

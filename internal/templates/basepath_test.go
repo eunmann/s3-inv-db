@@ -41,7 +41,7 @@ func TestBasePath_Links(t *testing.T) {
 	for _, tc := range []struct{ got, want string }{
 		{base.Path("/"), "/admin/inventory/"},
 		{base.Path("/browse"), "/admin/inventory/browse"},
-		{base.BrowseLink("s/i/r", "a/", "7"), "/admin/inventory/browse?inventory_id=s%2Fi%2Fr&page_size=7&prefix=a%2F"},
+		{base.BrowseLink(templates.BrowseView{Inventory: "s/i", Run: "r", PageSize: "7"}, "a/"), "/admin/inventory/browse?inventory=s%2Fi&page_size=7&prefix=a%2F&run=r"},
 		{base.CompareLink("s/i/1", "s/i/2", "", "", true), "/admin/inventory/compare?from=s%2Fi%2F1&show_unchanged=true&to=s%2Fi%2F2"},
 		{templates.BasePath("").Path("/"), "/"},
 	} {
@@ -60,7 +60,7 @@ func TestLayout_UnderBasePath(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	var buf bytes.Buffer
-	if err := renderer.Render(&buf, "dashboard.html", map[string]any{"Title": "Dashboard"}); err != nil {
+	if err := renderer.Render(&buf, "about.html", map[string]any{"Title": "About these numbers"}); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	doc, err := goquery.NewDocumentFromReader(&buf)
@@ -76,11 +76,11 @@ func TestLayout_UnderBasePath(t *testing.T) {
 	}
 	var nav []string
 	doc.Find(`nav[aria-label="Primary"] a`).Each(func(_ int, s *goquery.Selection) { nav = append(nav, s.AttrOr("href", "")) })
-	if got := strings.Join(nav, " "); !strings.HasPrefix(got, "/admin/inventory/ /admin/inventory/ /admin/inventory/inventories /admin/inventory/browse /admin/inventory/compare /admin/inventory/help") {
+	if got := strings.Join(nav, " "); got != "/admin/inventory/ /admin/inventory/browse /admin/inventory/about" {
 		t.Errorf("nav hrefs %q", got)
 	}
-	if got := doc.Find("#notifications-banner").AttrOr("hx-get", ""); got != "/admin/inventory/partials/notifications" {
-		t.Errorf("notifications hx-get %q", got)
+	if got := doc.Find(`link[rel="preload"]`).AttrOr("href", ""); !strings.HasPrefix(got, "/admin/inventory/static/source-sans-3.woff2?v=") {
+		t.Errorf("font href %q", got)
 	}
 }
 
@@ -122,7 +122,7 @@ func TestTemplates_NoRootRelativeURLs(t *testing.T) {
 			checkScriptPaths(t, f, m[1])
 		}
 	}
-	for _, f := range []string{"scripts/live.js", "scripts/help.js"} {
+	for _, f := range []string{"scripts/live.js", "scripts/levels.js"} {
 		checkScriptPaths(t, f, readFile(t, f))
 	}
 }

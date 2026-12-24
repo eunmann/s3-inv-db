@@ -78,7 +78,7 @@ func runTop(args []string) error {
 
 	parentPos, ok := idx.Lookup(*parent)
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrPrefixNotFound, *parent)
+		return prefixNotFound(*parent, idx)
 	}
 
 	results, err := idx.TopFiltered(parentPos, *depth, *limit, metric, indexread.Filter{MinCount: *minCount, MinBytes: *minBytes})

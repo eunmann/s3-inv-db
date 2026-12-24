@@ -31,6 +31,15 @@ type LevelNav struct {
 	Pages    int
 }
 
+// PagerView is the pager above or below a level's table.
+type PagerView struct {
+	Place string
+	Nav   LevelNav
+}
+
+// Pager is the nav's pager at place, "top" or "bottom".
+func (n LevelNav) Pager(place string) PagerView { return PagerView{Place: place, Nav: n} }
+
 // LevelForm is what the page's form keeps of the level shown: the text
 // of its prefix box and, as hidden inputs of the form ID names, the
 // view's other parameters. It is rendered inside the level, so a swap
@@ -142,7 +151,7 @@ func buildLevelNav(q levelQuery, rootLabel string, sortLinks map[string]inventor
 	crumbs := inventory.Breadcrumbs(q.prefix)
 	nav.Crumbs = make([]NavCrumb, len(crumbs))
 	for i, c := range crumbs {
-		nav.Crumbs[i] = NavCrumb{Label: templates.KeyHTML(c.Label), URL: q.url(c.Prefix, "", "", 1), Current: i == len(crumbs)-1}
+		nav.Crumbs[i] = NavCrumb{Label: templates.KeyHTML(c.Label + "/"), URL: q.url(c.Prefix, "", "", 1), Current: i == len(crumbs)-1}
 	}
 	nav.Crumbs[0].Label = templates.KeyHTML(rootLabel)
 	name, _ := humanfmt.EscapeKey(q.prefix)
@@ -193,18 +202,20 @@ func sortLabel(col string) string {
 	case inventory.SortColObjects:
 		return "Objects"
 	case inventory.SortColCost:
-		return "Est. cost / month"
+		return "Est. $/mo"
+	case inventory.SortColSizeChange, inventory.SortColCostChange:
+		return "Change"
 	}
 
 	return col
 }
 
-// rootLabel names a run's root prefix: its source bucket, or "Root" for
-// an ID that doesn't name one.
+// rootLabel names a run's root prefix: its source bucket's address, or
+// "/" for an ID that doesn't name one.
 func rootLabel(id inventory.ID) string {
 	if p := id.Split(); p.OK {
-		return p.Source
+		return "s3://" + p.Source + "/"
 	}
 
-	return "Root"
+	return "/"
 }

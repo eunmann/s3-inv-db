@@ -2,6 +2,8 @@ package templates_test
 
 import (
 	"bytes"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -16,7 +18,7 @@ func renderLayoutPage(t *testing.T) *goquery.Document {
 		t.Fatalf("New: %v", err)
 	}
 	var buf bytes.Buffer
-	if err := renderer.Render(&buf, "dashboard.html", map[string]any{"Title": "Dashboard"}); err != nil {
+	if err := renderer.Render(&buf, "about.html", map[string]any{"Title": "About these numbers"}); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	doc, err := goquery.NewDocumentFromReader(&buf)
@@ -68,8 +70,7 @@ func TestLayout_ErrorToast(t *testing.T) {
 	if boxes.Find("[data-error-toast-text]").Length() != 1 {
 		t.Error("toast has no [data-error-toast-text]")
 	}
-	closer := boxes.Find("button[data-error-toast-close]")
-	if label, _ := closer.Attr("aria-label"); label == "" {
+	if strings.TrimSpace(boxes.Find("button[data-error-toast-close]").Text()) == "" {
 		t.Error("toast needs a labelled close button")
 	}
 
@@ -92,28 +93,37 @@ func TestLayout_ErrorToast(t *testing.T) {
 	}
 }
 
-// TestLayout_BackgroundRefreshesSkipToast: requests the user did not
-// start (polls and live-refresh) repeat every few seconds while the
-// server is down, so their elements opt out of the error toast.
-func TestLayout_BackgroundRefreshesSkipToast(t *testing.T) {
+// TestLayout_CurrentPage: the navigation marks the page shown, and the
+// status notice live.js shows while the stream is down starts hidden.
+func TestLayout_CurrentPage(t *testing.T) {
 	doc := renderLayoutPage(t)
+	current := doc.Find(`nav[aria-label="Primary"] a[aria-current="page"]`)
+	if current.Length() != 1 || current.AttrOr("href", "") != "/about" {
+		t.Errorf("%d current pages, the first %q", current.Length(), current.AttrOr("href", ""))
+	}
+	if _, hidden := doc.Find("[data-live-status]").Attr("hidden"); !hidden {
+		t.Error("the stream's status notice doesn't start hidden")
+	}
+}
 
-	refreshers := doc.Find("[hx-trigger]").FilterFunction(func(_ int, s *goquery.Selection) bool {
-		trigger, _ := s.Attr("hx-trigger")
-
-		return strings.Contains(trigger, "every ") || strings.Contains(trigger, "live-refresh")
-	})
-	ids := map[string]bool{}
-	refreshers.Each(func(_ int, s *goquery.Selection) {
-		id, _ := s.Attr("id")
-		ids[id] = true
-		if _, ok := s.Attr("data-background-refresh"); !ok {
-			t.Errorf("#%s refreshes in the background but lacks data-background-refresh", id)
+// TestTemplates_BackgroundRefreshesSkipToast: requests the user did not
+// start repeat every few seconds while the server is down, so their
+// elements opt out of the error toast.
+func TestTemplates_BackgroundRefreshesSkipToast(t *testing.T) {
+	files, err := filepath.Glob("templates/partials/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refreshers []string
+	for _, f := range files {
+		for _, tag := range regexp.MustCompile(`<[a-z][^>]*hx-trigger="live-refresh"[^>]*>`).FindAllString(readFile(t, f), -1) {
+			refreshers = append(refreshers, filepath.Base(f))
+			if !strings.Contains(tag, "data-background-refresh") {
+				t.Errorf("%s refreshes in the background without data-background-refresh: %s", f, tag)
+			}
 		}
-	})
-	for _, id := range []string{"notifications-banner", "dashboard-live"} {
-		if !ids[id] {
-			t.Errorf("#%s is not a background refresher", id)
-		}
+	}
+	if got := strings.Join(refreshers, " "); got != "overview.html run_note.html runs.html" {
+		t.Errorf("background refreshers: %s", got)
 	}
 }

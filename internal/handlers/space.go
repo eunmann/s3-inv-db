@@ -130,13 +130,16 @@ func (h *Handlers) space(idx *indexread.Index, prefix string, maxParts int) (cli
 		return client.SpaceResponse{}, fmt.Errorf("split space: %w", err)
 	}
 	resp := client.SpaceResponse{
-		Prefix:         prefix,
-		Parts:          make([]client.SpacePart, 0, len(split.Parts)),
-		Total:          h.amount(split.Total, idx.TierBreakdown(pos)),
-		Rest:           h.amount(split.Rest, split.RestTiers),
-		MinBytes:       split.MinBytes,
-		AllDirect:      true,
-		NoStorageClass: idx.NoStorageClass(),
+		Prefix:   prefix,
+		Parts:    make([]client.SpacePart, 0, len(split.Parts)),
+		Total:    h.amount(split.Total, idx.TierBreakdown(pos)),
+		Rest:     h.amount(split.Rest, split.RestTiers),
+		MinBytes: split.MinBytes,
+
+		LargestChildBytes: split.LargestChild,
+		AllDirect:         true,
+		Children:          split.Children,
+		NoStorageClass:    idx.NoStorageClass(),
 	}
 	for i := range split.Parts {
 		p := &split.Parts[i]
@@ -147,7 +150,7 @@ func (h *Handlers) space(idx *indexread.Index, prefix string, maxParts int) (cli
 		resp.AllDirect = resp.AllDirect && p.Direct
 		resp.Parts = append(resp.Parts, client.SpacePart{
 			Prefix: name, Own: h.amount(p.Own, p.OwnTiers),
-			ObjectCount: p.Total.ObjectCount, TotalBytes: p.Total.TotalBytes, HasChildren: p.Children > 0,
+			ObjectCount: p.Total.ObjectCount, TotalBytes: p.Total.TotalBytes, Children: p.Children,
 		})
 	}
 

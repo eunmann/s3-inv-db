@@ -118,11 +118,11 @@ func TestBrowsePartial_RowsShowFormattedNumbers(t *testing.T) {
 	})
 	h := newWiredHandlers(t, mgr)
 	w := httptest.NewRecorder()
-	h.BrowsePage(w, newHXRequest(t, http.MethodGet, "/browse?inventory_id="+url.QueryEscape(id)))
+	h.BrowsePage(w, newHXRequest(t, http.MethodGet, browseURL(id, "")))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
-	rows := parseHTMLFragment(t, w.Body.String()).Find("table").Last().Find("tbody tr") // the children table follows the tier table
+	rows := parseHTMLFragment(t, w.Body.String()).Find("#children tbody tr")
 	if rows.Length() != 3 {
 		t.Fatalf("rows = %d, want 3", rows.Length())
 	}
@@ -138,12 +138,11 @@ func TestBrowsePartial_RowsShowFormattedNumbers(t *testing.T) {
 				t.Fatalf("row %q not in index", seg)
 			}
 			st := idx.Stats(pos)
-			// Name, Size, % of level, Objects, Est. cost / month.
 			want := []string{
 				humanfmt.BytesUint64(st.TotalBytes),
 				fmt.Sprintf("%.1f%%", float64(st.TotalBytes)/float64(rootBytes)*100),
-				humanfmt.CountUint64(st.ObjectCount),
 				pricing.FormatCost(pricing.ComputeMonthlyCost(idx.TierBreakdown(pos), prices).TotalMicrodollars),
+				humanfmt.CountUint64(st.ObjectCount),
 			}
 			for i, w := range want {
 				if got := strings.TrimSpace(visibleText(cells.Eq(i + 1))); got != w {
@@ -197,8 +196,8 @@ func TestBrowse_DirectObjectsCompleteTheLevel(t *testing.T) {
 
 	for _, page := range []string{"1", "2"} {
 		w := httptest.NewRecorder()
-		h.BrowsePage(w, newHXRequest(t, http.MethodGet, "/browse?"+url.Values{"inventory_id": {id}, "prefix": {"p/"}, "page_size": {"1"}, "page": {page}}.Encode()))
-		rows := parseHTMLFragment(t, w.Body.String()).Find("table").Last().Find("tbody tr")
+		h.BrowsePage(w, newHXRequest(t, http.MethodGet, browseURL(id, "p/")+"&page_size=1&page="+page))
+		rows := parseHTMLFragment(t, w.Body.String()).Find("#children tbody tr")
 		if _, ok := rows.First().Attr("data-direct"); rows.Length() != 2 || !ok {
 			t.Fatalf("page %s: %d rows (first is direct: %v), want the direct objects and one child", page, rows.Length(), ok)
 		}
@@ -220,7 +219,7 @@ func TestBrowse_LargeLevelLoadsDirectObjectsApart(t *testing.T) {
 	}
 	h := newWiredHandlers(t, loadCostIndex(t, id, objs))
 	w := httptest.NewRecorder()
-	h.BrowsePage(w, newHXRequest(t, http.MethodGet, "/browse?"+url.Values{"inventory_id": {id}, "prefix": {"p/"}}.Encode()))
+	h.BrowsePage(w, newHXRequest(t, http.MethodGet, browseURL(id, "p/")))
 	loader := parseHTMLFragment(t, w.Body.String()).Find("tr[data-direct]")
 	href, _ := loader.Attr("hx-get")
 	if loader.Length() != 1 || !strings.HasPrefix(href, "/partials/browse/direct?") {
@@ -236,7 +235,7 @@ func TestBrowse_LargeLevelLoadsDirectObjectsApart(t *testing.T) {
 
 		return parseHTMLFragment(t, "<table>"+w.Body.String()+"</table>").Find("tr")
 	}
-	if row := direct(href); row.Length() != 1 || !strings.Contains(row.Text(), "Objects directly at this level") || !strings.Contains(row.Text(), "1.0") {
+	if row := direct(href); row.Length() != 1 || !strings.Contains(row.Text(), "objects directly here") || !strings.Contains(row.Text(), "1.0") {
 		t.Errorf("row = %q", squash(row.Text()))
 	}
 	if rows := direct(strings.Replace(href, "p%2F", "", 1)); rows.Length() != 0 {

@@ -11,30 +11,27 @@ import (
 	"github.com/eunmann/s3-inv-db/client"
 )
 
+// collectNotifications is what went wrong without anyone asking: the
+// failed listing, and failed auto-loads.
 func (h *Handlers) collectNotifications(ctx context.Context) []client.Notification {
 	out := make([]client.Notification, 0, 8)
-	// Failures of a configuration whose auto-load is off are history.
-	configs := h.autoLoadConfigs(ctx)
-	for id, c := range configs {
-		if c.LastPollError == "" {
-			continue
+	if h.discovery.Enabled() {
+		if _, listing, err := h.discovery.Snapshot(ctx); err == nil && listing.Err != nil {
+			out = append(out, client.Notification{
+				Kind:    client.NotificationListing,
+				Title:   "S3 couldn't be listed",
+				Message: listing.Err.Error(),
+				Summary: summarizeListingError(listing.Err.Error()),
+				Target:  h.s3SourceURI,
+				At:      listing.FailedAt,
+			})
 		}
-		out = append(out, client.Notification{
-			Kind:    client.NotificationPoll,
-			Title:   "Discovery poll failed",
-			Message: c.LastPollError,
-			Summary: summarizePollError(c.LastPollError),
-			Target:  id,
-			At:      c.LastPolledAt,
-		})
 	}
 	infos := h.manager.List()
 	for i := range infos {
 		info := &infos[i]
-		if info.AutoLoadFailureCount == 0 || info.Error == "" {
-			continue
-		}
-		if _, on := configs[info.ID.ConfigID()]; !on {
+		// Failures of a configuration whose auto-load is off are history.
+		if info.AutoLoadFailureCount == 0 || info.Error == "" || !h.autoLoads(info.ID.ConfigID()) {
 			continue
 		}
 		title := "Auto-load failed"
@@ -57,21 +54,7 @@ func (h *Handlers) collectNotifications(ctx context.Context) []client.Notificati
 	return out
 }
 
-// NotificationsAPI returns aggregated failure notifications for the
-// page-level banner.
+// NotificationsAPI returns what went wrong in the background.
 func (h *Handlers) NotificationsAPI(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, client.NotificationsResponse{Notifications: h.collectNotifications(r.Context())})
-}
-
-// NotificationsPartial renders the banner HTML; empty when nothing to surface.
-func (h *Handlers) NotificationsPartial(w http.ResponseWriter, r *http.Request) {
-	setHTMLHeaders(w)
-	notifs := h.collectNotifications(r.Context())
-	if len(notifs) == 0 {
-		return
-	}
-	data := struct {
-		Notifications []client.Notification
-	}{Notifications: notifs}
-	h.renderHTMLPartial(w, r, "notifications_banner.html", "render notifications", data)
 }

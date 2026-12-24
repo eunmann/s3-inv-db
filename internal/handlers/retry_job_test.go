@@ -177,7 +177,7 @@ func waitForFollowOn(t *testing.T, store *jobs.Store, invID inventory.ID, prevID
 }
 
 // A build whose final state never reached the store isn't running: its
-// row and drawer say so, and it can be retried instead of answering 409
+// row and log say so, and it can be retried instead of answering 409
 // until the server restarts.
 func TestLostJob_ReadsAsEndedAndCanBeRetried(t *testing.T) {
 	disc := inventory.Inventory{SourceBucket: "b", Name: "i", Run: "2026-05-13T03-00Z", ManifestKey: "k/manifest.json"}
@@ -190,12 +190,13 @@ func TestLostJob_ReadsAsEndedAndCanBeRetried(t *testing.T) {
 	if err := h.JobStoreForTest().Upsert(t.Context(), lost); err != nil {
 		t.Fatal(err)
 	}
-	req := chiCtxWithParams(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", http.NoBody), "src", "b", "id", "i", "run", disc.Run)
-	for name, page := range map[string]http.HandlerFunc{"inventories": h.InventoriesPage, "drawer": h.RunDrawer} {
-		w := httptest.NewRecorder()
-		page(w, req)
-		if body := w.Body.String(); !strings.Contains(body, "lost track of this build") || strings.Contains(body, "data-live-bar") {
-			t.Errorf("%s still shows the lost build as running", name)
+	overview, err := getOverview(t, h).Html()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for page, body := range map[string]string{"overview": overview, "runs": runsHTML(t, h, "b/i", "?log="+disc.Run)} {
+		if !strings.Contains(body, "lost track of this build") || strings.Contains(body, "data-live-bar") {
+			t.Errorf("%s still shows the lost build as running", page)
 		}
 	}
 	w := httptest.NewRecorder()

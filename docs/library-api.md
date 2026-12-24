@@ -53,6 +53,8 @@ fmt.Printf("%d objects, %d bytes\n", stats.ObjectCount, stats.TotalBytes)
   `SplitChanges` (what changed between two indexes): a few prefixes at
   any depth that, with what is left, add up exactly. Their cost follows
   the smallest share listed and the depth, not the index's size.
+- **Search**: `MatchPrefix` (the children an unknown prefix may be the
+  start of, by binary search).
 - **Per-tier**: `HasTierData`, `TierBreakdown`, `TierBreakdownMap`.
 - **Coverage**: `Source` (the bucket, the scan date, the columns the
   inventory had) and `Noncurrent` (the noncurrent versions under a

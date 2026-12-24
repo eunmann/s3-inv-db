@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/client"
-	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 )
 
@@ -150,13 +149,6 @@ func TestGroupManagerForAPI_GroupsAndFallsBack(t *testing.T) {
 	}
 	if fallback.SourceBucket != "_other_" {
 		t.Errorf("legacy ID didn't fall back to _other_ group: %+v", fallback)
-	}
-}
-
-func TestInventoryGroup_ConfigID(t *testing.T) {
-	g := handlers.InventoryGroup{SourceBucket: "src-a", Name: "inv-1"}
-	if got := g.ConfigID(); got != "src-a/inv-1" {
-		t.Errorf("ConfigID() = %q, want %q", got, "src-a/inv-1")
 	}
 }
 

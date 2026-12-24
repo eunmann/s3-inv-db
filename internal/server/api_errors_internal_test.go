@@ -54,7 +54,7 @@ func TestAPIErrors_RouterAndMiddlewareAnswerJSON(t *testing.T) {
 			{http.MethodGet, "/api", "", http.StatusNotFound, `{"error":"no such API route"}`, ""},
 			{http.MethodGet, "/api/jobs/j1/cancel", "", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`, "POST"},
 			{http.MethodPut, "/api/inventories/x", "", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`, "GET, HEAD, DELETE"},
-			{http.MethodPost, "/api/inventories/x/pin", "https://evil.example", http.StatusForbidden, `{"error":"cross-origin request rejected"}`, ""},
+			{http.MethodPost, "/api/inventories/x/load", "https://evil.example", http.StatusForbidden, `{"error":"cross-origin request rejected"}`, ""},
 		} {
 			w := serve(tc.method, tc.path, tc.origin)
 			name := tc.method + " " + base + tc.path

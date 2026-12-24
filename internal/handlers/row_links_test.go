@@ -29,12 +29,12 @@ var linkObjs = []costObj{
 	{"leaf/o", 4, tiers.Standard},
 }
 
-// rowLinks maps each linked row's segment to its link element.
+// rowLinks maps each linked child's segment to its link element.
 func rowLinks(t *testing.T, body string) map[string]*goquery.Selection {
 	t.Helper()
 	doc := parseHTMLFragment(t, body)
 	links := map[string]*goquery.Selection{}
-	doc.Find(`tbody [hx-get]`).Each(func(_ int, s *goquery.Selection) {
+	doc.Find(`[aria-labelledby="children-title"] tbody [hx-get]`).Each(func(_ int, s *goquery.Selection) {
 		links[strings.TrimSuffix(strings.TrimSpace(s.Text()), "/")] = s
 	})
 
@@ -93,7 +93,7 @@ func assertLinksKeepPageSize(t *testing.T, body, target, size string) {
 func TestBrowse_RowLinksEscapeEveryLayer(t *testing.T) {
 	mgr := loadCostIndex(t, linkFromID, linkObjs)
 	h := newWiredHandlers(t, mgr)
-	target := "/browse?inventory_id=" + url.QueryEscape(string(linkFromID))
+	target := browseURL(string(linkFromID), "")
 	requests := map[string]func(t *testing.T) *http.Request{
 		"partial": func(t *testing.T) *http.Request {
 			t.Helper()
@@ -123,7 +123,7 @@ func TestBrowse_RowLinksEscapeEveryLayer(t *testing.T) {
 				if !ok {
 					t.Fatalf("no link for %q", seg)
 				}
-				want := "/browse?" + url.Values{"inventory_id": {string(linkFromID)}, "prefix": {seg + "/"}}.Encode()
+				want := browseURL(string(linkFromID), seg+"/")
 				for _, attr := range []string{"href", "hx-get"} {
 					if got, _ := s.Attr(attr); got != want {
 						t.Errorf("%q %s\n got %q\nwant %q", seg, attr, got, want)
@@ -176,10 +176,10 @@ var navObjs = []costObj{
 func TestBrowse_NavigationIsRealLinks(t *testing.T) {
 	mgr := loadCostIndex(t, linkFromID, navObjs)
 	h := newWiredHandlers(t, mgr)
-	q := url.Values{"inventory_id": {string(linkFromID)}, "prefix": {"a/b/"}, "page": {"2"}, "page_size": {"1"}}
+	target := browseURL(string(linkFromID), "a/b/") + "&page=2&page_size=1"
 	for _, hx := range []bool{false, true} {
 		w := httptest.NewRecorder()
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/browse?"+q.Encode(), http.NoBody)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
 		if hx {
 			req.Header.Set("HX-Request", "true")
 		}
@@ -192,7 +192,7 @@ func TestBrowse_NavigationIsRealLinks(t *testing.T) {
 		assertLinksKeepPageSize(t, w.Body.String(), "#browse-target", "1")
 		doc := parseHTMLFragment(t, w.Body.String())
 		next, _ := doc.Find(`a[rel="next"]`).Attr("href")
-		wantNext := "/browse?" + url.Values{"inventory_id": {string(linkFromID)}, "prefix": {"a/b/"}, "sort": {"size"}, "dir": {"desc"}, "page": {"3"}, "page_size": {"1"}}.Encode()
+		wantNext := "/browse?" + url.Values{"inventory": {"src/inv"}, "run": {"2026-01-01T00-00Z"}, "prefix": {"a/b/"}, "sort": {"size"}, "dir": {"desc"}, "page": {"3"}, "page_size": {"1"}}.Encode()
 		if next != wantNext {
 			t.Errorf("next page\n got %q\nwant %q", next, wantNext)
 		}

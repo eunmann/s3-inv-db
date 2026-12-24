@@ -181,7 +181,7 @@ func TestIndexSource_FailedDownloadKeepsPreLoadPin(t *testing.T) {
 }
 
 // TestIndexSource_PagesNameTheSource: with only an index source, the
-// dashboard and inventories pages say where runs are discovered from.
+// overview and runs pages say where runs are discovered from.
 func TestIndexSource_PagesNameTheSource(t *testing.T) {
 	raw := s3test.RawClient(t)
 	source := "s3://" + s3test.Bucket(t, raw) + "/idx/"
@@ -194,7 +194,7 @@ func TestIndexSource_PagesNameTheSource(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = srv.manager.Close() })
 
-	for _, page := range []string{"/", "/inventories"} {
+	for _, page := range []string{"/"} {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost"+page, http.NoBody)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)

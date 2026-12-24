@@ -63,32 +63,28 @@ func compareViewTarget() string {
 func compareRows(doc *goquery.Document) map[string]*goquery.Selection {
 	rows := map[string]*goquery.Selection{}
 	doc.Find("tbody tr").Each(func(_ int, tr *goquery.Selection) {
-		seg := strings.TrimSuffix(strings.TrimSpace(tr.Find("td").First().Find(".font-mono").Text()), "/")
+		seg := strings.TrimSuffix(strings.TrimSpace(tr.Find("td.n").Text()), "/")
 		rows[seg] = tr
 	})
 
 	return rows
 }
 
-func TestComparePartial_GrowthIsRedShrinkageGreen(t *testing.T) {
+func TestComparePartial_GrowthAndShrinkageAreMarked(t *testing.T) {
 	doc := compareViewGet(t, compareViewHandlers(t), compareViewTarget())
 	rows := compareRows(doc)
-	for seg, colour := range map[string]string{"grew": "rose", "shrank": "emerald", "same": "gray", "new": "rose", "gone": "emerald"} {
+	for seg, class := range map[string]string{"grew": "up", "shrank": "down", "same": "m", "new": "up", "gone": "down"} {
 		tr, ok := rows[seg]
 		if !ok {
 			t.Fatalf("no row for %q", seg)
 		}
-		size := tr.Find("td").Eq(3).Find("div").First()
-		if class, _ := size.Attr("class"); !strings.Contains(class, "text-"+colour+"-") {
-			t.Errorf("%s size delta %q: class %q, want %s", seg, strings.TrimSpace(size.Text()), class, colour)
+		size := tr.Find("td").Eq(2).Find("span").First()
+		if !size.HasClass(class) {
+			t.Errorf("%s size delta %q: class %q, want %s", seg, squash(size.Text()), size.AttrOr("class", ""), class)
 		}
 	}
-	headline := doc.Find("dl dd").First()
-	if class, _ := headline.Attr("class"); !strings.Contains(class, "text-rose-") {
-		t.Errorf("headline size delta %q: class %q, want rose (the root grew)", strings.TrimSpace(headline.Text()), class)
-	}
-	if legend := doc.Text(); !strings.Contains(legend, "Red: grew") || !strings.Contains(legend, "Green: shrank") {
-		t.Error("colour legend missing")
+	if hero := doc.Find(".hero .t"); hero.Find(".up").Length() != 2 || !strings.HasPrefix(squash(visibleText(hero)), "+$0.05 (+67%)") {
+		t.Errorf("totals %q, want the root's cost and size up", squash(visibleText(hero)))
 	}
 }
 
@@ -99,7 +95,7 @@ func TestComparePartial_TagsOnlyNewAndRemovedRows(t *testing.T) {
 		if !ok {
 			t.Fatalf("no row for %q", seg)
 		}
-		got := strings.TrimSpace(tr.Find("td").Eq(2).Find("span.rounded-full").Text())
+		got := strings.TrimSpace(tr.Find("td").Eq(1).Find(".tag").Text())
 		if got != badge {
 			t.Errorf("%s badge = %q, want %q", seg, got, badge)
 		}
@@ -132,8 +128,8 @@ func TestCompare_PutCostOnlyInJSON(t *testing.T) {
 
 func TestComparePartial_RootTitledWithBucket(t *testing.T) {
 	doc := compareViewGet(t, compareViewHandlers(t), compareViewTarget())
-	if got := strings.TrimSpace(doc.Find("#level-title").Text()); got != "my-bucket" {
-		t.Errorf("title = %q, want my-bucket", got)
+	if got := strings.TrimSpace(doc.Find("#level-title").Text()); got != "s3://my-bucket/" {
+		t.Errorf("title = %q, want s3://my-bucket/", got)
 	}
 	if html, _ := doc.Html(); strings.Contains(html, "Root") || strings.Contains(html, "the root") {
 		t.Error(`root still says "Root" or "the root"`)
@@ -154,7 +150,7 @@ func TestComparePartial_DirectObjectsRow(t *testing.T) {
 	if _, ok := rows.First().Attr("data-direct"); rows.Length() != 2 || !ok {
 		t.Fatalf("rows = %d (first is direct: %v), want the direct objects, then a/", rows.Length(), ok)
 	}
-	if got := strings.Join(strings.Fields(visibleText(rows.First().Find("td").Eq(3))), " "); got != "+4 B (+133%) 3 B → 7 B" {
+	if got := strings.Join(strings.Fields(visibleText(rows.First().Find("td").Eq(2))), " "); got != "+4 B (+133%) 3 B → 7 B" {
 		t.Errorf("direct size = %q", got)
 	}
 
@@ -163,7 +159,7 @@ func TestComparePartial_DirectObjectsRow(t *testing.T) {
 		t.Errorf("rows under a/ = %d with unchanged hidden, want none", n)
 	}
 	shown := compareViewGet(t, h, hidden+"&show_unchanged=true").Find("tbody tr")
-	if got := strings.Join(strings.Fields(visibleText(shown.First().Find("td").Eq(3))), " "); !strings.HasPrefix(got, "±0") {
+	if got := strings.Join(strings.Fields(visibleText(shown.First().Find("td").Eq(2))), " "); !strings.HasPrefix(got, "0 1 B") {
 		t.Errorf("direct size change under a/ = %q, want none", got)
 	}
 

@@ -1,9 +1,8 @@
 {{template "layout" .}}
 
 {{define "content"}}
-<div class="px-4 py-16 sm:px-0 text-center">
-    <h1 class="text-2xl font-semibold text-gray-900 dark:text-gray-100">{{.Title}}</h1>
-    <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">{{.Text}}</p>
-    <p class="mt-6"><a href="{{path "/"}}" class="text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:underline">Go to the dashboard</a></p>
-</div>
+<section class="p">
+    <div class="h"><h1>{{.Title}}</h1></div>
+    <div class="foot">{{.Text}} <a href="{{path "/"}}">Go to the Overview</a></div>
+</section>
 {{end}}

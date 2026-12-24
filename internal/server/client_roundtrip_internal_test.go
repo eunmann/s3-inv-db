@@ -107,7 +107,7 @@ func TestClientRoundTrip(t *testing.T) {
 			roundTripInventoryReads(t, c)
 			roundTripListings(t, c)
 			roundTripRegisteredLifecycle(t, c, indexOf(t, map[string]uint64{"p/x": 1}))
-			roundTripSettings(t, c)
+			roundTripNoSource(t, c)
 			roundTripJobs(t, srv, c)
 			roundTripErrors(t, c)
 		})
@@ -207,8 +207,8 @@ func roundTripListings(t *testing.T, c *client.Client) {
 	}
 }
 
-// roundTripRegisteredLifecycle registers an index, loads, pins, unloads
-// and deletes it.
+// roundTripRegisteredLifecycle registers an index, loads, unloads and
+// deletes it.
 func roundTripRegisteredLifecycle(t *testing.T, c *client.Client, dir string) {
 	t.Helper()
 	ctx := t.Context()
@@ -226,11 +226,8 @@ func roundTripRegisteredLifecycle(t *testing.T, c *client.Client, dir string) {
 	if _, err := c.Load(ctx, "plain"); !errors.Is(err, client.ErrConflict) {
 		t.Errorf("Load a loaded inventory: %v, want ErrConflict", err)
 	}
-	if err := c.SetPinned(ctx, "plain", true); err != nil {
-		t.Errorf("SetPinned: %v", err)
-	}
 	if inv, err := c.Inventory(ctx, "plain"); err != nil || !inv.Pinned {
-		t.Errorf("after SetPinned: %+v, %v", inv, err)
+		t.Errorf("a run loaded by hand: %+v, %v; want it pinned", inv, err)
 	}
 	inv, err = c.Unload(ctx, "plain")
 	if err != nil || inv.State != client.StateNotLoaded || inv.UserUnloadedAt.IsZero() || inv.Totals == nil || inv.Totals.ObjectCount != 1 {
@@ -244,12 +241,8 @@ func roundTripRegisteredLifecycle(t *testing.T, c *client.Client, dir string) {
 	}
 }
 
-func roundTripSettings(t *testing.T, c *client.Client) {
+func roundTripNoSource(t *testing.T, c *client.Client) {
 	t.Helper()
-	off := false
-	if err := c.SetAutoLoad(t.Context(), "src", "inv", client.AutoLoadSettings{AutoLoad: &off, Retention: 3}); err != nil {
-		t.Errorf("SetAutoLoad: %v", err)
-	}
 	if _, err := c.Refresh(t.Context()); !errors.Is(err, client.ErrUnavailable) {
 		t.Errorf("Refresh with no source: %v, want ErrUnavailable", err)
 	}

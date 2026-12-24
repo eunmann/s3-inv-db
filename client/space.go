@@ -30,7 +30,8 @@ type SpaceResponse struct {
 	InventoryID string `json:"inventory_id"`
 	Prefix      string `json:"prefix"`
 	// Parts are the prefixes with the most bytes of their own, largest
-	// first. Empty when the bytes are spread evenly over many prefixes.
+	// first. Empty when the bytes are spread evenly over many prefixes:
+	// parts that hold under 10% together are listed only if each holds 5%.
 	Parts []SpacePart `json:"parts"`
 	Total Amount      `json:"total"`
 	// Rest is what no part holds.
@@ -41,6 +42,11 @@ type SpaceResponse struct {
 	// AllDirect is set when every part is a child of the prefix, so the
 	// children say as much.
 	AllDirect bool `json:"all_direct"`
+	// Children is the prefix's child prefixes, and LargestChildBytes the
+	// most one of them holds, 0 when that is under 0.1%: how evenly the
+	// bytes are spread when there are no parts.
+	Children          uint64 `json:"children"`
+	LargestChildBytes uint64 `json:"largest_child_bytes"`
 	// NoStorageClass is as in StatsResponse.
 	NoStorageClass bool `json:"no_storage_class,omitempty"`
 }
@@ -53,7 +59,8 @@ type SpacePart struct {
 	// ObjectCount and TotalBytes are all it holds.
 	ObjectCount uint64 `json:"object_count"`
 	TotalBytes  uint64 `json:"total_bytes"`
-	HasChildren bool   `json:"has_children"`
+	// Children is its child prefixes.
+	Children uint64 `json:"children"`
 }
 
 // ChangesQuery asks what changed under a prefix from one run to another

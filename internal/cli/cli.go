@@ -6,9 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/eunmann/s3-inv-db/internal/appconfig"
 	"github.com/eunmann/s3-inv-db/internal/buildinfo"
+	"github.com/eunmann/s3-inv-db/pkg/indexread"
 	"github.com/eunmann/s3-inv-db/pkg/logging"
 )
 
@@ -123,4 +125,29 @@ func initLogging(lf *loggingFlags, fs *flag.FlagSet, fileCfg *appconfig.Config) 
 	debug := appconfig.PickFile(*lf.verbose, explicit["verbose"], fileCfg, func(c *appconfig.Config) *bool { return c.Verbose })
 	human := appconfig.PickFile(*lf.prettyLogs, explicit["pretty-logs"], fileCfg, func(c *appconfig.Config) *bool { return c.PrettyLogs })
 	logging.Init(logging.Options{Debug: debug, Human: human})
+}
+
+// matchesNamed is the most prefixes an error names for a missing one.
+const matchesNamed = 10
+
+// prefixNotFound says prefix is missing and what it may be the start of
+// in the first of indexes that has any such prefix.
+func prefixNotFound(prefix string, indexes ...*indexread.Index) error {
+	for _, idx := range indexes {
+		m, err := idx.MatchPrefix(prefix, matchesNamed)
+		if err != nil {
+			return fmt.Errorf("match prefix: %w", err)
+		}
+		if m.Total == 0 {
+			continue
+		}
+		names := strings.Join(m.Prefixes, ", ")
+		if more := m.Total - uint64(len(m.Prefixes)); more > 0 {
+			names += fmt.Sprintf(" or one of %d more", more)
+		}
+
+		return fmt.Errorf("%w: %s; it may be %s", ErrPrefixNotFound, prefix, names)
+	}
+
+	return fmt.Errorf("%w: %s", ErrPrefixNotFound, prefix)
 }

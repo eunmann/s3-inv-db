@@ -33,7 +33,7 @@ func TestBrowser_DrillDownShowsTheTopOfTheLevel(t *testing.T) {
 	u.load(uiRun)
 	tb := newTab(t)
 	for _, dir := range []string{"dir45", "dir89"} {
-		tb.open(u.url + "/browse?inventory_id=src%2Finv%2F2026-10-24T03-00Z")
+		tb.open(u.url + browseURL)
 		tb.click(`#browse-target td a[href*="` + dir + `"]`)
 		tb.wait(`document.getElementById('browse-target').innerText.includes('sub00/') && !document.querySelector('.htmx-request')`)
 		tb.frames()
@@ -49,7 +49,7 @@ func TestBrowser_SortKeepsAVisibleLevelInPlace(t *testing.T) {
 	u.src.addRun(uiRun, wideObjects())
 	u.load(uiRun)
 	tb := newTab(t)
-	tb.open(u.url + "/browse?inventory_id=src%2Finv%2F2026-10-24T03-00Z")
+	tb.open(u.url + browseURL)
 	eval[bool](tb, `(window.scrollTo(0, 200), true)`)
 	before := eval[float64](tb, `window.scrollY`)
 	tb.click(`#sort-objects`)

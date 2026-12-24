@@ -123,8 +123,9 @@ s3-inv-db browse --index ./my-index --prefix "data/2024/" --depth 1
 ```
 
 Lists the children at `--depth` (default 1) below `--prefix` (default
-`""`, the root) with per-child object count and total bytes. A prefix
-not in the index is an error. Equivalent to the HTTP `/api/browse` endpoint
+`""`, the root) with per-child object count and total bytes. As in
+every command that takes a prefix, one not in the index is an error,
+which names up to 10 prefixes it may be the start of. Equivalent to the HTTP `/api/browse` endpoint
 without the server.
 
 ## `space`
@@ -138,7 +139,9 @@ Splits the bytes under `--prefix` (default `""`, the root) over at most
 and "everything else". Each counts only what the ones below it don't, so
 they add up to the total. See
 [the HTTP API](http-api.md#where-the-space-is-and-what-changed) for how
-they are picked. `--price-table` and `--config` are as in `query`.
+they are picked, and for when few or none are: with `--limit` a prefix
+spread evenly over many has no list. `--price-table` and `--config` are
+as in `query`.
 
 ## `compare`
 

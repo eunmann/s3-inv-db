@@ -112,7 +112,7 @@ type ManifestSize struct {
 type ManifestSizeFunc func(ctx context.Context, bucket, key string) (ManifestSize, error)
 
 // IndexRatios keeps each configuration's learned IndexRatio across
-// restarts. ConfigStore implements it.
+// restarts. RatioStore implements it.
 type IndexRatios interface {
 	IndexRatio(ctx context.Context, source, name string) (IndexRatio, error)
 	RecordIndexRatio(ctx context.Context, source, name string, r IndexRatio) error
@@ -137,6 +137,7 @@ type Discovery struct {
 	ratios     IndexRatios
 	manager    *Catalog
 	bgStop     chan struct{}
+	fit        func(id ID, estimate uint64) (LoadFit, error)
 	bgClock    func() time.Time
 	cacheViews []MergedInventory
 	refreshSF  singleflight.Group
@@ -191,6 +192,20 @@ func WithGate(gate GatedLoadFunc, sizer ManifestSizeFunc) DiscoveryOption {
 		d.gate = gate
 		d.sizer = sizer
 	}
+}
+
+// LoadFit says whether the disk budget would admit a load by hand.
+type LoadFit struct {
+	// NeedBytes is the index's estimated size, FreeBytes the most the
+	// load could have after unloading every run it may.
+	NeedBytes uint64
+	FreeBytes uint64
+	Fits      bool
+}
+
+// WithFit lets Fit foresee what the gate attached with WithGate answers.
+func WithFit(fit func(id ID, estimate uint64) (LoadFit, error)) DiscoveryOption {
+	return func(d *Discovery) { d.fit = fit }
 }
 
 // WithIndexRatios has gated loads record each configuration's measured
@@ -674,6 +689,24 @@ func (d *Discovery) loadInternal(ctx context.Context, disc Inventory, onProgress
 	}
 
 	return nil
+}
+
+// Fit says whether a load of disc by hand would be admitted now, from
+// what its listing says about its size. It fits when that isn't known, as
+// a load then finds out.
+func (d *Discovery) Fit(ctx context.Context, disc Inventory) LoadFit {
+	if d.fit == nil || disc.FileFormat == "" || disc.Error != "" || disc.TotalBytes <= 0 {
+		return LoadFit{Fits: true}
+	}
+	size := ManifestSize{FileFormat: disc.FileFormat, DataBytes: uint64(disc.TotalBytes)}
+	fit, err := d.fit(disc.CompositeID(), EstimateIndexBytes(size.FileFormat, size.DataBytes, d.learnedRatio(ctx, disc, size)))
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Str("config", disc.ConfigID()).Msg("foresee disk budget")
+
+		return LoadFit{Fits: true}
+	}
+
+	return fit
 }
 
 // learnedRatio is the index ratio disc's configuration last measured,

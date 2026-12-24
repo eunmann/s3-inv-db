@@ -3,8 +3,6 @@ package client
 import (
 	"context"
 	"net/http"
-	"net/url"
-	"strconv"
 	"time"
 )
 
@@ -42,8 +40,10 @@ type Inventory struct {
 	// LoadDuration is how long the last successful load took; set only
 	// while State is StateLoaded.
 	LoadDuration time.Duration `json:"load_duration_ns,omitempty"`
-	Pinned       bool          `json:"pinned"`
-	HasTierData  bool          `json:"has_tier_data"`
+	// Pinned is set for a run loaded by hand: it stays until it is
+	// unloaded, never to make room for another.
+	Pinned      bool `json:"pinned"`
+	HasTierData bool `json:"has_tier_data"`
 	// Totals is what the run held when last loaded, kept when it is
 	// unloaded; nil before its first load.
 	Totals *RunTotals `json:"totals,omitempty"`
@@ -140,24 +140,10 @@ type DeleteResponse struct {
 	Status string `json:"status"`
 }
 
-// OKResponse is the answer of the pin and auto-load settings.
-type OKResponse struct {
-	OK bool `json:"ok"`
-}
-
 // RefreshResponse is POST /api/indexes/refresh.
 type RefreshResponse struct {
 	// AutoLoad reports whether an auto-load poll was started.
 	AutoLoad bool `json:"auto_load"`
-}
-
-// AutoLoadSettings is what SetAutoLoad changes; a zero field is left
-// as it is.
-type AutoLoadSettings struct {
-	// AutoLoad turns auto-load on or off.
-	AutoLoad *bool
-	// Retention is how many runs auto-load keeps loaded.
-	Retention uint32
 }
 
 func inventoryPath(id string) string { return "/api/inventories/" + segment(id) }
@@ -221,32 +207,6 @@ func (c *Client) Unload(ctx context.Context, id string) (Inventory, error) {
 // loading.
 func (c *Client) Delete(ctx context.Context, id string) error {
 	return c.do(ctx, request{method: http.MethodDelete, path: inventoryPath(id), out: &DeleteResponse{}})
-}
-
-// SetPinned pins or unpins an inventory; a pinned run is never evicted
-// to make room: POST /api/inventories/{id}/pin.
-func (c *Client) SetPinned(ctx context.Context, id string, pinned bool) error {
-	form := url.Values{"pinned": {strconv.FormatBool(pinned)}}
-	return c.do(ctx, request{method: http.MethodPost, path: inventoryPath(id) + "/pin", form: form, out: &OKResponse{}})
-}
-
-// SetAutoLoad changes a configuration's auto-load settings: POST
-// /api/configurations/{source}/{name}/auto-load. ErrConflict when the
-// server's config file sets one that s changes.
-func (c *Client) SetAutoLoad(ctx context.Context, source, name string, s AutoLoadSettings) error {
-	form := url.Values{}
-	if s.AutoLoad != nil {
-		v := "off"
-		if *s.AutoLoad {
-			v = "on"
-		}
-		form.Set("auto_load", v)
-	}
-	if s.Retention > 0 {
-		form.Set("retention", strconv.FormatUint(uint64(s.Retention), 10))
-	}
-	path := "/api/configurations/" + segment(source) + "/" + segment(name) + "/auto-load"
-	return c.do(ctx, request{method: http.MethodPost, path: path, form: form, out: &OKResponse{}})
 }
 
 // Refresh lists the server's source now and starts an auto-load poll:
