@@ -1,6 +1,6 @@
 module github.com/eunmann/s3-inv-db
 
-go 1.27.4
+go 1.27.5
 
 // v0.3.0's go.mod carried a replace directive, so go install of its
 // commands fails (#299).
