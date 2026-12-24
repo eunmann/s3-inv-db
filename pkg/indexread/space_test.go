@@ -173,10 +173,31 @@ func movedBy(parts []scanPart) uint64 {
 	return sum
 }
 
-// capped raises p's cut past its first part over maxParts until none is.
-func capped(p scanSplit, maxParts int, at func(minBytes uint64) scanSplit) scanSplit {
-	for maxParts > 0 && len(p.parts) > maxParts {
-		p = at(p.parts[maxParts].moved + 1)
+// largestKid is the bytes of root's largest child.
+func (s scan) largestKid(root string) uint64 {
+	var largest uint64
+	for k := range s[root].kids {
+		largest = max(largest, s[k].stats.TotalBytes)
+	}
+
+	return largest
+}
+
+// notable drops p's parts over maxParts with those up to a quarter
+// larger, and all under 5% when they come to less than 10%.
+func notable(p scanSplit, maxParts int, total uint64, at func(minBytes uint64) scanSplit) scanSplit {
+	large := partOf(total, 20)
+	atMost := func(p scanSplit) scanSplit {
+		for maxParts > 0 && len(p.parts) > maxParts {
+			over := p.parts[maxParts].moved
+			p = at(max(over+1, min(over+over/4, large)))
+		}
+
+		return p
+	}
+	p = atMost(p)
+	if movedBy(p.parts) < partOf(total, 10) && p.minBytes < large {
+		p = atMost(at(large))
 	}
 
 	return p
@@ -186,7 +207,7 @@ func capped(p scanSplit, maxParts int, at func(minBytes uint64) scanSplit) scanS
 func wantSpace(s scan, root string, maxParts int) scanSplit {
 	at := func(minBytes uint64) scanSplit { return splitScan(nil, s, root, minBytes) }
 
-	return capped(uncappedSpace(s, root), maxParts, at)
+	return notable(uncappedSpace(s, root), maxParts, s[root].stats.TotalBytes, at)
 }
 
 func uncappedSpace(s scan, root string) scanSplit {
@@ -204,10 +225,13 @@ func uncappedSpace(s scan, root string) scanSplit {
 func wantChanges(before, after scan, root string, maxParts int) scanSplit {
 	at := func(minBytes uint64) scanSplit { return splitScan(before, after, root, minBytes) }
 
-	return capped(uncappedChanges(before, after, root), maxParts, at)
+	p, moved := uncappedChanges(before, after, root)
+
+	return notable(p, maxParts, moved, at)
 }
 
-func uncappedChanges(before, after scan, root string) scanSplit {
+//nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
+func uncappedChanges(before, after scan, root string) (scanSplit, uint64) {
 	var size uint64
 	for _, s := range []scan{before, after} {
 		if n := s[root]; n != nil {
@@ -222,11 +246,11 @@ func uncappedChanges(before, after scan, root string) scanSplit {
 			break
 		}
 		if p := splitScan(before, after, root, minBytes); 2*movedBy(p.parts) >= moved {
-			return p
+			return p, moved
 		}
 	}
 
-	return finest
+	return finest, moved
 }
 
 // spaceShapes are object lists whose bytes lie differently in the tree.
@@ -387,6 +411,12 @@ func checkSpace(t *testing.T, idx *indexread.Index, s scan, root string, maxPart
 		want = indexread.Space{Total: total, Rest: total, RestTiers: tierList(s[root].tiers)}
 		split.parts = nil
 	}
+	if total.TotalBytes > 0 {
+		want.Children = uint64(len(s[root].kids))
+		if largest := s.largestKid(root); largest >= partOf(total.TotalBytes, 1000) || got.LargestChild != 0 {
+			want.LargestChild = largest
+		}
+	}
 	for _, p := range split.parts {
 		at, _ := idx.Lookup(p.prefix)
 		want.Parts = append(want.Parts, indexread.SpacePart{
@@ -461,5 +491,132 @@ func checkChanges(t *testing.T, a, b *indexread.Index, sa, sb scan, root string,
 	}
 	if diff := gocmp.Diff(want, got, cmpopts.IgnoreUnexported(indexread.Changes{}), cmpopts.EquateEmpty()); diff != "" {
 		t.Fatalf("%q (-want +got):\n%s", root, diff)
+	}
+}
+
+// TestSplitsListOnlyWhatStandsOut pins what the splits say of shapes with
+// more equal prefixes than they list.
+func TestSplitsListOnlyWhatStandsOut(t *testing.T) {
+	tenants := func(n int, size func(i int) uint64) []testObject {
+		out := make([]testObject, 0, n)
+		for i := range n {
+			out = append(out, testObject{Key: fmt.Sprintf("t%04d/x", i), Size: size(i)})
+		}
+
+		return out
+	}
+	// Nearly equal: no two alike, none over 2% larger than another.
+	even := func(i int) uint64 { return 100_000 + uint64(i*7919%2000) }
+	big := func(at int, size uint64) func(int) uint64 {
+		return func(i int) uint64 {
+			if i == at {
+				return size
+			}
+
+			return even(i)
+		}
+	}
+	tests := []struct {
+		name    string
+		objects []testObject
+		want    []string
+	}{
+		{"300 even tenants", tenants(300, even), nil},
+		{"1000 even tenants", tenants(1000, even), nil},
+		{"one of 6% among 1000", tenants(1000, big(7, 6_500_000)), []string{"t0007/"}},
+		{"one of 3% among 1000", tenants(1000, big(7, 3_100_000)), nil},
+		{"20 of 1.7% each among 1000", tenants(1000, func(i int) uint64 {
+			if i < 20 {
+				return 2_500_000
+			}
+
+			return even(i)
+		}), twenty()},
+		{"even tenants under one prefix", func() []testObject {
+			out := tenants(1000, even)
+			for i := range out {
+				out[i].Key = "all/" + out[i].Key
+			}
+
+			return out
+		}(), []string{"all/"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			idx := openObjects(t, tt.objects)
+			space, err := idx.SplitSpace(0, 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, p := range space.Parts {
+				name, err := idx.PrefixString(p.Pos)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, name)
+			}
+			if diff := gocmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("space (-want +got):\n%s", diff)
+			}
+			// Everything new: the changes are the space.
+			empty := openObjects(t, []testObject{{Key: "x", Size: 0}})
+			changes, err := indexread.SplitChanges(empty, idx, "", 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = nil
+			for _, p := range changes.Parts {
+				got = append(got, p.Prefix)
+			}
+			if diff := gocmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("changes (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func twenty() []string {
+	out := make([]string, 20)
+	for i := range out {
+		out[i] = fmt.Sprintf("t%04d/", i)
+	}
+
+	return out
+}
+
+// TestSplitChangesKeepsEveryLargeChange: a prefix whose own bytes moved
+// by 5% of all that moved is listed, however many others changed.
+func TestSplitChangesKeepsEveryLargeChange(t *testing.T) {
+	for seed := range uint64(30) {
+		rng := rand.New(rand.NewPCG(seed, 77))
+		a, b := make([]testObject, 0, 400), make([]testObject, 0, 400)
+		var moved uint64
+		deltas := map[string]uint64{}
+		for i := range 400 {
+			by := rng.Uint64N(1000) << rng.UintN(12)
+			key := fmt.Sprintf("t%03d/", i)
+			small, large := testObject{Key: key + "x", Size: 1 << 22}, testObject{Key: key + "x", Size: 1<<22 + by}
+			if rng.IntN(2) == 0 {
+				small, large = large, small
+			}
+			a, b = append(a, small), append(b, large)
+			deltas[key] = by
+			moved += by
+		}
+		got, err := indexread.SplitChanges(openObjects(t, a), openObjects(t, b), "", 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := max(got.Before.TotalBytes, got.After.TotalBytes)
+		listed := map[string]bool{}
+		for _, p := range got.Parts {
+			listed[p.Prefix] = true
+		}
+		for key, by := range deltas {
+			if by >= partOf(moved, 20) && by >= partOf(size, 1000) && !listed[key] {
+				t.Errorf("seed %d: %s moved %d of %d and isn't listed", seed, key, by, moved)
+			}
+		}
 	}
 }

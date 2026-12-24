@@ -17,6 +17,10 @@ var spaceCuts = [...]uint64{20, 50, 100, 200, 1000}
 // finestCut is the last of spaceCuts.
 const finestCut = 1000
 
+// minExplained: parts that hold less than one part in this many of a
+// split's bytes together are listed only when each is large.
+const minExplained = 10
+
 // Space splits a prefix's bytes over a few prefixes below it, at any
 // depth: every byte is in exactly one part or in Rest.
 type Space struct {
@@ -30,6 +34,11 @@ type Space struct {
 	// MinBytes is the least a part's own bytes may be: no prefix left
 	// out has as much that isn't in a part below it. 0 without bytes.
 	MinBytes uint64
+	// Children is the prefix's child prefixes, and LargestChild the most
+	// bytes one of them holds, 0 when that is under 0.1%: what to say of a
+	// prefix without parts.
+	Children     uint64
+	LargestChild uint64
 
 	work searchWork
 }
@@ -57,9 +66,11 @@ type SpacePart struct {
 // depth, and finds them through the depth blocks' levels, so its cost
 // follows the cut and the depth, not the index's size.
 //
-// With maxParts, a cut that lists more is raised until it doesn't: equal
-// parts stay or go together, so a prefix spread evenly
-// over more than maxParts children has none.
+// With maxParts, a cut that lists more is raised past the largest part
+// over it and those about as large, so what is listed always stands out:
+// a prefix spread evenly over more than maxParts children has no parts.
+// Parts that hold under 10% together say little, so they are listed only
+// when each holds 5%.
 func (idx *Index) SplitSpace(pos uint64, maxParts int) (Space, error) {
 	total := idx.Stats(pos)
 	if total.TotalBytes == 0 {
@@ -78,7 +89,7 @@ func (idx *Index) SplitSpace(pos uint64, maxParts int) (Space, error) {
 			continue
 		}
 
-		return s.space(s.atMost(p, maxParts), total, work)
+		return s.space(s.notable(p, maxParts, total.TotalBytes), total, work)
 	}
 	panic("unreachable: the finest cut always returns")
 }
@@ -135,7 +146,8 @@ type ChangePart struct {
 // change is never listed. Of what those show moved, the cut is the
 // coarsest of 5, 2, 1, 0.5 and 0.1% that puts at least half in parts, so
 // a change spread over many children is one part, their parent. MaxParts
-// is as in SplitSpace.
+// and the 10% are as in SplitSpace, here of what moved: with maxParts of
+// 20 or more, a prefix whose own change is 5% of it is always listed.
 func SplitChanges(before, after *Index, prefix string, maxParts int) (Changes, error) {
 	var c Changes
 	var a, b sidePos
@@ -166,7 +178,7 @@ func SplitChanges(before, after *Index, prefix string, maxParts int) (Changes, e
 			break
 		}
 	}
-	p = s.atMost(p, maxParts)
+	p = s.notable(p, maxParts, moved)
 	if size > 0 {
 		c.MinBytes = p.cut
 	}
@@ -367,10 +379,25 @@ func (s *bigSearch) partition(cut uint64) partition {
 	return p
 }
 
-// atMost raises p's cut until at most maxParts are left; 0 is no limit.
-func (s *bigSearch) atMost(p partition, maxParts int) partition {
+// notable is at most maxParts of p's parts (0 is no limit), and none that
+// are there only by chance, of the total the root's bytes come to.
+func (s *bigSearch) notable(p partition, maxParts int, total uint64) partition {
+	large := partOf(total, spaceCuts[0])
+	p = s.atMost(p, maxParts, large)
+	if p.listed < partOf(total, minExplained) && p.cut < large {
+		p = s.atMost(s.partition(large), maxParts, large)
+	}
+
+	return p
+}
+
+// atMost raises p's cut until at most maxParts are left. It takes along
+// the parts up to a quarter larger than the first one over, except those
+// of at least large.
+func (s *bigSearch) atMost(p partition, maxParts int, large uint64) partition {
 	for maxParts > 0 && len(p.parts) > maxParts {
-		p = s.partition(p.own[p.parts[maxParts]] + 1)
+		over := p.own[p.parts[maxParts]]
+		p = s.partition(max(over+1, min(over+over/4, large)))
 	}
 
 	return p
@@ -405,13 +432,31 @@ func (s *bigSearch) ownSide(p partition, idx *Index, side func(*bigNode) sidePos
 	return own, nil
 }
 
+// largestChild is the bytes of the root's largest child, 0 when it opened
+// none.
+func (s *bigSearch) largestChild() uint64 {
+	largest := uint64(0)
+	for i := range s.nodes {
+		if s.nodes[i].parent == 0 {
+			largest = max(largest, s.nodes[i].statsB.TotalBytes)
+		}
+	}
+
+	return largest
+}
+
 func (s *bigSearch) space(p partition, total Stats, work searchWork) (Space, error) {
 	own, err := s.ownSide(p, s.b, func(n *bigNode) sidePos { return n.b })
 	if err != nil {
 		return Space{}, err
 	}
+	children, err := s.b.DescendantSpan(s.nodes[0].b.pos, 1)
+	if err != nil {
+		return Space{}, err
+	}
 	out := Space{
 		Parts: make([]SpacePart, 0, len(p.parts)), Total: total, MinBytes: p.cut,
+		Children: children.Len(), LargestChild: s.largestChild(),
 		Rest: own[0].stats(), RestTiers: own[0].tiers(), work: work,
 	}
 	for _, i := range p.parts {
