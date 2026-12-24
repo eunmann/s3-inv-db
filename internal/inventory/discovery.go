@@ -58,7 +58,9 @@ type MergedInventory struct {
 	Error       string
 	NodeCount   uint64
 	HasTierData bool
-	// Gone: the server holds the run, but S3 no longer lists it.
+	// Totals is what the run held when last loaded, nil before that.
+	Totals *RunTotals
+	// Gone: the server knows the run, but S3 no longer lists it.
 	Gone bool
 }
 
@@ -67,6 +69,7 @@ func (m *MergedInventory) overlay(info *Info) {
 	m.Error = info.Error
 	m.NodeCount = info.NodeCount
 	m.HasTierData = info.HasTierData
+	m.Totals = info.Totals
 }
 
 // Listing is how the last S3 listings went.
@@ -333,6 +336,36 @@ func (d *Discovery) overlayCatalog(views []MergedInventory, listing Listing) []M
 	})
 
 	return append(views, extra...)
+}
+
+// Past returns the runs a snapshot of a good listing leaves out: unloaded
+// and not listed, but with the totals of their last load. Those whose
+// configuration was listed are gone, and can't be loaded again.
+func (d *Discovery) Past(snapshot []MergedInventory) []MergedInventory {
+	shown := make(map[ID]bool, len(snapshot))
+	unlistable := map[string]bool{}
+	for i := range snapshot {
+		v := &snapshot[i]
+		shown[v.CompositeID()] = true
+		if failedListing(v) {
+			unlistable[v.ConfigID()] = true
+		}
+	}
+	var out []MergedInventory
+	infos := d.manager.List()
+	for i := range infos {
+		p := infos[i].ID.Split()
+		if !p.OK || infos[i].Totals == nil || shown[infos[i].ID] {
+			continue
+		}
+		m := MergedInventory{SourceBucket: p.Source, Name: p.Inventory, Run: p.Run}
+		m.overlay(&infos[i])
+		m.Gone = !unlistable[m.ConfigID()] && !unlistable[p.Source+"/"]
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b MergedInventory) int { return cmp.Compare(a.CompositeID(), b.CompositeID()) })
+
+	return out
 }
 
 // Refresh runs a live List and stores the result in the snapshot. The

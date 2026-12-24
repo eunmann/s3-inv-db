@@ -118,8 +118,8 @@ func TestApply_DirtyRecoveryReRunsFailedMigration(t *testing.T) {
 	ctx := t.Context()
 	// Undo the most recent migration so the re-run isn't
 	// short-circuited by the alreadyAppliedErr path.
-	// 0009_index_ratios creates the index_ratios table.
-	if _, err := db.ExecContext(ctx, `DROP TABLE index_ratios`); err != nil {
+	// 0010_run_totals adds inventories.totals_json.
+	if _, err := db.ExecContext(ctx, `ALTER TABLE inventories DROP COLUMN totals_json`); err != nil {
 		t.Fatalf("simulate partial apply: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE schema_migrations SET dirty = 1`); err != nil {
@@ -136,10 +136,10 @@ func TestApply_DirtyRecoveryReRunsFailedMigration(t *testing.T) {
 	}
 	var name string
 	err := db.QueryRowContext(ctx,
-		`SELECT name FROM sqlite_master WHERE type='table' AND name='index_ratios'`,
+		`SELECT name FROM pragma_table_info('inventories') WHERE name='totals_json'`,
 	).Scan(&name)
 	if err != nil {
-		t.Errorf("index_ratios table missing after dirty recovery: %v", err)
+		t.Errorf("totals_json column missing after dirty recovery: %v", err)
 	}
 }
 

@@ -411,6 +411,7 @@ func (c *Catalog) finishLoadLocked(ctx context.Context, id ID, idx *indexread.In
 	inv.info.NodeCount = idx.Count()
 	inv.info.MaxDepth = idx.MaxDepth()
 	inv.info.HasTierData = idx.HasTierData()
+	inv.info.Totals = totalsOf(idx)
 	inv.info.LoadedAt = time.Now()
 	inv.info.LastAccessedAt = inv.info.LoadedAt
 	inv.lastAccessedNano.Store(inv.info.LoadedAt.UnixNano())
@@ -789,6 +790,7 @@ func (c *Catalog) Hydrate(ctx context.Context, info Info, indexDir string) error
 				mi.info.NodeCount = idx.Count()
 				mi.info.MaxDepth = idx.MaxDepth()
 				mi.info.HasTierData = idx.HasTierData()
+				mi.info.Totals = totalsOf(idx)
 				if m != nil {
 					c.restored = append(c.restored, restoredIndex{inv: mi, index: idx, dir: indexDir, manifest: m})
 				}

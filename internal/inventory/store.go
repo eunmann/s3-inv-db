@@ -39,15 +39,19 @@ func (s *Store) Upsert(ctx context.Context, info Info) error {
 	backoffUntil := UnixOrZero(info.AutoLoadBackoffUntil)
 	failedAt := UnixOrZero(info.LastAutoLoadFailedAt)
 	lastAccessed := UnixOrZero(info.LastAccessedAt)
-	_, err := s.db.ExecContext(ctx, `
+	totals, err := encodeTotals(info.Totals)
+	if err != nil {
+		return fmt.Errorf("upsert inventory %s: %w", info.ID, err)
+	}
+	_, err = s.db.ExecContext(ctx, `
         INSERT INTO inventories (
             id, name, path, state, error,
             node_count, max_depth, has_tier_data,
             loaded_at, pinned, user_unloaded_at, index_bytes,
             auto_load_failure_count, auto_load_backoff_until,
             last_auto_load_failed_at,
-            last_accessed_at, load_duration_ns, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            last_accessed_at, load_duration_ns, totals_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             name                     = excluded.name,
             path                     = excluded.path,
@@ -65,12 +69,13 @@ func (s *Store) Upsert(ctx context.Context, info Info) error {
             last_auto_load_failed_at = excluded.last_auto_load_failed_at,
             last_accessed_at         = excluded.last_accessed_at,
             load_duration_ns         = excluded.load_duration_ns,
+            totals_json              = excluded.totals_json,
             updated_at               = excluded.updated_at`,
 		info.ID, info.Name, info.Path, string(info.State), info.Error,
 		info.NodeCount, info.MaxDepth, hasTier,
 		loadedAt, pinned, userUnloadedAt, info.IndexBytes,
 		info.AutoLoadFailureCount, backoffUntil, failedAt,
-		lastAccessed, int64(info.LoadDuration), time.Now().Unix(),
+		lastAccessed, int64(info.LoadDuration), totals, time.Now().Unix(),
 	)
 	if err != nil {
 		return fmt.Errorf("upsert inventory %s: %w", info.ID, err)
@@ -85,7 +90,7 @@ const inventorySelectCols = `
     pinned, user_unloaded_at, index_bytes,
     auto_load_failure_count, auto_load_backoff_until,
     last_auto_load_failed_at,
-    last_accessed_at, load_duration_ns`
+    last_accessed_at, load_duration_ns, totals_json`
 
 // Get returns ErrStoreNotFound when no row matches.
 func (s *Store) Get(ctx context.Context, id ID) (Info, error) {
@@ -149,7 +154,7 @@ var ErrStoreNotFound = errors.New("inventory not in store")
 
 func scanInfo(r rowScanner) (Info, error) {
 	var info Info
-	var state string
+	var state, totals string
 	var hasTier, pinned int
 	var loadedAt, userUnloadedAt, backoffUntil, failedAt, lastAccessed, loadDurationNs int64
 	if err := r.Scan(
@@ -157,9 +162,13 @@ func scanInfo(r rowScanner) (Info, error) {
 		&info.NodeCount, &info.MaxDepth, &hasTier, &loadedAt,
 		&pinned, &userUnloadedAt, &info.IndexBytes,
 		&info.AutoLoadFailureCount, &backoffUntil, &failedAt,
-		&lastAccessed, &loadDurationNs,
+		&lastAccessed, &loadDurationNs, &totals,
 	); err != nil {
 		return Info{}, fmt.Errorf("scan inventory: %w", err)
+	}
+	var err error
+	if info.Totals, err = decodeTotals(totals); err != nil {
+		return Info{}, fmt.Errorf("scan inventory %s: %w", info.ID, err)
 	}
 	info.State = State(state)
 	info.HasTierData = hasTier != 0
