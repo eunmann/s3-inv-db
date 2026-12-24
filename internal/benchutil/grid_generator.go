@@ -62,11 +62,13 @@ func NewGridGenerator(spec GridSpec) *GridGenerator {
 // time.
 func (g *GridGenerator) Stream(n int, visit func(FakeObject)) {
 	for i := range n {
-		visit(FakeObject{
+		obj := FakeObject{
 			Key:    g.nextKey(i, n),
 			Size:   g.sizeSample(g.rng),
 			TierID: g.sampleTier(),
-		})
+		}
+		obj.TierID = tiers.Resolve(obj.TierID, obj.Size)
+		visit(obj)
 	}
 }
 

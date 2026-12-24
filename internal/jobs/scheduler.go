@@ -70,9 +70,12 @@ type Scheduler struct {
 	// progressPersistEvery spaces out progress writes to the store; see
 	// progressPersister.
 	progressPersistEvery time.Duration
-	wg                   sync.WaitGroup
-	mu                   sync.Mutex
-	shutdown             bool
+	// finalRetryDelay is the pause before the first retry of a job's
+	// final write; each later one doubles.
+	finalRetryDelay time.Duration
+	wg              sync.WaitGroup
+	mu              sync.Mutex
+	shutdown        bool
 }
 
 // Option configures a Scheduler at construction. See WithLogger.
@@ -108,6 +111,7 @@ func NewScheduler(store *Store, bus *Bus, opts ...Option) *Scheduler {
 		maxConcurrency:  defaultMaxConcurrency,
 
 		progressPersistEvery: defaultProgressPersistEvery,
+		finalRetryDelay:      defaultFinalRetryDelay,
 	}
 	if store != nil {
 		s.store = store
@@ -261,7 +265,7 @@ func (s *Scheduler) run(ctx context.Context, cancel context.CancelCauseFunc, job
 			job.State, job.Error = StateAborted, shutdownAbortMsg
 		}
 		job.FinishedAt = time.Now()
-		s.persistAndPublish(context.WithoutCancel(ctx), &job)
+		s.finish(context.WithoutCancel(ctx), &job)
 
 		return
 	}
@@ -354,7 +358,7 @@ func (s *Scheduler) run(ctx context.Context, cancel context.CancelCauseFunc, job
 	closeOpenStages(&job, job.FinishedAt, job.State, job.Error)
 	// Final persist must succeed even after ctx is cancelled — that's
 	// how the UI learns the job actually transitioned to cancelled/failed.
-	s.persistAndPublish(context.WithoutCancel(ctx), &job)
+	s.finish(context.WithoutCancel(ctx), &job)
 	reportMu.Unlock()
 }
 
@@ -456,21 +460,41 @@ func (p *progressPersister) stop() {
 	<-p.done
 }
 
-func (s *Scheduler) persist(ctx context.Context, j *Job) {
+func (s *Scheduler) persist(ctx context.Context, j *Job) bool {
 	if err := s.store.Upsert(ctx, *j); err != nil {
 		// Storage failure shouldn't kill the worker, but the operator
 		// needs to know. The job continues; subscribers see the
 		// in-memory state via the bus.
 		s.logger.Error().Err(err).Stringer("job_id", j.ID).Str("state", string(j.State)).
 			Msg("persist job state")
+
+		return false
+	}
+
+	return true
+}
+
+const (
+	defaultFinalRetryDelay = 100 * time.Millisecond
+	finalWriteAttempts     = 5
+)
+
+// finish announces a job's final state and writes it, retrying a failed
+// write: once the job leaves the live set the store is all that is left
+// of it. Until then readers see the live snapshot.
+func (s *Scheduler) finish(ctx context.Context, j *Job) {
+	s.track(*j)
+	saved := s.persist(ctx, j)
+	s.bus.Publish(*j)
+	for i, delay := 1, s.finalRetryDelay; !saved && i < finalWriteAttempts; i, delay = i+1, delay*2 {
+		time.Sleep(delay)
+		saved = s.persist(ctx, j)
 	}
 }
 
 // persistAndPublish records a state transition in the live set, writes
 // it to the store, then announces it. Readers prefer the live snapshot
-// over the store's, so it moves first and is never behind the store; a
-// terminal job leaves the live set when run returns, after the store
-// holds its final state.
+// over the store's, so it moves first and is never behind the store.
 func (s *Scheduler) persistAndPublish(ctx context.Context, j *Job) {
 	s.track(*j)
 	s.persist(ctx, j)
@@ -512,6 +536,37 @@ func (s *Scheduler) LiveForInventory(inv inventory.ID) (Job, bool) {
 	j, ok := s.live[id]
 
 	return j, ok
+}
+
+// lostJobMsg is the error of a stored job that never got its final
+// state and that no run holds.
+const lostJobMsg = "interrupted: the server lost track of this build"
+
+// Settled returns the stored job j as it really is: one stored queued or
+// running that this scheduler doesn't hold can never move again, so it
+// is aborted.
+func (s *Scheduler) Settled(ctx context.Context, store *Store, j Job) Job {
+	if !j.State.IsLive() || s.holds(j.ID) {
+		return j
+	}
+	// It may have finished since j was read.
+	if again, err := store.Get(ctx, j.ID); err == nil {
+		j = again
+	}
+	if j.State.IsLive() {
+		j.State, j.Error = StateAborted, lostJobMsg
+		closeOpenStages(&j, j.UpdatedAt, j.State, j.Error)
+	}
+
+	return j
+}
+
+func (s *Scheduler) holds(id ID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.cancels[id]
+
+	return ok
 }
 
 func newJobID() (ID, error) {

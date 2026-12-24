@@ -17,13 +17,18 @@ disk and memory, and what to watch. Settings are in
 - **Auto-loads.** With `auto_load`, every `auto_load_poll_interval`
   (15m) it builds the newest unloaded run of each auto-load
   configuration, among its newest `retention_count` runs (2). A failed
-  auto-load backs off from 1 minute to 1 hour.
+  auto-load backs off from 1 minute to 1 hour. To make room it unloads
+  older runs, never another configuration's newest loaded one; with no
+  room left it fails and says so.
 - **Keeps state** (runs, configurations, pins, index ratios, job history) in
   `<cache_dir>/state.db` (SQLite). Finished jobs older than 30 days
   are pruned daily, keeping each run's last 20.
 
 There is no built-in authentication: put the server behind your own
-proxy or auth layer and list it in `trusted_proxies`.
+proxy or auth layer and list it in `trusted_proxies`. A server without
+one can be reached by any web page open in a browser on its network
+through a name the page controls; list the names it is meant to answer
+to in `allowed_hosts` to refuse those requests.
 
 ## Behind a reverse proxy
 
@@ -38,7 +43,8 @@ proxy or auth layer and list it in `trusted_proxies`.
   (403) unless its `Origin`, or else `Referer`, names the request's
   `Host`: the cross-site request forgery check. Forward the browser's
   `Host` header unchanged. nginx replaces it unless told
-  `proxy_set_header Host $host;`.
+  `proxy_set_header Host $host;`. With `allowed_hosts` set, list the
+  name browsers use.
 - **Client IP.** List the proxy in `trusted_proxies`, so logs and the
   limit of 8 job streams per client IP use the client's address from
   `X-Forwarded-For` rather than the proxy's.

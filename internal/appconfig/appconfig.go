@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"strings"
@@ -48,6 +49,10 @@ type Config struct {
 	// X-Forwarded-For entries the server believes. Empty means no proxy
 	// is trusted and the client IP is the TCP peer address.
 	TrustedProxies []string `json:"trusted_proxies,omitempty"`
+
+	// AllowedHosts lists the host names (or IPs) requests may be
+	// addressed to; empty allows any. See ParseHosts.
+	AllowedHosts []string `json:"allowed_hosts,omitempty"`
 
 	// BasePath is the URL prefix the server is served under behind a
 	// reverse proxy ("/admin/inventory"); the server validates it.
@@ -90,6 +95,9 @@ func Load(path string) (*Config, error) {
 	if _, err := ParsePrefixes(c.TrustedProxies); err != nil {
 		return nil, fmt.Errorf("validate config %s: trusted_proxies: %w", path, err)
 	}
+	if _, err := ParseHosts(c.AllowedHosts); err != nil {
+		return nil, fmt.Errorf("validate config %s: allowed_hosts: %w", path, err)
+	}
 
 	return &c, nil
 }
@@ -116,6 +124,38 @@ func ParsePrefixes(ss []string) ([]netip.Prefix, error) {
 	}
 
 	return out, nil
+}
+
+// ErrInvalidHost is returned for an allowed host that isn't a host name
+// or IP address.
+var ErrInvalidHost = errors.New("invalid host")
+
+// ParseHosts normalizes host names and IPs as HostName does. Blank
+// entries are skipped; a port, path or scheme is refused.
+func ParseHosts(ss []string) ([]string, error) {
+	out := make([]string, 0, len(ss))
+	for _, s := range ss {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, _, err := net.SplitHostPort(s); err == nil || strings.ContainsAny(s, "/?#@ *") {
+			return nil, fmt.Errorf("%w: %q (want a name or IP, without scheme, port or path)", ErrInvalidHost, s)
+		}
+		out = append(out, HostName(s))
+	}
+
+	return out, nil
+}
+
+// HostName is a Host header without its port, brackets and trailing dot,
+// in lower case.
+func HostName(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+
+	return strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
 }
 
 // PickFile collapses the "flag > file > default" precedence: returns

@@ -1,4 +1,4 @@
-.PHONY: help all build server seeder test test-unit test-race lint lint-check clean clean-seed seed \
+.PHONY: help all build server seeder test test-unit test-browser test-race lint lint-check clean clean-seed seed \
         css css-check dev dev-reset docker-build docker-prod docker-seed docker-down \
         cover cover-html cover-summary cover-check tidy tidy-check deadcode vuln actionlint bench-ab bench-ingest bench-query bench-scale bench-sol pgo compose-preflight
 
@@ -101,6 +101,9 @@ test-unit: ## Host unit tests (no Docker, no network)
 	go test ./...
 	go -C $(CLIENT) test ./...
 
+test-browser: ## UI tests in headless Chrome (host; needs Chrome or CHROME_PATH)
+	go test -count=1 -tags browser -run '^TestBrowser_' ./internal/server/
+
 test: compose-preflight ## Full suite incl. S3 integration tests, in Docker
 	@$(TEST_COMPOSE) --profile test run --rm test-runner \
 	    sh -c 'go test -tags integration ./... && go -C $(CLIENT) test ./...'; \
@@ -169,7 +172,7 @@ tidy-check: ## Fail if either module's go.mod/go.sum is not tidy
 # the root run names the root's own top-level directories instead.
 ROOT_PKG_DIRS = $(shell go list -tags integration ./... | cut -d/ -f4 | sort -u | paste -sd'|' -)
 deadcode: ## Fail on functions unreachable from every binary and test, both modules
-	@root="$$($(DEADCODE) -test -tags integration -filter '^github.com/eunmann/s3-inv-db/($(ROOT_PKG_DIRS))/' ./...)"; \
+	@root="$$($(DEADCODE) -test -tags integration,browser -filter '^github.com/eunmann/s3-inv-db/($(ROOT_PKG_DIRS))/' ./...)"; \
 	cl="$$(cd $(CLIENT) && $(DEADCODE) -test ./...)"; \
 	[ -z "$$root" ] || echo "$$root"; \
 	[ -z "$$cl" ] || echo "$$cl" | sed 's|^|$(CLIENT)/|'; \

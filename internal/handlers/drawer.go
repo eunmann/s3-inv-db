@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
@@ -25,15 +27,14 @@ type RunDrawerView struct {
 	Stats        *RunStats
 	LatestJob    *jobs.Job
 	InventoryID  inventory.ID
-	IndexBytesH  string
-	ManifestH    string
+	IndexSize    *templates.Quantity
+	ManifestSize *templates.Quantity
 	PrevAttempts []DrawerAttempt
 	OverallETA   string
 	// OverallDeadline is when OverallETA runs out, for the countdown.
 	OverallDeadline time.Time
 	BaselineH       string
 	LatestTookH     string
-	BaselineMs      int64
 	Stages          []DrawerStage
 	Live            bool
 }
@@ -46,11 +47,11 @@ type DrawerStage struct {
 	Label       string
 	Description string
 	DurationH   string
-	Duration    time.Duration
-	Bytes       uint64
-	Rows        uint64
+	Bytes       *templates.Quantity
+	Rows        *templates.Quantity
+	RowsNoun    string // what Rows counts, in the number that fits
+	Rate        string // rows per second
 	InProgress  bool
-	Final       bool
 	Failed      bool
 }
 
@@ -62,7 +63,6 @@ type DrawerAttempt struct {
 	Summary    string
 	AttemptNum int
 	FinishedAt string
-	WasRetried bool
 }
 
 func (h *Handlers) RunDrawer(w http.ResponseWriter, r *http.Request) {
@@ -73,11 +73,12 @@ func (h *Handlers) RunDrawer(w http.ResponseWriter, r *http.Request) {
 	composite := inventory.ID(src + "/" + name + "/" + run)
 	view := RunDrawerView{InventoryID: composite}
 
-	// Only opening the drawer from a row adds a history entry: a refresh
-	// of the open drawer, or reopening it from the URL's #run= on a
-	// reload, Back or Forward, asks with refresh=1.
-	if r.URL.Query().Get("refresh") == "" {
-		w.Header().Set("HX-Push-Url", h.base.Path("/inventories")+"#run="+string(composite))
+	// The address names the open run, so a reload reopens it. It replaces
+	// the page's history entry: opening and closing leaves Back alone. A
+	// refresh of the open drawer (target #run-drawer-body) leaves it be:
+	// its answer can come after the drawer was closed.
+	if r.Header.Get("Hx-Target") == "run-drawer" {
+		w.Header().Set("Hx-Replace-Url", h.base.Path("/inventories")+"#run="+string(composite))
 	}
 
 	view.LatestJob = h.latestJobOrNil(ctx, composite)
@@ -86,17 +87,27 @@ func (h *Handlers) RunDrawer(w http.ResponseWriter, r *http.Request) {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("snapshot for drawer")
 	}
 	merged := inventory.MergedInventory{SourceBucket: src, Name: name, Run: run}
-	for i := range views {
-		if views[i].CompositeID() == composite {
-			merged = views[i]
+	var findErr error
+	if i := slices.IndexFunc(views, func(v inventory.MergedInventory) bool { return v.CompositeID() == composite }); i >= 0 {
+		merged = views[i]
+	} else if found, err := h.discovery.Find(ctx, src, name, run); err == nil {
+		merged.Inventory = found
+	} else if errors.Is(err, inventory.ErrInvalidName) {
+		respondFindError(w, r, err, string(composite), "find run", textError)
 
-			break
-		}
+		return
+	} else {
+		findErr = err
+		merged.Gone = errors.Is(err, inventory.ErrRunNotFound)
 	}
 	view.Run = h.rowView(merged, view.LatestJob)
+	if findErr != nil && !merged.Gone {
+		view.Run.Unavailable = summarizeListingError(findErr.Error())
+	}
 	placeRowAmong(views, &view.Run)
 	if merged.TotalBytes > 0 {
-		view.ManifestH = humanfmt.Bytes(merged.TotalBytes)
+		q := templates.Bytes(uint64(merged.TotalBytes))
+		view.ManifestSize = &q
 	}
 
 	// Info.LoadDuration is the canonical "took N" — keeps drawer + row in sync (per-stage sum excludes manager bookkeeping).
@@ -104,7 +115,8 @@ func (h *Handlers) RunDrawer(w http.ResponseWriter, r *http.Request) {
 	if info, ok := h.manager.Get(composite); ok {
 		infoLoadDuration = info.LoadDuration
 		if info.State == inventory.StateLoaded && info.IndexBytes > 0 {
-			view.IndexBytesH = humanfmt.BytesUint64(info.IndexBytes)
+			q := templates.Bytes(info.IndexBytes)
+			view.IndexSize = &q
 		}
 	}
 	if view.Run.State.IsLoaded() {
@@ -118,7 +130,6 @@ func (h *Handlers) RunDrawer(w http.ResponseWriter, r *http.Request) {
 		view.Stages = drawerStagesFromJob(*latest)
 		view.PrevAttempts = h.collectPrevAttempts(r, *latest)
 		est := h.computeBaseline(r, *latest)
-		view.BaselineMs = est.BaselineMs
 		view.BaselineH = est.HumanBaseline
 		view.OverallETA = est.OverallETA
 		view.OverallDeadline = est.Deadline
@@ -130,8 +141,7 @@ func (h *Handlers) RunDrawer(w http.ResponseWriter, r *http.Request) {
 	h.renderHTMLPartial(w, r, "run_drawer.html", "render drawer", view)
 }
 
-// RunDrawerClose replaces the drawer's history entry rather than adding
-// one, so opening and closing it doesn't pile up entries for Back.
+// RunDrawerClose empties the drawer and drops the run from the address.
 func (h *Handlers) RunDrawerClose(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("HX-Replace-Url", h.base.Path("/inventories"))
 	h.renderHTMLPartial(w, r, "run_drawer_closed.html", "render drawer closed", nil)
@@ -181,7 +191,6 @@ func drawerStagesFromJob(j jobs.Job) []DrawerStage {
 		return nil
 	}
 	out := make([]DrawerStage, len(visible))
-	last := len(visible) - 1
 	for i, s := range visible {
 		out[i] = DrawerStage{
 			StartedAt:   s.StartedAt,
@@ -189,24 +198,45 @@ func drawerStagesFromJob(j jobs.Job) []DrawerStage {
 			Label:       templates.StageLabel(s.Name),
 			Description: templates.StageDescription(s.Name),
 			DurationH:   templates.DurationFromNs(s.Duration.Nanoseconds()),
-			Duration:    s.Duration,
 			Failed:      s.Err != "",
-			Bytes:       s.Bytes,
-			Rows:        s.Rows,
 			InProgress:  s.InProgress(),
-			Final:       i == last,
 		}
 		if out[i].InProgress && !s.StartedAt.IsZero() {
 			elapsed := time.Since(s.StartedAt)
 			if elapsed > 0 {
 				// Whole seconds, as the drawer's ticking clock renders it.
 				out[i].DurationH = templates.Clock(time.Now(), s.StartedAt)
-				out[i].Duration = elapsed
+				s.Duration = elapsed
 			}
+		}
+		if s.Bytes > 0 {
+			q := templates.Bytes(s.Bytes)
+			out[i].Bytes = &q
+		}
+		if s.Rows > 0 {
+			q := templates.Count(s.Rows)
+			out[i].Rows = &q
+			out[i].RowsNoun = rowsNoun(s.Name, s.Rows)
+			out[i].Rate = templates.ThroughputRate(s.Rows, s.Duration)
 		}
 	}
 
 	return out
+}
+
+func rowsNoun(stage string, n uint64) string {
+	one, many := "", ""
+	switch stage {
+	case "downloading":
+		one, many = "object", "objects"
+	case "building":
+		one, many = "prefix", "prefixes"
+	}
+	if n == 1 {
+		return one
+	}
+
+	return many
 }
 
 func (h *Handlers) collectPrevAttempts(r *http.Request, latest jobs.Job) []DrawerAttempt {
@@ -232,7 +262,7 @@ func (h *Handlers) collectPrevAttempts(r *http.Request, latest jobs.Job) []Drawe
 		}
 		finished := ""
 		if !prev.FinishedAt.IsZero() {
-			finished = prev.FinishedAt.UTC().Format("Jan 2 15:04:05")
+			finished = templates.Timestamp(prev.FinishedAt)
 		}
 		out = append(out, DrawerAttempt{
 			JobID:      prev.ID,
@@ -242,7 +272,6 @@ func (h *Handlers) collectPrevAttempts(r *http.Request, latest jobs.Job) []Drawe
 			DurationH:  dur,
 			Summary:    summarizeBuildError(prev.Error),
 			FinishedAt: finished,
-			WasRetried: prev.State == jobs.StateFailed || prev.State == jobs.StateCancelled || prev.State == jobs.StateAborted,
 		})
 		cur = prev.PrevJobID
 	}
@@ -254,7 +283,6 @@ type baselineEstimate struct {
 	HumanBaseline string
 	OverallETA    string
 	Deadline      time.Time
-	BaselineMs    int64
 }
 
 func (h *Handlers) computeBaseline(r *http.Request, latest jobs.Job) baselineEstimate {
@@ -274,7 +302,6 @@ func (h *Handlers) computeBaseline(r *http.Request, latest jobs.Job) baselineEst
 		return baselineEstimate{}
 	}
 	est := baselineEstimate{
-		BaselineMs:    baseline.Milliseconds(),
 		HumanBaseline: humanfmt.Duration(baseline),
 	}
 	if latest.State != jobs.StateRunning || latest.StartedAt.IsZero() {

@@ -2,6 +2,7 @@ package handlers_test
 
 import (
 	"bytes"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,10 +58,10 @@ func TestDashboard_LeadsWithEachBucket(t *testing.T) {
 	}
 
 	src := doc.Find("article").Eq(3)
-	text := squash(src.Text())
+	text := squash(visibleText(src))
 	for _, want := range []string{
-		"Objects 2", "Size " + humanfmt.BytesUint64(3*gib), "Est. cost $",
-		"+" + humanfmt.BytesUint64(2*gib) + " · +1 object · +$", "/mo since Oct 23",
+		"Objects 2", "Size " + humanfmt.BytesUint64(3*gib), "Est. cost / month $",
+		"+" + humanfmt.BytesUint64(2*gib) + " · +1 object · +$", "/month since Oct 23",
 		"A newer run from Oct 27 is available.",
 	} {
 		if !strings.Contains(text, want) {
@@ -90,13 +91,13 @@ func TestDashboard_LeadsWithEachBucket(t *testing.T) {
 	}
 
 	unused := squash(doc.Find("article").Eq(2).Text())
-	if !strings.Contains(unused, "Not loaded") || !strings.Contains(unused, "Load latest run") {
-		t.Errorf("unloaded configuration %q lacks Not loaded / Load latest run", unused)
+	if !strings.Contains(unused, "Not loaded") || !strings.Contains(unused, "Latest run: Oct 21 Load") {
+		t.Errorf("unloaded configuration %q lacks Not loaded / Load", unused)
 	}
 
-	total := squash(doc.Find(`p:contains("Latest loaded runs of")`).Text())
-	if want := "Latest loaded runs of 3 inventories in 2 buckets: 4 objects · " + humanfmt.BytesUint64(9*gib); !strings.HasPrefix(total, want) {
-		t.Errorf("total %q, want %q… (each configuration's newest loaded run once)", total, want)
+	total := squash(visibleText(doc.Find(`p:contains("Latest loaded runs of")`)))
+	if want := "Latest loaded runs of 2 buckets: 3 objects · " + humanfmt.BytesUint64(8*gib); !strings.HasPrefix(total, want) {
+		t.Errorf("total %q, want %q… (each bucket's newest loaded run once; logs/daily and logs/hourly list the same objects)", total, want)
 	}
 
 	alert := doc.Find(`[role="alert"]`)
@@ -145,8 +146,8 @@ func TestDashboard_StartHere(t *testing.T) {
 	if !strings.Contains(squash(doc.Text()), "Start here Load a run to see its size, cost and prefix tree. Loading builds a local index; it takes seconds to minutes.") {
 		t.Error("no Start here explanation")
 	}
-	if n := doc.Find(`button:contains("Load latest run")`).Length(); n != 2 {
-		t.Errorf("Load latest run buttons = %d, want 2", n)
+	if n := doc.Find(`article button:contains("Load")`).Length(); n != 2 {
+		t.Errorf("Load buttons = %d, want 2", n)
 	}
 	if doc.Find(`#dashboard-live a[href="/browse"]`).Length() != 0 || doc.Find(`#dashboard-live [aria-disabled]`).Length() != 0 {
 		t.Error("Open Browse shown, or something disabled, with nothing loaded")
@@ -167,13 +168,10 @@ func TestDashboard_ShowsBuildProgress(t *testing.T) {
 	if err := mgr.Register(t.Context(), unusedRun.CompositeID(), "weekly", "s3://dst/m.json"); err != nil {
 		t.Fatal(err)
 	}
-	job := jobs.Job{ID: "job-run", InventoryID: unusedRun.CompositeID(), Kind: jobs.KindBuild, State: jobs.StateRunning, Stage: "downloading", StartedAt: time.Now()}
-	if err := h.JobStoreForTest().Upsert(t.Context(), job); err != nil {
-		t.Fatal(err)
-	}
+	job := holdJob(t, h, unusedRun.CompositeID(), jobs.Update{Stage: "downloading"})
 	doc := renderDashboard(t, h)
 	el := doc.Find(`[data-live-inv="new/weekly/2026-10-21T03-00Z"]`)
-	if el.AttrOr("data-job-id", "") != "job-run" || el.AttrOr("data-job-state", "") != "running" || el.Find("[data-live-bar]").Length() != 1 || el.Find("[data-live-text]").Length() != 1 {
+	if el.AttrOr("data-job-id", "") != string(job.ID) || el.AttrOr("data-job-state", "") != "running" || el.Find("[data-live-bar]").Length() != 1 || el.Find("[data-live-text]").Length() != 1 {
 		t.Errorf("progress hooks missing: %q", squash(el.Text()))
 	}
 	if !strings.Contains(squash(doc.Find(`section[aria-labelledby="status-heading"]`).Text()), "Builds in progress 1") {
@@ -214,7 +212,7 @@ func TestDashboard_IndexDisk(t *testing.T) {
 		return parseHTML(t, buf.String()).Find(`dt:contains("Index disk")`).Parent()
 	}
 	lines := func(stat *goquery.Selection) string {
-		return strings.Join(stat.Find("dd").Map(func(_ int, dd *goquery.Selection) string { return squash(dd.Text()) }), " | ")
+		return strings.Join(stat.Find("dd").Map(func(_ int, dd *goquery.Selection) string { return squash(visibleText(dd)) }), " | ")
 	}
 
 	t.Run("budget", func(t *testing.T) {
@@ -224,7 +222,7 @@ func TestDashboard_IndexDisk(t *testing.T) {
 		if got := lines(stat); got != "1.00 GiB of 10.00 GiB | 10%" {
 			t.Errorf("disk stat %q", got)
 		}
-		if !strings.Contains(stat.AttrOr("title", ""), "headroom") {
+		if !strings.Contains(stat.AttrOr("title", ""), "kept free") {
 			t.Errorf("detail isn't in the title: %q", stat.AttrOr("title", ""))
 		}
 		if stat.Find(`[role="progressbar"][aria-valuenow="10"]`).Length() != 1 {
@@ -243,7 +241,7 @@ func TestDashboard_IndexDisk(t *testing.T) {
 			t.Errorf("bar %d%% + %d%% = %d%%, want 70 + 20 = 90", disk.UsedPct, disk.ReservedPct, disk.Pct)
 		}
 		stat := render(t, disk)
-		if !strings.Contains(squash(stat.Text()), "+ 2.00 GiB reserved for builds") {
+		if !strings.Contains(squash(visibleText(stat)), "+ 2.00 GiB reserved for builds") {
 			t.Errorf("reservation not shown: %q", squash(stat.Text()))
 		}
 		if stat.Find(".bg-red-500").Length() != 1 {
@@ -285,11 +283,11 @@ func TestRunDateLabelAndDelta(t *testing.T) {
 			t.Errorf("runDateLabel(%q) = %q, want %q", in, got, want)
 		}
 	}
-	d := handlers.RunDelta{BytesH: "+12.4 GiB", CostH: "+$3.10/mo", SinceH: "Oct 25"}
-	if got, want := d.Line(), "+12.4 GiB · +$3.10/mo since Oct 25"; got != want {
+	d := handlers.RunDelta{Changes: []template.HTML{"+12.4 GiB", "+$3.10/month"}, SinceH: "Oct 25"}
+	if got, want := d.Line(), template.HTML("+12.4 GiB · +$3.10/month since Oct 25"); got != want {
 		t.Errorf("delta Line = %q, want %q", got, want)
 	}
-	if got, want := (handlers.RunDelta{SinceH: "Oct 25"}).Line(), "No change since Oct 25"; got != want {
+	if got, want := (handlers.RunDelta{SinceH: "Oct 25"}).Line(), template.HTML("No change since Oct 25"); got != want {
 		t.Errorf("unchanged delta Line = %q, want %q", got, want)
 	}
 }
@@ -300,37 +298,22 @@ func TestRunDateLabelAndDelta(t *testing.T) {
 func TestNewRunDelta(t *testing.T) {
 	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 	priced := func(objects, bytes, costMicro uint64) handlers.RunStats {
-		return handlers.RunStats{Objects: objects, Bytes: bytes, CostMicro: costMicro, CostH: "priced"}
+		return handlers.RunStats{Objects: objects, Bytes: bytes, CostMicro: costMicro, HasTiers: true, Priced: true}
 	}
 	for _, tc := range []struct {
 		name      string
 		prev, cur handlers.RunStats
-		want      string
+		want      template.HTML
 	}{
 		{"nothing moved", priced(10, 100, 5), priced(10, 100, 5), "No change since Oct 25"},
 		{"only objects moved", priced(10, 100, 5), priced(12, 100, 5), "+2 objects since Oct 25"},
 		{"one object fewer", priced(10, 100, 5), priced(9, 100, 5), "−1 object since Oct 25"},
-		{"only bytes moved", priced(10, 100, 5), priced(10, 2148, 5), "+2.00 KiB since Oct 25"},
-		{"everything moved", priced(12, 2148, 0), priced(10, 100, 2_000_000), "−2.00 KiB · −2 objects · +$2.00/mo since Oct 25"},
+		{"only bytes moved", priced(10, 100, 5), priced(10, 2148, 5), `<span title="+2,048 bytes"><span aria-hidden="true">+2.00 KiB</span><span class="sr-only">+2,048 bytes</span></span> since Oct 25`},
+		{"everything moved", priced(12, 200, 0), priced(10, 100, 2_000_000), "−100 B · −2 objects · +$2.00/month since Oct 25"},
 		{"cost without prices", handlers.RunStats{Objects: 1, Bytes: 1, CostMicro: 1}, handlers.RunStats{Objects: 1, Bytes: 1, CostMicro: 2}, "No change since Oct 25"},
 	} {
 		if got := handlers.NewRunDeltaForTest(tc.prev, tc.cur, "2026-10-25T20-50Z", now).Line(); got != tc.want {
 			t.Errorf("%s: Line = %q, want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestDashboardTotalLabel(t *testing.T) {
-	for _, tc := range []struct {
-		total handlers.DashboardTotal
-		want  string
-	}{
-		{handlers.DashboardTotal{Configs: 4, Buckets: 2}, "Latest loaded runs of 4 inventories in 2 buckets"},
-		{handlers.DashboardTotal{Configs: 2, Buckets: 1}, "Latest loaded runs of 2 inventories in 1 bucket"},
-		{handlers.DashboardTotal{Configs: 1, Buckets: 1}, "Latest loaded runs of 1 inventory in 1 bucket"},
-	} {
-		if got := tc.total.Label(); got != tc.want {
-			t.Errorf("Label() = %q, want %q", got, tc.want)
 		}
 	}
 }

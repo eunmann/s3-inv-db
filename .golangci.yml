@@ -222,4 +222,5 @@ run:
   # them too so they can't rot between Docker runs.
   build-tags:
     - integration
+    - browser
   go: "1.27"

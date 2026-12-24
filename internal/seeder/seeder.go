@@ -13,7 +13,6 @@ import (
 	"github.com/eunmann/s3-inv-db/internal/benchutil"
 	"github.com/eunmann/s3-inv-db/pkg/extsort"
 	"github.com/eunmann/s3-inv-db/pkg/format"
-	"github.com/eunmann/s3-inv-db/pkg/tiers"
 	"github.com/rs/zerolog"
 )
 
@@ -281,7 +280,7 @@ func buildInventoryIndex(cfg Config, outDir string, seed int64) (int, error) {
 
 	agg := extsort.NewAggregator(len(objects), 0)
 	for _, obj := range objects {
-		agg.AddObject(obj.Key, obj.Size, tiers.Resolve(obj.TierID, obj.Size))
+		agg.AddObject(obj.Key, obj.Size, obj.TierID)
 	}
 	rows := agg.Drain()
 

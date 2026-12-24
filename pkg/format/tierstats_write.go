@@ -34,8 +34,8 @@ import (
 //
 // The core row's tier field follows from the layout (TierMaskEncoding):
 // the dense layout gives the mask itself, so the field is empty; the
-// multi layout stores the mask, or past 8 slots, where the mask takes 2
-// bytes, a 1-byte code with the masks of the multi-tier prefixes in
+// multi layout stores the mask, or past 8 slots, where the mask takes
+// several bytes, a 1-byte code with the masks of the multi-tier prefixes in
 // tier_multi.mask.
 const (
 	TierMultiFile        = "tier_multi.bin"
@@ -67,8 +67,9 @@ const tierCodeSeveral = 0xFF
 // the plain mask fits one byte.
 const tierCodeMinSlots = 9
 
-// tierMultiMaskWidth is a tier_multi.mask entry's width.
-const tierMultiMaskWidth = 2
+// tierMultiMaskWidth is a tier_multi.mask entry's width with the given
+// tier slots.
+func tierMultiMaskWidth(slots int) uint8 { return byteWidthOf(1<<slots - 1) }
 
 // tierSlotDescBytes is the slot-width descriptor after the Header of
 // tier_multi.bin and tier_dense.bin: the count width, then the bytes
@@ -79,11 +80,11 @@ const tierSlotDescBytes = 2
 const tierSlotDataOff = HeaderSize + tierSlotDescBytes
 
 // maxTierSlots is the most tier slots a mask can describe.
-const maxTierSlots = 16
+const maxTierSlots = int(tiers.NumTiers)
 
 // Fails to compile (constant overflow) once there are more tiers than a
-// uint16 mask has bits.
-const _ = uint8(maxTierSlots) - uint8(tiers.NumTiers)
+// uint32 mask has bits.
+const _ = 32 - uint8(tiers.NumTiers)
 
 // wordBits is the bits in one bit-vector word.
 const wordBits = 64
@@ -150,7 +151,7 @@ type TierStatsPlan struct {
 	multiSlots uint64
 	multiBits  slotBits
 	denseBits  slotBits
-	maxMask    uint16
+	maxMask    uint32
 	// force overrides the size-based choice; tests only.
 	force tierLayout
 }
@@ -190,9 +191,9 @@ func NewTierStatsPlan(present []tiers.ID) (*TierStatsPlan, error) {
 // don't sum to the prefix's totals (a derived tier would be wrong).
 //
 //nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
-func (p *TierStatsPlan) Add(counts, bytes *[tiers.NumTiers]uint64, totalCount, totalBytes uint64, slots []uint64) (uint16, []uint64, error) {
+func (p *TierStatsPlan) Add(counts, bytes *[tiers.NumTiers]uint64, totalCount, totalBytes uint64, slots []uint64) (uint32, []uint64, error) {
 	start := len(slots)
-	var mask uint16
+	var mask uint32
 	var sumCount, sumBytes, carryCount, carryBytes uint64
 	for id := range tiers.NumTiers {
 		c, b := counts[id], bytes[id]
@@ -277,7 +278,7 @@ func (p *TierStatsPlan) multiMaskSize() uint64 {
 		return p.rows * uint64(tierMaskWidth(p.maxMask))
 	}
 
-	return p.rows + uint64(HeaderSize) + p.multiRows*tierMultiMaskWidth + arrayTailPad
+	return p.rows + uint64(HeaderSize) + p.multiRows*uint64(tierMultiMaskWidth(p.slots)) + arrayTailPad
 }
 
 // multiSize and denseSize are the exact on-disk sizes of each layout.
@@ -346,7 +347,7 @@ func NewTierStatsWriter(outDir string, plan *TierStatsPlan, sums *Checksums) (*T
 		return nil, errors.Join(err, w.Abort())
 	}
 	if plan.slots >= tierCodeMinSlots {
-		if w.masks, err = newNarrowArrayWriter(filepath.Join(dir, TierMultiMaskFile), tierMultiMaskWidth, sums); err != nil {
+		if w.masks, err = newNarrowArrayWriter(filepath.Join(dir, TierMultiMaskFile), tierMultiMaskWidth(plan.slots), sums); err != nil {
 			return nil, errors.Join(err, w.Abort())
 		}
 	}
@@ -356,11 +357,11 @@ func NewTierStatsWriter(outDir string, plan *TierStatsPlan, sums *Checksums) (*T
 
 // AddSlots writes the next prefix's tier slots, as the plan's Add
 // returned them. The plan has checked them.
-func (w *TierStatsWriter) AddSlots(mask uint16, slots []uint64) error {
+func (w *TierStatsWriter) AddSlots(mask uint32, slots []uint64) error {
 	if w.rows == w.plan.rows {
 		return fmt.Errorf("%w: more than %d rows", errTierPlanMismatch, w.plan.rows)
 	}
-	if mask>>w.plan.slots != 0 || len(slots) != 2*bits.OnesCount16(mask) {
+	if mask>>w.plan.slots != 0 || len(slots) != 2*bits.OnesCount32(mask) {
 		return fmt.Errorf("%w: mask %#x with %d values, of %d slots", errTierPlanMismatch, mask, len(slots), w.plan.slots)
 	}
 	w.rows++
@@ -376,7 +377,7 @@ func (w *TierStatsWriter) AddSlots(mask uint16, slots []uint64) error {
 
 // addDense writes every slot but the last, zeros for those without
 // data.
-func (w *TierStatsWriter) addDense(mask uint16, slots []uint64) error {
+func (w *TierStatsWriter) addDense(mask uint32, slots []uint64) error {
 	for slot := range w.plan.slots - 1 {
 		var count, bytes uint64
 		if mask&(1<<slot) != 0 {
@@ -391,7 +392,7 @@ func (w *TierStatsWriter) addDense(mask uint16, slots []uint64) error {
 }
 
 // addMulti writes a multi-tier prefix's slots but its highest.
-func (w *TierStatsWriter) addMulti(mask uint16, slots []uint64) error {
+func (w *TierStatsWriter) addMulti(mask uint32, slots []uint64) error {
 	multi := len(slots) >= 4
 	if err := w.rowBits.add(multi); err != nil {
 		return err

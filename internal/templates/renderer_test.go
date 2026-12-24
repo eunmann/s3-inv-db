@@ -40,11 +40,6 @@ func TestRenderer_Dashboard(t *testing.T) {
 	if !strings.Contains(html, "<h1") {
 		t.Error("rendered output doesn't contain h1 tag")
 	}
-	// A hidden dashboard tab must not hold one of the browser's few
-	// connections to the origin: live.js closes a "while-visible" stream.
-	if !strings.Contains(html, `data-live-jobs="while-visible"`) {
-		t.Error(`dashboard doesn't mark its job stream data-live-jobs="while-visible"`)
-	}
 	if !strings.Contains(html, "data-live-status hidden") {
 		t.Error("layout doesn't carry the hidden data-live-status notice live.js shows while the stream is down")
 	}
@@ -220,54 +215,6 @@ func TestRenderer_Partial(t *testing.T) {
 	html := buf.String()
 	if !strings.Contains(html, "test-id") {
 		t.Error("rendered partial doesn't contain the issue's target")
-	}
-}
-
-func TestHxValsJSON_QuotesInValueAreJSONEscaped(t *testing.T) {
-	// The whole point of hxValsJSON: a value containing `"` must not
-	// break the JSON payload. json.Marshal escapes `"` to `\"`, and the
-	// surrounding html/template attribute-context escaping then encodes
-	// the literal `"` separators as `&#34;` (browsers decode that back
-	// to `"` before HTMX reads the attribute).
-	got, err := templates.HxValsJSON("prefix", `a"b`)
-	if err != nil {
-		t.Fatalf("hxValsJSON: %v", err)
-	}
-	if !strings.Contains(got, `\"`) {
-		t.Errorf("output %q does not contain JSON-escaped quote", got)
-	}
-	if !strings.HasPrefix(got, `{`) || !strings.HasSuffix(got, `}`) {
-		t.Errorf("output %q is not a JSON object literal", got)
-	}
-}
-
-func TestHxValsJSON_OddPairs(t *testing.T) {
-	if _, err := templates.HxValsJSON("only-key"); err == nil {
-		t.Error("expected error on odd number of args")
-	}
-}
-
-func TestHxValsJSON_HTMLSpecialCharsInValueAreSafe(t *testing.T) {
-	// json.Marshal in Go escapes <, >, & to JSON unicode escapes
-	// (<, >, &) by default. So no literal `&`, `<`, or
-	// `>` ever appears in the output. Combined with html/template's
-	// attribute-context escaping at the call site, an attacker-controlled
-	// value cannot break out of the attribute or close the surrounding
-	// tag. Lock that contract in.
-	got, err := templates.HxValsJSON("k", `a&b<c>d`)
-	if err != nil {
-		t.Fatalf("hxValsJSON: %v", err)
-	}
-	for _, banned := range []string{"a&b", "<c", ">d"} {
-		if strings.Contains(got, banned) {
-			t.Errorf("output %q contains literal %q — JSON HTML-safe escaping broken", got, banned)
-		}
-	}
-	// JSON unicode escapes (6 chars each: backslash + u + 4 hex digits).
-	for _, want := range []string{"\\u0026", "\\u003c", "\\u003e"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("output %q missing JSON unicode escape %q", got, want)
-		}
 	}
 }
 

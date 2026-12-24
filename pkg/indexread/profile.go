@@ -103,7 +103,7 @@ func (idx *Index) Profile() *Profile {
 	seg := idx.prefixes.SegmentStats()
 	p.Segments, p.SegmentBytes = seg.Count, seg.Bytes
 
-	tierSets := map[uint16]struct{}{}
+	tierSets := map[uint32]struct{}{}
 	for pos := range idx.count {
 		st := idx.Stats(pos)
 		p.Fields[FieldObjectCount].add(st.ObjectCount)
@@ -122,7 +122,7 @@ func (idx *Index) Profile() *Profile {
 			p.Fields[FieldParentDistance].add(c - pos)
 		}
 
-		var set uint16
+		var set uint32
 		for _, t := range idx.TierBreakdown(pos) {
 			if t.ObjectCount == 0 && t.Bytes == 0 {
 				continue
@@ -131,7 +131,7 @@ func (idx *Index) Profile() *Profile {
 			p.Fields[FieldTierCount].add(t.ObjectCount)
 			p.Fields[FieldTierBytes].add(t.Bytes)
 		}
-		p.TiersPerPrefix[bits.OnesCount16(set)]++
+		p.TiersPerPrefix[bits.OnesCount32(set)]++
 		tierSets[set] = struct{}{}
 	}
 	p.TierSets = len(tierSets)

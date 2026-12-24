@@ -20,6 +20,9 @@ var helpJS []byte
 //go:embed scripts/live.js
 var liveJS []byte
 
+//go:embed scripts/levels.js
+var levelsJS []byte
+
 // htmxJS is htmx 1.9.10's dist/htmx.min.js byte for byte as published
 // on npm (sha384-D1Kt99CQMDuVetoL1lrYwg5t+9QdHe7NLX/SoJYkXDFfX37iInKRy5xLSi8nO7UC),
 // served from the binary so pages load no script from another origin.
@@ -36,12 +39,16 @@ func HelpJS() []byte { return helpJS }
 // LiveJS returns the embedded live job-update script (scripts/live.js).
 func LiveJS() []byte { return liveJS }
 
+// LevelsJS returns the embedded Browse and Compare script
+// (scripts/levels.js).
+func LevelsJS() []byte { return levelsJS }
+
 // HtmxJS returns the embedded htmx library (scripts/htmx.min.js).
 func HtmxJS() []byte { return htmxJS }
 
 // AssetVersion is the content hash of the embedded asset name
-// ("tailwind.css", "help.js", "live.js", "htmx.min.js"): the ?v= its
-// URL carries and the value of its weak ETag. It is empty for an
+// ("tailwind.css", "help.js", "live.js", "levels.js", "htmx.min.js"): the ?v=
+// its URL carries and the value of its weak ETag. It is empty for an
 // unknown name.
 func AssetVersion(name string) string { return assetVersions()[name] }
 
@@ -54,6 +61,7 @@ var assetVersions = sync.OnceValue(func() map[string]string {
 		"tailwind.css": tailwindCSS,
 		"help.js":      helpJS,
 		"live.js":      liveJS,
+		"levels.js":    levelsJS,
 		"htmx.min.js":  htmxJS,
 	}
 	out := make(map[string]string, len(assets))

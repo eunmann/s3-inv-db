@@ -34,7 +34,7 @@ func spoolTestRecord(i int) spoolRecord {
 	for j := range i % 4 {
 		r.tierMask |= 1 << ((i + 5*j) % MaxTiers)
 	}
-	for j := range bits.OnesCount16(r.tierMask) {
+	for j := range bits.OnesCount32(r.tierMask) {
 		r.tiers = append(r.tiers, uint64(i+j), uint64(i)<<20|uint64(j))
 	}
 
@@ -155,7 +155,7 @@ func checkDepthMarks(t *testing.T, r *spoolReader, sf *spoolFile, depth int, eve
 			if diff := cmp.Diff(spoolTestRecord(depth+4*int(local)), got, spoolRecordCmp...); diff != "" {
 				t.Fatalf("depth %d row %d from mark %d (-added +read):\n%s", depth, local, j, diff)
 			}
-			if k := uint64(bits.OnesCount16(got.tierMask)); k >= 2 {
+			if k := uint64(bits.OnesCount32(got.tierMask)); k >= 2 {
 				multi++
 				stored += k - 1
 			}
@@ -441,7 +441,7 @@ func TestSpoolReaderAcrossRefills(t *testing.T) {
 func TestSpoolReaderFillsTheBuffer(t *testing.T) {
 	big := spoolRecord{
 		count: math.MaxUint64, bytes: math.MaxUint64, childLocal: math.MaxUint64, parentLocal: math.MaxUint64,
-		segID: math.MaxUint32, tierMask: math.MaxUint16,
+		segID: math.MaxUint32, tierMask: 1<<MaxTiers - 1,
 	}
 	for range 2 * MaxTiers {
 		big.tiers = append(big.tiers, math.MaxUint64)

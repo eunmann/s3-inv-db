@@ -43,6 +43,7 @@ func (h *Handlers) computeCostEstimate(breakdown []format.TierBreakdown, include
 	est := &client.CostEstimate{
 		TotalMicrodollars:           cost.TotalMicrodollars,
 		TotalFormatted:              pricing.FormatCost(cost.TotalMicrodollars),
+		UnpricedTiers:               cost.Unpriced,
 		MonitoringMicrodollars:      cost.MonitoringMicrodollars,
 		MinObjectSizeMicrodollars:   cost.MinObjectSizeMicrodollars,
 		GlacierOverheadMicrodollars: cost.GlacierOverheadMicrodollars,
@@ -69,7 +70,7 @@ const (
 // GetStatsAPI returns stats for a prefix. Inventory_id comes from the
 // query string (legacy / cross-inventory variant).
 func (h *Handlers) GetStatsAPI(w http.ResponseWriter, r *http.Request) {
-	id := inventory.ID(r.URL.Query().Get("inventory_id"))
+	id := inventory.ID(r.URL.Query().Get(paramInventoryID))
 	if id == "" {
 		WriteJSONError(w, http.StatusBadRequest, "inventory_id is required")
 
@@ -235,13 +236,14 @@ func (h *Handlers) buildStatsResponse(idx *indexread.Index, prefix string, showT
 		TotalBytesHuman:  humanfmt.BytesUint64(stats.TotalBytes),
 	}
 
+	resp.NoStorageClass = (showTiers || estimateCost) && idx.NoStorageClass()
 	if showTiers && idx.HasTierData() {
 		breakdown := idx.TierBreakdown(pos)
 		resp.TierBreakdown = assembleTierStats(breakdown)
 		if estimateCost {
 			resp.CostEstimate = h.computeCostEstimate(breakdown, true)
 		}
-	} else if estimateCost {
+	} else if estimateCost && !resp.NoStorageClass {
 		resp.CostEstimate = h.computeCostEstimate(idx.TierBreakdown(pos), false)
 	}
 

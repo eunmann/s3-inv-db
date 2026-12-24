@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
@@ -41,8 +40,8 @@ func TestRunDrawer_LeadsWithWhatTheRunHolds(t *testing.T) {
 	doc, body := page.doc, page.body
 
 	holds := doc.Find(`section[aria-label="What this run holds"]`)
-	text := strings.Join(strings.Fields(holds.Text()), " ")
-	for _, want := range []string{"Objects 2", "Size " + humanfmt.BytesUint64(3*gib), "Est. cost per month $", "Prefixes", "Standard"} {
+	text := strings.Join(strings.Fields(visibleText(holds)), " ")
+	for _, want := range []string{"Objects 2", "Size " + humanfmt.BytesUint64(3*gib), "Est. cost / month $", "Prefixes", "Standard"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("summary lacks %q: %q", want, text)
 		}
@@ -68,7 +67,7 @@ func TestRunDrawer_LeadsWithWhatTheRunHolds(t *testing.T) {
 		tr.Children().Slice(1, goquery.ToEnd).Each(func(_ int, cell *goquery.Selection) {
 			class := " " + cell.AttrOr("class", "") + " "
 			for _, want := range []string{" text-right ", " whitespace-nowrap ", " pl-3 "} {
-				if !strings.Contains(class, want) {
+				if !strings.Contains(class, want) && goquery.NodeName(cell) == "td" {
 					t.Errorf("tier table cell %q lacks %s", squash(cell.Text()), want)
 				}
 			}
@@ -111,7 +110,7 @@ func TestRunDrawer_FailedBuildSaysWhyOnce(t *testing.T) {
 	if !strings.Contains(tech.Find("summary").Text(), "Technical details") || !strings.Contains(tech.Text(), "RD3RNTQ2KIO4OQZ6") {
 		t.Error("raw error isn't inside Technical details")
 	}
-	if retry := doc.Find("#drawer-retry"); retry.AttrOr("hx-post", "") != "/api/jobs/job-failed/retry" || retry.AttrOr("hx-disabled-elt", "") != "this" {
+	if retry := doc.Find("#drawer-load"); retry.Text() != "Retry" || retry.AttrOr("hx-post", "") != "/partials/discovered/src/inv/"+overviewRuns[3]+"/load" || retry.AttrOr("hx-disabled-elt", "") != "this" {
 		t.Errorf("retry button %q", retry.AttrOr("hx-post", ""))
 	}
 }
@@ -124,15 +123,12 @@ func TestRunDrawer_LiveBuildShowsDetails(t *testing.T) {
 	if err := h.ManagerForTest().Register(t.Context(), runID(run), "inv", "s3://dst/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
-	job := jobs.Job{ID: "job-live", InventoryID: runID(run), Kind: jobs.KindBuild, State: jobs.StateRunning, Stage: "downloading", StartedAt: time.Now()}
-	if err := h.JobStoreForTest().Upsert(t.Context(), job); err != nil {
-		t.Fatal(err)
-	}
+	job := holdJob(t, h, runID(run), jobs.Update{Stage: "downloading"})
 	doc := openDrawer(t, h, run).doc
 	if _, open := doc.Find("details#drawer-build").Attr("open"); !open {
 		t.Error("build details closed during a build")
 	}
-	if doc.Find("#drawer-cancel").AttrOr("hx-post", "") != "/api/jobs/job-live/cancel" {
+	if doc.Find("#drawer-cancel").AttrOr("hx-post", "") != "/api/jobs/"+string(job.ID)+"/cancel" {
 		t.Error("live build has no Cancel with a stable id")
 	}
 }

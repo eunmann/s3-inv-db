@@ -1,6 +1,7 @@
 package handlers_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -80,7 +81,7 @@ func TestRunDrawer_RendersLatestJobAndStageTimeline(t *testing.T) {
 	if !strings.Contains(body, "took ") {
 		t.Errorf("body missing 'took ' duration label:\n%s", body)
 	}
-	if strings.Contains(body, "Retry build") {
+	if strings.Contains(body, ">Retry<") {
 		t.Errorf("succeeded job should not show Retry button:\n%s", body)
 	}
 }
@@ -117,11 +118,8 @@ func TestRunDrawer_FailedJobShowsRetryAndError(t *testing.T) {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "Retry build") {
+	if !strings.Contains(body, ">Retry<") {
 		t.Errorf("failed job must show Retry button:\n%s", body)
-	}
-	if !strings.Contains(body, "/api/jobs/j-fail/retry") {
-		t.Errorf("retry button must POST to /api/jobs/j-fail/retry:\n%s", body)
 	}
 	if !strings.Contains(body, "network broken") {
 		t.Errorf("error message missing:\n%s", body)
@@ -137,19 +135,7 @@ func TestRunDrawer_LiveJobShowsCancelButton(t *testing.T) {
 	composite := disc.CompositeID()
 	seedInventoryRow(t, h.ManagerForTest(), composite)
 
-	now := time.Now().Truncate(time.Second)
-	job := jobs.Job{
-		ID: "j-run", InventoryID: composite, Kind: jobs.KindBuild,
-		State: jobs.StateRunning, Stage: "downloading",
-		StartedAt:    now.Add(-5 * time.Second),
-		AttemptCount: 1,
-		Stages: []jobs.StageRecord{
-			{Name: "downloading", StartedAt: now.Add(-5 * time.Second)},
-		},
-	}
-	if err := h.JobStoreForTest().Upsert(t.Context(), job); err != nil {
-		t.Fatalf("Upsert: %v", err)
-	}
+	job := holdJob(t, h, composite, jobs.Update{Stage: "downloading"})
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/partials/drawer/b/i/r", http.NoBody)
 	req = chiCtxWithParams(req, "src", "b", "id", "i", "run", "r")
@@ -157,15 +143,15 @@ func TestRunDrawer_LiveJobShowsCancelButton(t *testing.T) {
 	h.RunDrawer(w, req)
 
 	body := w.Body.String()
-	if !strings.Contains(body, "Cancel build") {
+	if !strings.Contains(body, ">Cancel<") {
 		t.Errorf("live job must show Cancel button:\n%s", body)
 	}
-	if !strings.Contains(body, "/api/jobs/j-run/cancel") {
-		t.Errorf("cancel button must POST to /api/jobs/j-run/cancel:\n%s", body)
+	if !strings.Contains(body, "/api/jobs/"+string(job.ID)+"/cancel") {
+		t.Errorf("cancel button must cancel the running job:\n%s", body)
 	}
 }
 
-func TestRunDrawer_OpenShellHasLiveWiringAndPushURL(t *testing.T) {
+func TestRunDrawer_OpenShellHasLiveWiringAndURL(t *testing.T) {
 	disc := inventory.Inventory{SourceBucket: "b", Name: "i", Run: "r"}
 	h := newDiscoveredHandlers(t,
 		&fakeDiscoverer{findResp: disc, bucket: "dst"},
@@ -191,7 +177,7 @@ func TestRunDrawer_OpenShellHasLiveWiringAndPushURL(t *testing.T) {
 	for _, want := range []string{
 		`data-live-inv="b/i/r"`,
 		`hx-trigger="live-refresh"`,
-		`hx-get="/partials/drawer/b/i/r?refresh=1"`,
+		`hx-get="/partials/drawer/b/i/r"`,
 		`hx-select="#run-drawer-body"`,
 		`hx-disinherit="*"`,
 		`data-background-refresh`,
@@ -200,18 +186,38 @@ func TestRunDrawer_OpenShellHasLiveWiringAndPushURL(t *testing.T) {
 			t.Errorf("open shell missing %s\n%s", want, body)
 		}
 	}
-	if got := w.Header().Get("HX-Push-Url"); got != "/inventories#run=b/i/r" {
-		t.Errorf("HX-Push-Url = %q, want /inventories#run=b/i/r", got)
-	}
 
-	// A refresh of the open drawer must not push a history entry: one per
-	// progress update made Back walk through every update of a build.
-	refresh := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/partials/drawer/b/i/r?refresh=1", http.NoBody)
-	refresh = chiCtxWithParams(refresh, "src", "b", "id", "i", "run", "r")
-	rw := httptest.NewRecorder()
-	h.RunDrawer(rw, refresh)
-	if got := rw.Header().Get("HX-Push-Url"); got != "" {
-		t.Errorf("refresh HX-Push-Url = %q, want none", got)
+	// Opening names the run in the address, in the page's own history
+	// entry. A refresh leaves the address alone: its answer can arrive
+	// after the drawer closed.
+	for target, want := range map[string]string{"run-drawer": "/inventories#run=b/i/r", "run-drawer-body": ""} {
+		req.Header.Set("Hx-Target", target)
+		w := httptest.NewRecorder()
+		h.RunDrawer(w, req)
+		if got := w.Header().Get("Hx-Replace-Url"); got != want {
+			t.Errorf("target %s: Hx-Replace-Url = %q, want %q", target, got, want)
+		}
+		if got := w.Header().Get("Hx-Push-Url"); got != "" {
+			t.Errorf("target %s: Hx-Push-Url = %q adds a history entry", target, got)
+		}
+	}
+}
+
+// A run S3 doesn't have can't be loaded: the drawer says so instead of
+// offering a Load that fails. S3 not answering is something else.
+func TestRunDrawer_RunNotInS3(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("find: %w", inventory.ErrRunNotFound), "no longer in S3, so it can't be loaded"},
+		{errFakeS3Throttled, "S3 didn't answer for this run"},
+	} {
+		h := newDiscoveredHandlers(t, &fakeDiscoverer{findErr: tc.err, bucket: "dst"}, &fakeBuilder{})
+		doc := openDrawer(t, h, "2026-10-01T03-00Z").doc
+		if !strings.Contains(squash(doc.Text()), tc.want) || doc.Find("[hx-post]").Length() != 0 {
+			t.Errorf("%v: %q", tc.err, squash(doc.Text()))
+		}
 	}
 }
 
@@ -233,8 +239,8 @@ func TestRunDrawerClose_ReturnsClosedShellAndClearsHash(t *testing.T) {
 	if strings.Contains(body, `data-open`) {
 		t.Errorf("closed shell must NOT carry data-open\n%s", body)
 	}
-	if strings.Contains(body, `sse:row-`) {
-		t.Errorf("closed shell must NOT carry an SSE trigger\n%s", body)
+	if strings.Contains(body, "shadow") || !strings.Contains(body, "hidden") {
+		t.Errorf("closed shell still draws\n%s", body)
 	}
 	// Closing replaces the drawer's history entry: pushing one more made
 	// every open and close cost two Back presses.
@@ -309,18 +315,12 @@ func TestRunDrawer_RendersPrevAttemptsChain(t *testing.T) {
 		PrevJobID: "att-1",
 		StartedAt: t0.Add(10 * time.Second), FinishedAt: t0.Add(20 * time.Second),
 	}
-	third := jobs.Job{
-		ID: "att-3", InventoryID: composite, Kind: jobs.KindBuild,
-		State: jobs.StateRunning, AttemptCount: 3, Stage: "downloading",
-		PrevJobID: "att-2",
-		StartedAt: t0.Add(30 * time.Second),
-	}
-	for _, j := range []jobs.Job{first, second, third} {
+	for _, j := range []jobs.Job{first, second} {
 		if err := h.JobStoreForTest().Upsert(t.Context(), j); err != nil {
 			t.Fatalf("Upsert %s: %v", j.ID, err)
 		}
-		time.Sleep(1100 * time.Millisecond)
 	}
+	holdJob(t, h, composite, jobs.Update{Stage: "downloading"}, jobs.WithFollowOn(second))
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/partials/drawer/b/i/r", http.NoBody)
 	req = chiCtxWithParams(req, "src", "b", "id", "i", "run", "r")

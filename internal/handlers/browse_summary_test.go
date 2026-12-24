@@ -56,7 +56,7 @@ func TestBrowsePartial_ZeroByteParentShowsNoShare(t *testing.T) {
 		t.Fatalf("rows = %d, want 2", rows.Length())
 	}
 	for i := range rows.Length() {
-		if got := strings.TrimSpace(rows.Eq(i).Find("td").Eq(2).Text()); got != "—" {
+		if got := strings.TrimSpace(visibleText(rows.Eq(i).Find("td").Eq(2))); got != "—" {
 			t.Errorf("row %d share = %q, want —", i, got)
 		}
 	}
@@ -79,7 +79,7 @@ func TestBrowsePartial_SummaryHeadline(t *testing.T) {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
 	doc := parseHTMLFragment(t, w.Body.String())
-	if got := strings.TrimSpace(doc.Find("#browse-level-title").Text()); got != "my-bucket" {
+	if got := strings.TrimSpace(doc.Find("#level-title").Text()); got != "my-bucket" {
 		t.Errorf("title = %q, want my-bucket", got)
 	}
 	if doc.Find(`nav[aria-label="Breadcrumb"]`).Length() != 0 {
@@ -93,7 +93,7 @@ func TestBrowsePartial_SummaryHeadline(t *testing.T) {
 	if got := strings.Join(terms, ","); got != "Size,Objects,Est. cost / month" {
 		t.Errorf("headline terms = %s", got)
 	}
-	if got, want := strings.TrimSpace(doc.Find("dl dd").First().Text()), humanfmt.BytesUint64(4*gib); got != want {
+	if got, want := strings.TrimSpace(visibleText(doc.Find("dl dd").First())), humanfmt.BytesUint64(4*gib); got != want {
 		t.Errorf("headline size = %q, want %q", got, want)
 	}
 	details := doc.Find("details")

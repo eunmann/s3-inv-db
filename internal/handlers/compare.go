@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
@@ -43,13 +43,9 @@ type ComparePickerOption struct {
 
 // ComparePageData is the typed page data for compare.html.
 //
-// Picker drives the "from" dropdown and lists every loaded run. ToPicker
-// drives the "to" dropdown: when From is empty it mirrors Picker, but
-// once From is chosen it narrows to the runs belonging to the same
-// inventory configuration so the user can't pick a structurally
-// incompatible pair.
+// Picker fills both dropdowns with every loaded run; the page's script
+// narrows "to" to the runs "from" can be compared with.
 type ComparePageData struct {
-	Partial     ComparePartialData
 	Level       *CompareLevelView
 	Title       string
 	From        inventory.ID
@@ -57,15 +53,14 @@ type ComparePageData struct {
 	ConfigLabel string
 	FromRun     string
 	ToRun       string
-	Prefix      string
 	Error       string
+	Form        LevelForm
 	// Note says which run was picked for the side the request left
 	// out, when that wasn't the obvious neighbour.
 	Note string
 	// Suggestions are the one-click comparisons the empty page offers.
 	Suggestions []CompareSuggestion
 	Picker      ComparePicker
-	ToPicker    ComparePicker
 	// SingleRun is set when the run named has no other loaded run of its
 	// configuration to compare with.
 	SingleRun bool
@@ -96,10 +91,20 @@ type compareSides struct {
 // alone is compared with the next newer run, a run to compare (to)
 // alone with the next older one. When there is no run on that side,
 // the run named moves to the other side and the note says so. A run
-// named alone that isn't loaded is dropped and flagged unavailable. A
-// request naming both or neither is returned as it came.
+// named alone that isn't loaded is dropped and flagged unavailable. Of a
+// pair that can't be compared, one run twice or runs of two
+// configurations, the baseline stands. Any other pair, or none, is
+// returned as it came.
 func resolveCompareSides(picker ComparePicker, from, to inventory.ID) compareSides {
-	s := compareSides{from: from, to: to}
+	note := ""
+	if from != "" && to != "" && (from == to || !sameConfig(from, to)) {
+		note = "The run to compare must be another run of the baseline's configuration, so the one next to the baseline was picked."
+		if from == to {
+			note = "A run can't be compared with itself, so the one next to it was picked."
+		}
+		to = ""
+	}
+	s := compareSides{from: from, to: to, note: note}
 	if (from == "") == (to == "") {
 		return s
 	}
@@ -120,7 +125,7 @@ func resolveCompareSides(picker ComparePicker, from, to inventory.ID) compareSid
 	case i < 0:
 		return compareSides{unavailable: true}
 	case len(opts) < 2:
-		s.singleRun = true
+		s.singleRun, s.note = true, ""
 
 		return s
 	}
@@ -130,7 +135,7 @@ func resolveCompareSides(picker ComparePicker, from, to inventory.ID) compareSid
 		s.to = opts[i-1].ID
 	case from != "":
 		s.from, s.to = opts[1].ID, given
-		s.note = run + " is the newest loaded run, so it is compared with the run before it."
+		s.note = strings.TrimSpace(note + " " + run + " is the newest loaded run, so it is compared with the run before it.")
 	case i < len(opts)-1:
 		s.from = opts[i+1].ID
 	default:
@@ -161,30 +166,25 @@ func compareSuggestions(picker ComparePicker, base templates.BasePath) []Compare
 	return out
 }
 
-// ComparePartialData carries the compare_level partial's inputs. Used for
-// both the htmx-driven swap and the initial full-page render so the
-// partial template has one stable shape.
-type ComparePartialData struct {
-	Level  *CompareLevelView
-	Prefix string
-}
-
 // CompareLevelView is the rendered comparison at one prefix.
 type CompareLevelView struct {
-	SortLinks map[string]inventory.BrowseSortLink
-	Nav       LevelNav
+	Nav LevelNav
 	// ShowUnchangedURL is the link toggling the show_unchanged filter.
 	ShowUnchangedURL string
-	Sort             string
-	Dir              string
-	QueryDurationH   string
+	SwapURL          string
+	Prefix           string
+	PrefixName       template.HTML
 	Self             CompareSelfView
 	Children         []CompareChildView
 	Pagination       BrowsePagination
 	Status           CompareStatusCounts
 	TotalChildren    int
 	HideUnchanged    bool
-	NotFound         bool
+	// HasCost is set when both runs' storage classes are known; NoCost
+	// says which isn't otherwise.
+	HasCost  bool
+	NoCost   string
+	NotFound bool
 }
 
 // CompareStatusCounts summarises the change set at this prefix.
@@ -192,50 +192,31 @@ type CompareStatusCounts struct {
 	Added, Removed, Changed, Unchanged int
 }
 
-// CompareSelfView is the prefix-level summary card.
-type CompareSelfView struct {
-	BytesDeltaH    string
-	BytesPct       string
-	ObjectsAfterH  string
-	ObjectsDeltaH  string
-	ObjectsPct     string
-	Prefix         string
-	BytesBeforeH   string
-	BytesAfterH    string
-	ObjectsBeforeH string
-	CostBeforeH    string
-	CostAfterH     string
-	CostDeltaH     string
-	CostPct        string
-	ObjectsSign    int
-	CostSign       int
-	BytesSign      int
-	HasCost        bool
+// CompareMetric is one number of a prefix in both runs and how it
+// changed. A side without the prefix, or without a price, shows as "—".
+type CompareMetric struct {
+	Before templates.Quantity
+	After  templates.Quantity
+	Delta  templates.Quantity
+	// Change is the change relative to Before: "+20%", "×12", "new" or
+	// "gone"; empty when there is none to give.
+	Change string
+	Sign   int
 }
 
-// CompareChildView is one row in the children table.
+// CompareSelfView is the prefix-level summary card.
+type CompareSelfView struct {
+	Size, Objects, Cost CompareMetric
+}
+
+// CompareChildView is one row in the children table: a child prefix or,
+// when Direct, the objects directly at the level.
 type CompareChildView struct {
-	BytesDeltaH    string
-	CostPct        string
-	Status         string
-	ObjectsBeforeH string
-	ObjectsAfterH  string
-	ObjectsDeltaH  string
-	ObjectsPct     string
-	Segment        string
-	BytesBeforeH   string
-	BytesAfterH    string
-	Prefix         string
-	Href           string // drill-down link's URL, for rows with children
-	CostDeltaH     string
-	CostAfterH     string
-	CostBeforeH    string
-	BytesPct       string
-	BytesSign      int
-	CostSign       int
-	ObjectsSign    int
-	HasCost        bool
-	HasChildren    bool
+	Name                template.HTML
+	Status              string
+	Href                string // drill-down link's URL, for rows with children
+	Size, Objects, Cost CompareMetric
+	Direct              bool
 }
 
 // ComparePage renders the comparison page. Same URL serves the full page
@@ -243,6 +224,7 @@ type CompareChildView struct {
 // the Browse handler's pattern.
 func (h *Handlers) ComparePage(w http.ResponseWriter, r *http.Request) {
 	opts := parseCompareOpts(r.URL.Query())
+	opts.typed = true
 	if wantsHTMXPartial(r) {
 		h.renderCompareLevelPartial(w, r, opts)
 
@@ -263,6 +245,7 @@ type compareViewOptions struct {
 	page          int
 	pageSize      int
 	hideUnchanged bool
+	typed         bool // as browseViewOptions.typed
 }
 
 func (h *Handlers) renderCompareFullPage(w http.ResponseWriter, r *http.Request, opts compareViewOptions) {
@@ -272,22 +255,20 @@ func (h *Handlers) renderCompareFullPage(w http.ResponseWriter, r *http.Request,
 	data := ComparePageData{
 		Title:       "Compare runs",
 		Picker:      picker,
-		ToPicker:    filterComparePickerByConfig(picker, opts.from),
 		From:        opts.from,
 		To:          opts.to,
-		Prefix:      opts.prefix,
+		Form:        opts.levelQuery(h.base).levelForm(),
 		Note:        sides.note,
 		SingleRun:   sides.singleRun,
 		Unavailable: sides.unavailable,
 	}
 
+	status := http.StatusOK
 	switch {
 	case opts.from == "" && opts.to == "":
 		data.Suggestions = compareSuggestions(picker, h.base)
 	case opts.from == "" || opts.to == "":
 		// One side named and no run to pair it with: the picker explains.
-	case !sameConfig(opts.from, opts.to):
-		data.Error = "Both runs must belong to the same inventory configuration."
 	default:
 		fromDesc := describeRun(opts.from)
 		data.ConfigLabel, data.FromRun = fromDesc.ConfigLabel, fromDesc.RunLabel
@@ -295,19 +276,20 @@ func (h *Handlers) renderCompareFullPage(w http.ResponseWriter, r *http.Request,
 		level, err := h.computeCompareLevel(r.Context(), opts)
 		switch {
 		case errors.Is(err, inventory.ErrNotFound):
-			data.Error = "One of the runs is no longer registered. Refresh the Inventories page."
+			data.Error = "One of the runs is gone. Pick another."
 		case errors.Is(err, inventory.ErrNotLoaded):
 			data.Error = "Both runs must be loaded before they can be compared."
 		case err != nil:
 			zerolog.Ctx(r.Context()).Error().Err(err).Msg("compare level")
-			data.Error = "Failed to compute the comparison. See server logs for details."
+			data.Error = levelReadFailed
+			status = http.StatusInternalServerError
 		default:
 			data.Level = level
-			data.Partial = ComparePartialData{Prefix: opts.prefix, Level: level}
+			data.Form = level.Nav.Form
 		}
 	}
 
-	h.renderHTML(w, r, "compare.html", "render compare page", data)
+	h.renderHTMLStatus(w, r, status, "compare.html", "render compare page", data)
 }
 
 func (h *Handlers) renderCompareLevelPartial(w http.ResponseWriter, r *http.Request, opts compareViewOptions) {
@@ -325,72 +307,143 @@ func (h *Handlers) renderCompareLevelPartial(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		switch {
 		case errors.Is(err, inventory.ErrNotFound):
-			http.Error(w, "one of the runs is no longer registered", http.StatusNotFound)
+			http.Error(w, "One of the runs is gone. Reload the page to pick another.", http.StatusNotFound)
 		case errors.Is(err, inventory.ErrNotLoaded):
-			http.Error(w, "both runs must be loaded before they can be compared", http.StatusConflict)
+			http.Error(w, "Both runs must be loaded before they can be compared.", http.StatusConflict)
 		default:
 			zerolog.Ctx(r.Context()).Error().Err(err).Msg("compare level partial")
-			http.Error(w, "failed to compute comparison", http.StatusInternalServerError)
+			http.Error(w, levelReadFailed, http.StatusInternalServerError)
 		}
 
 		return
 	}
-	view := ComparePartialData{Prefix: opts.prefix, Level: level}
-	h.renderHTMLPartial(w, r, "compare_level.html", "render compare level partial", view)
+	h.renderHTMLPartial(w, r, "compare_level.html", "render compare level partial", level)
 }
 
-// computeCompareLevel borrows both indexes and assembles the rendered view
-// with cost deltas, signs, and human-formatted numbers. Filters, sorts,
-// and paginates the children before returning so the caller doesn't
-// have to. Honors ctx at entry, after the index walk, and periodically
-// during view-construction so a cancelled request can bail without
-// running through pagination on a discarded result.
-func (h *Handlers) computeCompareLevel(ctx context.Context, opts compareViewOptions) (*CompareLevelView, error) {
+// readCompareLevel reads the level opts asks for and returns the options
+// used: a typed prefix is resolved, and a sort by cost needs tier data
+// to price.
+func (h *Handlers) readCompareLevel(ctx context.Context, opts compareViewOptions) (inventory.CompareLevelData, compareViewOptions, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("compare level: %w", err)
+		return inventory.CompareLevelData{}, opts, fmt.Errorf("compare level: %w", err)
 	}
-	start := time.Now()
 	var data inventory.CompareLevelData
 	err := h.manager.WithTwoIndexes(ctx, opts.from, opts.to, func(a, b *indexread.Index) error {
-		data = h.levels.CompareLevel(a, b, opts.prefix, opts.query(), h.compareCost())
+		if opts.typed {
+			opts.prefix = inventory.ResolvePrefix(opts.prefix, opts.from.Split().Source, func(p string) bool {
+				_, inA := a.Lookup(p)
+				_, inB := b.Lookup(p)
+
+				return inA || inB
+			})
+		}
+		if opts.sortBy == inventory.SortColCost && (a.NoStorageClass() || b.NoStorageClass()) {
+			opts.sortBy, opts.dir = "", inventory.SortDirDesc
+		}
+		var err error
+		data, err = h.levels.CompareLevel(a, b, opts.prefix, opts.query(), h.compareCost())
+		if err != nil {
+			return fmt.Errorf("compare level: %w", err)
+		}
 
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("compute compare level: %w", err)
+		return data, opts, fmt.Errorf("compute compare level: %w", err)
+	}
+
+	return data, opts, nil
+}
+
+// computeCompareLevel reads one compare level and formats it.
+func (h *Handlers) computeCompareLevel(ctx context.Context, opts compareViewOptions) (*CompareLevelView, error) {
+	data, opts, err := h.readCompareLevel(ctx, opts)
+	if err != nil {
+		return nil, err
 	}
 	view := CompareLevelView{
+		Prefix:        opts.prefix,
+		PrefixName:    templates.KeyHTML(opts.prefix),
 		NotFound:      data.Self.NotFoundInA && data.Self.NotFoundInB,
-		Self:          h.buildCompareSelfView(data.Self),
+		Self:          buildCompareSelfView(data.Self),
+		HasCost:       !data.Self.NoStorageClassA && !data.Self.NoStorageClassB,
+		NoCost:        compareNoCost(data.Self),
 		Status:        CompareStatusCounts(data.Counts),
 		HideUnchanged: opts.hideUnchanged,
-		Sort:          opts.sortBy,
-		Dir:           opts.dir,
-		SortLinks:     inventory.CompareSortLinks(opts.sortBy, opts.dir),
 		TotalChildren: data.Total,
 		Pagination:    data.Pagination,
-		Children:      make([]CompareChildView, 0, len(data.Children)),
+		Children:      make([]CompareChildView, 0, len(data.Children)+1),
+	}
+	if direct, ok := h.compareDirectRow(data, opts.hideUnchanged); ok {
+		view.Children = append(view.Children, direct)
 	}
 	showUnchanged := !opts.hideUnchanged
 	pageSize := pageSizeParam(opts.pageSize)
 	for i := range data.Children {
-		v := h.buildCompareChildView(&data.Children[i])
-		if v.HasChildren {
-			v.Href = h.base.CompareLink(string(opts.from), string(opts.to), v.Prefix, pageSize, showUnchanged)
+		c := &data.Children[i]
+		v := buildCompareChildView(c)
+		if c.HasChildren {
+			v.Href = h.base.CompareLink(string(opts.from), string(opts.to), c.Prefix, pageSize, showUnchanged)
 		}
 		view.Children = append(view.Children, v)
 	}
 	q := opts.levelQuery(h.base)
-	view.Nav = buildLevelNav(q, rootLabel(opts.from), view.SortLinks, sortLabel, view.Pagination)
-	toggle := q
-	toggle.keep = url.Values{paramFrom: {string(opts.from)}, paramTo: {string(opts.to)}}
-	if !showUnchanged {
-		toggle.keep.Set("show_unchanged", trueLiteral)
-	}
-	view.ShowUnchangedURL = toggle.url(opts.prefix, opts.sortBy, opts.dir, 1)
-	view.QueryDurationH = humanfmt.Duration(time.Since(start))
+	view.Nav = buildLevelNav(q, rootLabel(opts.from), inventory.CompareSortLinks(opts.sortBy, opts.dir), view.Pagination)
+	toggled, swapped := opts, opts
+	toggled.hideUnchanged = !opts.hideUnchanged
+	swapped.from, swapped.to = opts.to, opts.from
+	view.ShowUnchangedURL = toggled.levelQuery(h.base).url(opts.prefix, opts.sortBy, opts.dir, 1)
+	view.SwapURL = swapped.levelQuery(h.base).url(opts.prefix, opts.sortBy, opts.dir, 1)
 
 	return &view, nil
+}
+
+// compareNoCost says why no costs are compared; "" when they are.
+func compareNoCost(self inventory.CompareSelf) string {
+	switch {
+	case self.NoStorageClassA && self.NoStorageClassB:
+		return "No costs: neither run's inventory has a StorageClass column."
+	case self.NoStorageClassA:
+		return "No costs: the From run's inventory has no StorageClass column."
+	case self.NoStorageClassB:
+		return "No costs: the To run's inventory has no StorageClass column."
+	}
+
+	return ""
+}
+
+// compareDirectRow is the row of the objects directly at the level;
+// false when neither run has any, or they are the same and unchanged
+// rows are hidden.
+func (h *Handlers) compareDirectRow(data inventory.CompareLevelData, hideUnchanged bool) (CompareChildView, bool) {
+	a, b := data.DirectA, data.DirectB
+	if a.ObjectCount == 0 && b.ObjectCount == 0 {
+		return CompareChildView{}, false
+	}
+	child := inventory.CompareChild{
+		Objects:    inventory.CompareNumeric{Before: a.ObjectCount, After: b.ObjectCount},
+		Bytes:      inventory.CompareNumeric{Before: a.TotalBytes, After: b.TotalBytes},
+		CostBefore: h.prices.MonthlyTotal(a.Tiers),
+		CostAfter:  h.prices.MonthlyTotal(b.Tiers),
+		PricedA:    h.prices.Priced(a.Tiers),
+		PricedB:    h.prices.Priced(b.Tiers),
+	}
+	switch {
+	case a.ObjectCount == 0:
+		child.Status = inventory.CompareAdded
+	case b.ObjectCount == 0:
+		child.Status = inventory.CompareRemoved
+	case a.Stats != b.Stats || !indexread.TiersEqual(a.Tiers, b.Tiers):
+		child.Status = inventory.CompareChanged
+	case hideUnchanged:
+		return CompareChildView{}, false
+	default:
+		child.Status = inventory.CompareUnchanged
+	}
+	v := buildCompareChildView(&child)
+	v.Direct = true
+
+	return v, true
 }
 
 // levelQuery is the query of this compare view, for its links under
@@ -398,13 +451,14 @@ func (h *Handlers) computeCompareLevel(ctx context.Context, opts compareViewOpti
 func (o compareViewOptions) levelQuery(base templates.BasePath) levelQuery {
 	keep := url.Values{paramFrom: {string(o.from)}, paramTo: {string(o.to)}}
 	if !o.hideUnchanged {
-		keep.Set("show_unchanged", trueLiteral)
+		keep.Set(paramShowUnchanged, trueLiteral)
 	}
 
 	return levelQuery{
 		keep:     keep,
 		path:     base.Path("/compare"),
 		target:   "#compare-target",
+		form:     "compare-form",
 		prefix:   o.prefix,
 		sortBy:   o.sortBy,
 		dir:      o.dir,
@@ -423,142 +477,111 @@ func (o compareViewOptions) query() inventory.CompareQuery {
 func (h *Handlers) compareCost() inventory.CompareCostFunc {
 	var buf []indexread.TierBreakdown
 
-	return func(idx *indexread.Index, pos uint64) uint64 {
+	return func(idx *indexread.Index, pos uint64) (uint64, bool) {
 		buf = idx.AppendTierBreakdown(buf[:0], pos)
 
-		return h.prices.MonthlyTotal(buf)
+		return h.prices.MonthlyTotal(buf), h.prices.Priced(buf)
 	}
 }
 
-func (h *Handlers) buildCompareSelfView(self inventory.CompareSelf) CompareSelfView {
-	v := CompareSelfView{
-		Prefix:         self.Prefix,
-		ObjectsBeforeH: numericLabel(self.Objects.Before, self.NotFoundInA, humanfmt.CountUint64),
-		ObjectsAfterH:  numericLabel(self.Objects.After, self.NotFoundInB, humanfmt.CountUint64),
-		BytesBeforeH:   numericLabel(self.Bytes.Before, self.NotFoundInA, humanfmt.BytesUint64),
-		BytesAfterH:    numericLabel(self.Bytes.After, self.NotFoundInB, humanfmt.BytesUint64),
-	}
-	objDelta := formatDelta(self.Objects.Before, self.Objects.After, self.Objects.Delta, humanfmt.CountUint64)
-	v.ObjectsDeltaH, v.ObjectsPct, v.ObjectsSign = objDelta.DeltaH, objDelta.Pct, objDelta.Sign
-	bDelta := formatDelta(self.Bytes.Before, self.Bytes.After, self.Bytes.Delta, humanfmt.BytesUint64)
-	v.BytesDeltaH, v.BytesPct, v.BytesSign = bDelta.DeltaH, bDelta.Pct, bDelta.Sign
-	if self.HasTierDataA || self.HasTierDataB {
-		v.HasCost = true
-		costBefore, costAfter := self.CostBefore, self.CostAfter
-		v.CostBeforeH = pricing.FormatCost(costBefore)
-		v.CostAfterH = pricing.FormatCost(costAfter)
-		cDelta := formatCostDelta(costBefore, costAfter)
-		v.CostDeltaH, v.CostPct, v.CostSign = cDelta.DeltaH, cDelta.Pct, cDelta.Sign
-	}
+func buildCompareSelfView(self inventory.CompareSelf) CompareSelfView {
+	inA, inB := !self.NotFoundInA, !self.NotFoundInB
 
-	return v
-}
-
-func (h *Handlers) buildCompareChildView(c *inventory.CompareChild) CompareChildView {
-	v := CompareChildView{
-		Segment:        c.Segment,
-		Prefix:         c.Prefix,
-		Status:         c.Status.String(),
-		HasChildren:    c.HasChildren,
-		ObjectsBeforeH: numericLabel(c.Objects.Before, c.Status == inventory.CompareAdded, humanfmt.CountUint64),
-		ObjectsAfterH:  numericLabel(c.Objects.After, c.Status == inventory.CompareRemoved, humanfmt.CountUint64),
-		BytesBeforeH:   numericLabel(c.Bytes.Before, c.Status == inventory.CompareAdded, humanfmt.BytesUint64),
-		BytesAfterH:    numericLabel(c.Bytes.After, c.Status == inventory.CompareRemoved, humanfmt.BytesUint64),
-	}
-	objDelta := formatDelta(c.Objects.Before, c.Objects.After, c.Objects.Delta, humanfmt.CountUint64)
-	v.ObjectsDeltaH, v.ObjectsPct, v.ObjectsSign = objDelta.DeltaH, objDelta.Pct, objDelta.Sign
-	bDelta := formatDelta(c.Bytes.Before, c.Bytes.After, c.Bytes.Delta, humanfmt.BytesUint64)
-	v.BytesDeltaH, v.BytesPct, v.BytesSign = bDelta.DeltaH, bDelta.Pct, bDelta.Sign
-	if c.HasCost {
-		v.HasCost = true
-		costBefore, costAfter := c.CostBefore, c.CostAfter
-		v.CostBeforeH = pricing.FormatCost(costBefore)
-		v.CostAfterH = pricing.FormatCost(costAfter)
-		cDelta := formatCostDelta(costBefore, costAfter)
-		v.CostDeltaH, v.CostPct, v.CostSign = cDelta.DeltaH, cDelta.Pct, cDelta.Sign
-	}
-
-	return v
-}
-
-// numericLabel formats a uint64 with humanfmt unless the prefix was
-// missing on that side, in which case the cell shows "—".
-func numericLabel(n uint64, missing bool, fn func(uint64) string) string {
-	if missing {
-		return missingValueGlyph
-	}
-
-	return fn(n)
-}
-
-// DeltaParts is the formatted-delta triple shared by Browse/Compare:
-// the rendered delta string ("+200K"), the percentage label ("+20%"),
-// and the sign (-1/0/+1) for template styling.
-type DeltaParts struct {
-	DeltaH string
-	Pct    string
-	Sign   int
-}
-
-// formatDelta returns ("+200K", "+20%", +1) style triples. A zero
-// delta returns ("±0", "", 0) so the template can hide the percentage.
-func formatDelta(before, after uint64, delta int64, fn func(uint64) string) DeltaParts {
-	switch {
-	case delta > 0:
-		return DeltaParts{DeltaH: "+" + fn(uint64(delta)), Pct: pctChange(before, after), Sign: 1}
-	case delta < 0:
-		return DeltaParts{DeltaH: "−" + fn(uint64(-delta)), Pct: pctChange(before, after), Sign: -1}
-	default:
-		return DeltaParts{DeltaH: "±0"}
+	return CompareSelfView{
+		Size:    compareMetric(self.Bytes.Before, self.Bytes.After, inA, inB, templates.Bytes),
+		Objects: compareMetric(self.Objects.Before, self.Objects.After, inA, inB, templates.Count),
+		Cost:    compareCostMetric(self.CostBefore, self.CostAfter, inA, inB, self.PricedA, self.PricedB),
 	}
 }
 
-func formatCostDelta(before, after uint64) DeltaParts {
+func buildCompareChildView(c *inventory.CompareChild) CompareChildView {
+	inA, inB := c.Status != inventory.CompareAdded, c.Status != inventory.CompareRemoved
+
+	return CompareChildView{
+		Name:    templates.KeyHTML(c.Segment),
+		Status:  c.Status.String(),
+		Size:    compareMetric(c.Bytes.Before, c.Bytes.After, inA, inB, templates.Bytes),
+		Objects: compareMetric(c.Objects.Before, c.Objects.After, inA, inB, templates.Count),
+		Cost:    compareCostMetric(c.CostBefore, c.CostAfter, inA, inB, c.PricedA, c.PricedB),
+	}
+}
+
+// compareMetric compares before with after; inA and inB say on which
+// sides the prefix exists.
+func compareMetric(before, after uint64, inA, inB bool, format func(uint64) templates.Quantity) CompareMetric {
+	missing := templates.Quantity{Short: missingValueGlyph}
+	m := CompareMetric{Before: missing, After: missing}
+	if inA {
+		m.Before = format(before)
+	}
+	if inB {
+		m.After = format(after)
+	}
 	switch {
 	case after > before:
-		return DeltaParts{DeltaH: "+" + pricing.FormatCost(after-before), Pct: pctChange(before, after), Sign: 1}
+		m.Delta, m.Sign = format(after-before).Signed("+"), 1
 	case after < before:
-		return DeltaParts{DeltaH: "−" + pricing.FormatCost(before-after), Pct: pctChange(before, after), Sign: -1}
+		m.Delta, m.Sign = format(before-after).Signed("−"), -1
 	default:
-		return DeltaParts{DeltaH: "±0"}
+		m.Delta = templates.Quantity{Short: "±0"}
 	}
+	switch {
+	case !inA && inB:
+		m.Change = "new"
+	case inA && !inB:
+		m.Change = "gone"
+	case inA && inB:
+		m.Change = relativeChange(before, after)
+	}
+
+	return m
 }
 
-// pctChange returns "+20%" or "−13%". When the before-value is zero
-// the percentage is undefined; we render "new" / "gone" instead.
-func pctChange(before, after uint64) string {
-	switch {
-	case before == 0 && after > 0:
-		return "new"
-	case before > 0 && after == 0:
-		return "gone"
-	case before == 0:
+// costKnown reports whether a cost can be compared: every side that has
+// the prefix is priced.
+func costKnown(inA, inB, pricedA, pricedB bool) bool {
+	return (inA || inB) && (pricedA || !inA) && (pricedB || !inB)
+}
+
+// compareCostMetric is compareMetric for costs, which a side has only
+// when it is priced. Without a price on a side that has the prefix, the
+// change is unknown.
+func compareCostMetric(before, after uint64, inA, inB, pricedA, pricedB bool) CompareMetric {
+	m := compareMetric(before, after, inA, inB, templates.Cost)
+	unpriced := templates.Quantity{Short: notPriced}
+	if inA && !pricedA {
+		m.Before, m.Delta, m.Change, m.Sign = unpriced, templates.Quantity{Short: missingValueGlyph}, "", 0
+	}
+	if inB && !pricedB {
+		m.After, m.Delta, m.Change, m.Sign = unpriced, templates.Quantity{Short: missingValueGlyph}, "", 0
+	}
+
+	return m
+}
+
+// relativeChange is how after relates to before: "+20%", "−13%", or a
+// multiple ("×12") past +999%. A change is never said to round to 0% or
+// to −100%, and one from zero has no percentage.
+func relativeChange(before, after uint64) string {
+	if before == 0 || before == after {
 		return ""
 	}
-	pct := float64(int64(after)-int64(before)) / float64(before) * 100
-	// A change that rounds to 0% still changed: say "<1%", never "-0%".
-	// The minus is U+2212, as in the deltas beside it.
-	rounded := math.Round(pct)
+	const largestPercent = 999
+	percent := math.Round((float64(after) - float64(before)) / float64(before) * 100)
 	switch {
-	case rounded > 0:
-		return fmt.Sprintf("+%.0f%%", rounded)
-	case pct > 0:
+	case percent > largestPercent:
+		return "×" + humanfmt.CountUint64(uint64(math.Round(float64(after)/float64(before))))
+	case percent > 0:
+		return fmt.Sprintf("+%.0f%%", percent)
+	case after > before:
 		return "+<1%"
-	case rounded < 0:
-		return fmt.Sprintf("−%.0f%%", -rounded)
-	case pct < 0:
-		return "−<1%"
+	case percent <= -100 && after > 0:
+		return "<−99%"
+	case percent < 0:
+		return fmt.Sprintf("−%.0f%%", -percent)
 	}
 
-	return "0%"
-}
-
-func absInt64(v int64) uint64 {
-	if v < 0 {
-		return uint64(-v)
-	}
-
-	return uint64(v)
+	return "−<1%"
 }
 
 // sameConfig reports whether two inventory IDs share their first two
@@ -609,15 +632,9 @@ func (h *Handlers) CompareLevelAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var data inventory.CompareLevelData
-	err := h.manager.WithTwoIndexes(r.Context(), opts.from, opts.to, func(a, b *indexread.Index) error {
-		data = h.levels.CompareLevel(a, b, opts.prefix, opts.query(), h.compareCost())
-
-		return nil
-	})
+	data, opts, err := h.readCompareLevel(r.Context(), opts)
 	if err != nil {
-		resp := managerErrorStatus(err)
-		WriteJSONError(w, resp.Status, resp.Message)
+		respondManagerError(w, r, err, "compare level", WriteJSONError)
 
 		return
 	}
@@ -630,14 +647,18 @@ func (h *Handlers) CompareLevelAPI(w http.ResponseWriter, r *http.Request) {
 // shared with the HTML view.
 func (h *Handlers) buildCompareAPIResponse(opts compareViewOptions, data inventory.CompareLevelData) client.CompareResponse {
 	resp := client.CompareResponse{
-		From:          string(opts.from),
-		To:            string(opts.to),
-		Prefix:        opts.prefix,
-		Sort:          opts.sortBy,
-		Dir:           opts.dir,
-		HideUnchanged: opts.hideUnchanged,
-		NotFound:      data.Self.NotFoundInA && data.Self.NotFoundInB,
-		Breadcrumbs:   breadcrumbsJSON(inventory.Breadcrumbs(opts.prefix)),
+		From:               string(opts.from),
+		To:                 string(opts.to),
+		Prefix:             opts.prefix,
+		Sort:               opts.sortBy,
+		Dir:                opts.dir,
+		HideUnchanged:      opts.hideUnchanged,
+		DirectFrom:         h.directJSON(data.DirectA),
+		DirectTo:           h.directJSON(data.DirectB),
+		NotFound:           data.Self.NotFoundInA && data.Self.NotFoundInB,
+		NoStorageClassFrom: data.Self.NoStorageClassA,
+		NoStorageClassTo:   data.Self.NoStorageClassB,
+		Breadcrumbs:        breadcrumbsJSON(inventory.Breadcrumbs(opts.prefix)),
 	}
 	resp.Self = h.buildCompareSelfJSON(data.Self)
 
@@ -650,6 +671,10 @@ func (h *Handlers) buildCompareAPIResponse(opts compareViewOptions, data invento
 	}
 
 	return resp
+}
+
+func (h *Handlers) directJSON(d indexread.Direct) client.DirectObjects {
+	return client.DirectObjects{ObjectCount: d.ObjectCount, TotalBytes: d.TotalBytes, MonthlyCostMicrodollars: h.prices.MonthlyTotal(d.Tiers)}
 }
 
 func (h *Handlers) compareChildJSON(c *inventory.CompareChild) client.CompareChild {
@@ -665,7 +690,7 @@ func (h *Handlers) compareChildJSON(c *inventory.CompareChild) client.CompareChi
 		BytesAfter:    c.Bytes.After,
 		BytesDelta:    c.Bytes.Delta,
 	}
-	if c.HasCost {
+	if costKnown(c.Status != inventory.CompareAdded, c.Status != inventory.CompareRemoved, c.PricedA, c.PricedB) {
 		row.HasCost = true
 		row.CostBeforeMicrodollars = c.CostBefore
 		row.CostAfterMicrodollars = c.CostAfter
@@ -689,7 +714,7 @@ func (h *Handlers) buildCompareSelfJSON(self inventory.CompareSelf) client.Compa
 		NotFoundInFrom: self.NotFoundInA,
 		NotFoundInTo:   self.NotFoundInB,
 	}
-	if self.HasTierDataA || self.HasTierDataB {
+	if costKnown(!self.NotFoundInA, !self.NotFoundInB, self.PricedA, self.PricedB) {
 		r.HasCost = true
 		r.CostBeforeMicrodollars = self.CostBefore
 		r.CostAfterMicrodollars = self.CostAfter
@@ -711,28 +736,6 @@ func paginationFromBrowse(p inventory.BrowsePagination, total int) client.Pagina
 		Pages:    p.Pages,
 		Total:    total,
 	}
-}
-
-// filterComparePickerByConfig narrows a picker to runs whose ID belongs
-// to the same configuration as `from`. Returns the full picker when
-// `from` is empty or unparseable so the "to" dropdown still lists every
-// loadable run before the user picks a baseline.
-func filterComparePickerByConfig(picker ComparePicker, from inventory.ID) ComparePicker {
-	if from == "" {
-		return picker
-	}
-	p := from.Split()
-	if !p.OK {
-		return picker
-	}
-	wantLabel := p.Source + "/" + p.Inventory
-	for _, g := range picker.Groups {
-		if g.ConfigLabel == wantLabel {
-			return ComparePicker{Groups: []ComparePickerGroup{g}}
-		}
-	}
-
-	return ComparePicker{}
 }
 
 // buildComparePicker collects every StateLoaded inventory into per-config

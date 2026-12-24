@@ -60,6 +60,7 @@ type IndexBuilder struct {
 	levelRows     []uint64 // rows seen so far at each depth
 	declaredTiers []tiers.ID
 	resolvedTiers []tiers.ID
+	omitTiers     bool
 	outDir        string
 	tempDir       string
 	stack         []stackEntry
@@ -147,12 +148,22 @@ func (b *IndexBuilder) SetPresentTiers(present []tiers.ID) error {
 	return nil
 }
 
+// OmitTiers builds an index without tier data: the source doesn't say
+// which storage class an object is in. Must be called before the first
+// Add. It wins over SetPresentTiers.
+func (b *IndexBuilder) OmitTiers() { b.omitTiers = true }
+
 // startTierPlan starts the tier plan at the first Add, resolving the
 // present-tier set (declared, else every tier).
 func (b *IndexBuilder) startTierPlan() error {
 	present := b.declaredTiers
 	if !b.tiersDeclared {
 		present = tiers.AllTierIDs()
+	}
+	if b.omitTiers {
+		// Every object counts in one tier, whose stats are the prefix's
+		// totals, so nothing is stored; no manifest names it.
+		present = []tiers.ID{tiers.Standard}
 	}
 	plan, err := format.NewTierStatsPlan(present)
 	if err != nil {
@@ -848,10 +859,10 @@ func (b *IndexBuilder) finishMPHF(ctx context.Context, h *format.MPHFBuild, star
 
 // writeTierManifest writes the tier manifest listing the resolved
 // present tiers, in the same slot order the row writer used. Skipped
-// for an empty index (no rows, no tier writer), matching the reader's
+// for an empty index (no rows, no tier writer) and with OmitTiers, matching the reader's
 // "no manifest → empty tier reader" contract.
 func (b *IndexBuilder) writeTierManifest() error {
-	if b.posCount == 0 || len(b.resolvedTiers) == 0 {
+	if b.posCount == 0 || len(b.resolvedTiers) == 0 || b.omitTiers {
 		return nil
 	}
 	data, err := tiers.EncodeManifest(b.resolvedTiers)

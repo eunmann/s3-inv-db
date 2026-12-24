@@ -26,7 +26,7 @@ func newTestGate(capBytes, headroom uint64) (*loadcontrol.Gate, *inventory.Catal
 	tracker := budget.New(capBytes, headroom, mgr.LoadedBytes)
 	planner := budget.NewPlanner(tracker, nil)
 
-	return loadcontrol.New(mgr, tracker, planner, nil), mgr, tracker
+	return loadcontrol.New(mgr, tracker, planner), mgr, tracker
 }
 
 func TestGate_Load_RefusesWhenEstimateOverBudget(t *testing.T) {
@@ -124,11 +124,12 @@ func TestGate_Load_RetentionEvictionRemovesCache(t *testing.T) {
 	defer mgr.Close()
 	tracker := budget.New(1<<30, 0, mgr.LoadedBytes)
 	var removed []inventory.ID
-	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil), func(id inventory.ID) error {
+	mgr.SetIndexRemover(func(id inventory.ID) error {
 		removed = append(removed, id)
 
 		return nil
 	})
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil))
 	dir := buildIndexDir(t)
 	build := func(context.Context, inventory.Info) (string, error) { return dir, nil }
 	runs := []inventory.ID{"src/inv/2026-01-01T00-00Z", "src/inv/2026-01-02T00-00Z", "src/inv/2026-01-03T00-00Z"}
@@ -161,11 +162,12 @@ func TestGate_Load_FailedBuildKeepsRetentionVictim(t *testing.T) {
 	defer mgr.Close()
 	tracker := budget.New(1<<30, 0, mgr.LoadedBytes)
 	var removed []inventory.ID
-	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil), func(id inventory.ID) error {
+	mgr.SetIndexRemover(func(id inventory.ID) error {
 		removed = append(removed, id)
 
 		return nil
 	})
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil))
 	dir := buildIndexDir(t)
 	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
 	fail := func(context.Context, inventory.Info) (string, error) { return "", errBuildFailed }
@@ -200,7 +202,7 @@ func TestGate_Load_PinnedLoadDoesNotRetire(t *testing.T) {
 	mgr := inventory.NewCatalog(nil)
 	defer mgr.Close()
 	tracker := budget.New(1<<30, 0, mgr.LoadedBytes)
-	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil), func(inventory.ID) error { return nil })
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil))
 	dir := buildIndexDir(t)
 	build := func(context.Context, inventory.Info) (string, error) { return dir, nil }
 	runs := []inventory.ID{"src/inv/2026-01-01T00-00Z", "src/inv/2026-01-02T00-00Z", "src/inv/2025-12-31T00-00Z"}
@@ -232,11 +234,12 @@ func TestGate_Load_PinnedDuringBuildSkipsRetirement(t *testing.T) {
 	defer mgr.Close()
 	tracker := budget.New(1<<30, 0, mgr.LoadedBytes)
 	var removed []inventory.ID
-	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil), func(id inventory.ID) error {
+	mgr.SetIndexRemover(func(id inventory.ID) error {
 		removed = append(removed, id)
 
 		return nil
 	})
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil))
 	dir := buildIndexDir(t)
 	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
 	runs := []inventory.ID{"src/inv/2026-01-01T00-00Z", "src/inv/2026-01-02T00-00Z", "src/inv/2026-01-03T00-00Z"}
@@ -292,7 +295,7 @@ func TestGate_Load_ConcurrentLoadEvictsRetiringRunFirst(t *testing.T) {
 	}
 	// Load z1, x1 and x2 without a budget to learn the index size.
 	setup := budget.New(0, 0, mgr.LoadedBytes)
-	setupGate := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, nil), nil)
+	setupGate := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, nil))
 	for _, id := range []inventory.ID{z1, x1, x2} {
 		if err := setupGate.Load(ctx, id, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
 			t.Fatalf("load %s: %v", id, err)
@@ -306,13 +309,14 @@ func TestGate_Load_ConcurrentLoadEvictsRetiringRunFirst(t *testing.T) {
 	tracker := budget.New(4*size, 0, mgr.LoadedBytes)
 	var removed []inventory.ID
 	var removedMu sync.Mutex
-	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil), func(id inventory.ID) error {
+	mgr.SetIndexRemover(func(id inventory.ID) error {
 		removedMu.Lock()
 		defer removedMu.Unlock()
 		removed = append(removed, id)
 
 		return nil
 	})
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil))
 	building := make(chan struct{})
 	finish := make(chan struct{})
 	slow := func(context.Context, inventory.Info) (string, error) {
@@ -353,7 +357,7 @@ func TestCatalog_EvictForBudgetRefusesPinned(t *testing.T) {
 	mgr := inventory.NewCatalog(nil)
 	defer mgr.Close()
 	tracker := budget.New(1<<30, 0, mgr.LoadedBytes)
-	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil), nil)
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil))
 	dir := buildIndexDir(t)
 	const id inventory.ID = "src/inv/2026-01-01T00-00Z"
 	if err := mgr.Register(ctx, id, "n", ""); err != nil {
@@ -464,7 +468,7 @@ func TestGate_Load_PinnedAfterPlanningSkipsDiskEviction(t *testing.T) {
 		}
 	}
 	setup := budget.New(0, 0, mgr.LoadedBytes)
-	setupGate := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, nil), nil)
+	setupGate := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, nil))
 	for _, id := range []inventory.ID{a, b} {
 		if err := setupGate.Load(ctx, id, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
 			t.Fatalf("load %s: %v", id, err)
@@ -477,15 +481,16 @@ func TestGate_Load_PinnedAfterPlanningSkipsDiskEviction(t *testing.T) {
 	tracker := budget.New(2*size, 0, mgr.LoadedBytes)
 	var removed []inventory.ID
 	var removedMu sync.Mutex
-	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil), func(id inventory.ID) error {
+	mgr.SetIndexRemover(func(id inventory.ID) error {
 		removedMu.Lock()
 		defer removedMu.Unlock()
 		removed = append(removed, id)
 
 		return nil
 	})
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil))
 	pinned, err := pinSecondVictim(t, mgr, func() error {
-		return gate.Load(ctx, c, ok, inventory.GatedLoadOptions{EstimateBytes: 2 * size})
+		return gate.Load(ctx, c, ok, inventory.GatedLoadOptions{EstimateBytes: 2 * size, Pin: true})
 	}, [2]inventory.ID{a, b})
 
 	if _, refused := errors.AsType[*loadcontrol.BudgetRefusedError](err); !refused {
@@ -517,7 +522,7 @@ func TestGate_Load_PinnedAfterPlanningSkipsRetirement(t *testing.T) {
 	}
 	// Two runs loaded with no budget, so neither is retired yet.
 	setup := budget.New(0, 0, mgr.LoadedBytes)
-	setupGate := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, nil), nil)
+	setupGate := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, nil))
 	for _, id := range runs[:2] {
 		if err := setupGate.Load(ctx, id, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
 			t.Fatalf("load %s: %v", id, err)
@@ -528,11 +533,12 @@ func TestGate_Load_PinnedAfterPlanningSkipsRetirement(t *testing.T) {
 	tracker := budget.New(1<<30, 0, mgr.LoadedBytes)
 	retention := func(context.Context, string, string) uint32 { return 1 }
 	var removed []inventory.ID
-	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, retention), func(id inventory.ID) error {
+	mgr.SetIndexRemover(func(id inventory.ID) error {
 		removed = append(removed, id)
 
 		return nil
 	})
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, retention))
 	pinned, err := pinSecondVictim(t, mgr, func() error {
 		return gate.Load(ctx, runs[2], ok, inventory.GatedLoadOptions{EstimateBytes: 1})
 	}, [2]inventory.ID{runs[0], runs[1]})
@@ -560,18 +566,19 @@ func overEstimateGate(t *testing.T, mgr *inventory.Catalog, ok inventory.BuildFu
 		}
 	}
 	setup := budget.New(0, 0, mgr.LoadedBytes)
-	if err := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, nil), nil).Load(ctx, a, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
+	if err := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, nil)).Load(ctx, a, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
 		t.Fatalf("load %s: %v", a, err)
 	}
 	info, _ := mgr.Get(a)
 	tracker := budget.New(info.IndexBytes*3/2, 0, mgr.LoadedBytes)
 	var removed []inventory.ID
 
-	return loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil), func(id inventory.ID) error {
+	mgr.SetIndexRemover(func(id inventory.ID) error {
 		removed = append(removed, id)
 
 		return nil
-	}), tracker, &removed
+	})
+	return loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil)), tracker, &removed
 }
 
 // A built index bigger than its estimate is settled at its measured
@@ -585,7 +592,7 @@ func TestGate_Load_EvictsForIndexOverItsEstimate(t *testing.T) {
 	c := inventory.ID("c/inv/2026-01-01T00-00Z")
 	gate, tracker, removed := overEstimateGate(t, mgr, ok, a, c)
 
-	if err := gate.Load(t.Context(), c, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
+	if err := gate.Load(t.Context(), c, ok, inventory.GatedLoadOptions{EstimateBytes: 1, Pin: true}); err != nil {
 		t.Fatalf("load %s: %v", c, err)
 	}
 	if got, _ := mgr.Get(c); got.State != inventory.StateLoaded {
@@ -684,5 +691,62 @@ func TestGate_Load_FailedManualLoadKeepsPreLoadPin(t *testing.T) {
 				t.Errorf("%s is pinned by a load that failed", id)
 			}
 		})
+	}
+}
+
+// An auto-loaded index over its estimate is retracted, not kept at the
+// cost of another configuration's newest run.
+func TestGate_Load_AutoLoadOverItsEstimateKeepsOthers(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	defer mgr.Close()
+	dir := buildIndexDir(t)
+	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+	a := inventory.ID("a/inv/2026-01-01T00-00Z")
+	c := inventory.ID("c/inv/2026-01-01T00-00Z")
+	gate, _, _ := overEstimateGate(t, mgr, ok, a, c)
+
+	err := gate.Load(t.Context(), c, ok, inventory.GatedLoadOptions{EstimateBytes: 1})
+	if _, refused := errors.AsType[*loadcontrol.BudgetRefusedError](err); !refused {
+		t.Errorf("load %s = %v, want BudgetRefusedError", c, err)
+	}
+	if got, _ := mgr.Get(a); got.State != inventory.StateLoaded {
+		t.Errorf("%s state = %s, want loaded", a, got.State)
+	}
+}
+
+// Settled at its measured size, an auto-load still takes another
+// configuration's older run.
+func TestGate_Load_AutoLoadOverItsEstimateEvictsAnOlderRun(t *testing.T) {
+	ctx := t.Context()
+	mgr := inventory.NewCatalog(nil)
+	defer mgr.Close()
+	dir := buildIndexDir(t)
+	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+	older := inventory.ID("a/inv/2026-01-01T00-00Z")
+	newest := inventory.ID("a/inv/2026-01-02T00-00Z")
+	c := inventory.ID("c/inv/2026-01-01T00-00Z")
+	setup := budget.New(0, 0, mgr.LoadedBytes)
+	for _, id := range []inventory.ID{older, newest, c} {
+		if err := mgr.Register(ctx, id, "n", ""); err != nil {
+			t.Fatal(err)
+		}
+		if id == c {
+			continue
+		}
+		if err := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, nil)).Load(ctx, id, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
+			t.Fatalf("load %s: %v", id, err)
+		}
+	}
+	info, _ := mgr.Get(older)
+	tracker := budget.New(info.IndexBytes*5/2, 0, mgr.LoadedBytes)
+	mgr.SetIndexRemover(func(inventory.ID) error { return nil })
+
+	if err := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil)).Load(ctx, c, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
+		t.Fatalf("load %s: %v", c, err)
+	}
+	for id, want := range map[inventory.ID]inventory.State{older: inventory.StateNotLoaded, newest: inventory.StateLoaded, c: inventory.StateLoaded} {
+		if got, _ := mgr.Get(id); got.State != want {
+			t.Errorf("%s state = %s, want %s", id, got.State, want)
+		}
 	}
 }

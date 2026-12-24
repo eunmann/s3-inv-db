@@ -7,6 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/eunmann/s3-inv-db/internal/budget"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
@@ -37,6 +38,8 @@ func summarizeBuildError(raw string) string {
 		return "Cancelled."
 	case strings.Contains(lower, "server restart"), strings.Contains(lower, "server shut down"):
 		return "Interrupted by a server restart. Load it again to rebuild it."
+	case strings.Contains(lower, "lost track of this build"):
+		return "The server lost track of this build. Load it again."
 	case containsAny(lower, "nosuchkey", "statuscode: 404"):
 		if uri := s3URIIn(raw); uri != "" {
 			return "An inventory data file is missing from S3: " + uri + ". The inventory may have been deleted or moved."
@@ -45,6 +48,8 @@ func summarizeBuildError(raw string) string {
 		return "An inventory data file is missing from S3. The inventory may have been deleted or moved."
 	case isAccessDenied(lower):
 		return accessDeniedSummary(raw)
+	case strings.Contains(raw, budget.KeptRunsReason):
+		return "Not enough room in the index disk budget, and auto-load does not unload another configuration's newest run. Unload a run, or raise --max-index-disk."
 	case containsAny(lower, "disk-budget", "disk budget"):
 		return "Not enough room in the index disk budget. Unload or unpin a run, or raise --max-index-disk."
 	case containsAny(lower, "no space left", "enospc"):
@@ -81,6 +86,31 @@ func summarizePollError(raw string) string {
 	}
 
 	return sentence(innermostError(raw))
+}
+
+// summarizeListingError turns a failed S3 listing's or manifest read's
+// error into a sentence. Causes it doesn't know stay in the server's
+// log: the raw text can name hosts and credentials.
+func summarizeListingError(raw string) string {
+	lower := strings.ToLower(raw)
+	switch {
+	case raw == "":
+		return ""
+	case isAccessDenied(lower):
+		return "Access denied. Check the server's S3 permissions."
+	case strings.Contains(lower, "nosuchbucket"):
+		return "The bucket doesn't exist."
+	case containsAny(lower, "credential", "imds", "expiredtoken", "invalidaccesskeyid", "signaturedoesnotmatch"):
+		return "The server's AWS credentials don't work."
+	case containsAny(lower, "dial tcp", "no such host", "connection refused", "connection reset", "timeout", "deadline exceeded"):
+		return "S3 can't be reached from the server."
+	case strings.Contains(lower, "manifest"):
+		return "Its manifest can't be read. See the server's log."
+	case strings.Contains(lower, "describe inventory"), strings.Contains(lower, "list inventories"):
+		return "S3 couldn't list it. See the server's log."
+	}
+
+	return "See the server's log."
 }
 
 // tierErrorIn is the cause when raw ends in an unknown storage class or

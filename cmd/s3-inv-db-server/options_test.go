@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/internal/appconfig"
@@ -122,6 +123,26 @@ func TestResolveTrustedProxies_Precedence(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResolveAllowedHosts_Precedence(t *testing.T) {
+	file := &appconfig.Config{AllowedHosts: []string{"file.example"}}
+	for _, c := range []struct {
+		flagVal  string
+		explicit bool
+		cfg      *appconfig.Config
+		want     []string
+	}{
+		{"", false, nil, nil},
+		{"", false, file, []string{"file.example"}},
+		{"a.example, b.example", true, file, []string{"a.example", "b.example"}},
+		{"", true, file, nil},
+	} {
+		got, err := resolveAllowedHosts(c.flagVal, c.explicit, c.cfg)
+		if err != nil || strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("flag %q (set %v): %v, %v, want %v", c.flagVal, c.explicit, got, err, c.want)
+		}
 	}
 }
 

@@ -32,6 +32,7 @@ func (h *Handlers) RetryJob(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+	prev = h.jobMgr.Settled(r.Context(), h.jobStore, prev)
 	if prev.Kind != jobs.KindBuild {
 		WriteJSONError(w, http.StatusConflict, "only build jobs can be retried")
 

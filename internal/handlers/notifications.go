@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/eunmann/s3-inv-db/client"
@@ -11,27 +13,28 @@ import (
 
 func (h *Handlers) collectNotifications(ctx context.Context) []client.Notification {
 	out := make([]client.Notification, 0, 8)
-	configs, err := h.configStore.List(ctx)
-	if err == nil {
-		for i := range configs {
-			c := &configs[i]
-			if c.LastPollError == "" {
-				continue
-			}
-			out = append(out, client.Notification{
-				Kind:    client.NotificationPoll,
-				Title:   "Discovery poll failed",
-				Message: c.LastPollError,
-				Summary: summarizePollError(c.LastPollError),
-				Target:  c.Source + "/" + c.Name,
-				At:      c.LastPolledAt,
-			})
+	// Failures of a configuration whose auto-load is off are history.
+	configs := h.autoLoadConfigs(ctx)
+	for id, c := range configs {
+		if c.LastPollError == "" {
+			continue
 		}
+		out = append(out, client.Notification{
+			Kind:    client.NotificationPoll,
+			Title:   "Discovery poll failed",
+			Message: c.LastPollError,
+			Summary: summarizePollError(c.LastPollError),
+			Target:  id,
+			At:      c.LastPolledAt,
+		})
 	}
 	infos := h.manager.List()
 	for i := range infos {
 		info := &infos[i]
 		if info.AutoLoadFailureCount == 0 || info.Error == "" {
+			continue
+		}
+		if _, on := configs[info.ID.ConfigID()]; !on {
 			continue
 		}
 		title := "Auto-load failed"
@@ -47,7 +50,9 @@ func (h *Handlers) collectNotifications(ctx context.Context) []client.Notificati
 			At:      info.LastAutoLoadFailedAt,
 		})
 	}
-	slices.SortFunc(out, func(a, b client.Notification) int { return b.At.Compare(a.At) })
+	slices.SortFunc(out, func(a, b client.Notification) int {
+		return cmp.Or(b.At.Compare(a.At), strings.Compare(a.Target, b.Target))
+	})
 
 	return out
 }

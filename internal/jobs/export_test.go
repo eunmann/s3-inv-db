@@ -14,6 +14,7 @@ func NewSchedulerForTest(store UpsertStore, bus *Bus, every time.Duration) *Sche
 	s := NewScheduler(nil, bus)
 	s.store = store
 	s.progressPersistEvery = every
+	s.finalRetryDelay = time.Millisecond
 
 	return s
 }

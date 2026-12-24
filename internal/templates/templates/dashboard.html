@@ -4,13 +4,10 @@
 {{- /* Live: a job starting or finishing, or a run loading or being
        evicted, re-renders this block (scripts/live.js, data-live-any).
        A build's progress line and bar inside are kept current in place
-       (data-live-inv); when that build changes state its live-refresh
-       bubbles up to this block. "while-visible": a hidden dashboard tab
-       closes its stream and re-renders on return, so it doesn't hold a
-       connection. hx-disinherit keeps hx-select and the rest of the
+       (data-live-inv). hx-disinherit keeps hx-select and the rest of the
        refresh off the Load buttons inside. */ -}}
 <div id="dashboard-live" class="px-4 py-6 sm:px-0 max-w-7xl mx-auto"
-     data-live-jobs="while-visible" data-live-any data-background-refresh
+     data-live-jobs data-live-any data-background-refresh
      hx-get="{{path "/"}}" hx-select="#dashboard-live" hx-trigger="live-refresh" hx-swap="outerHTML"
      hx-sync="this:queue last" hx-disinherit="*">
 
@@ -18,9 +15,9 @@
         <div>
             <h1 class="text-2xl font-semibold text-gray-900 dark:text-gray-100">Dashboard</h1>
             {{if .HasDiscovery}}
-            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">What each bucket holds and costs, from its latest loaded inventory run.</p>
+            <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">What each bucket holds and costs, from its latest loaded inventory run.</p>
             {{else}}
-            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+            <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
                 Discovery disabled — start the server with <code class="bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200 px-1.5 py-0.5 rounded text-xs">--s3-source</code> or <code class="bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200 px-1.5 py-0.5 rounded text-xs">--index-source</code> to populate this page.
             </p>
             {{end}}
@@ -28,16 +25,12 @@
         <div class="flex items-center gap-2 text-sm">
             <a href="{{path "/inventories"}}" class="inline-flex items-center px-3 py-1.5 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">All runs</a>
             {{if .LoadedRuns}}
-            <a href="{{path "/browse"}}" class="inline-flex items-center px-3 py-1.5 border border-transparent rounded-md bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white font-medium">Open Browse</a>
+            <a href="{{path "/browse"}}" class="inline-flex items-center px-3 py-1.5 border border-transparent rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-medium">Open Browse</a>
             {{end}}
         </div>
     </header>
 
-    {{if .DiscoveryError}}
-    <div class="bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-900/50 rounded-md p-4 mb-6">
-        <div class="text-sm text-red-800 dark:text-red-300">Discovery error: {{.DiscoveryError}}</div>
-    </div>
-    {{end}}
+    {{template "listing_notice" .Notice}}
 
     {{if and .Configs (not .LoadedRuns)}}
     <section aria-labelledby="start-heading" class="mb-6 rounded-lg border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50 dark:bg-indigo-950/40 px-5 py-4">
@@ -46,9 +39,9 @@
     </section>
     {{end}}
 
-    {{with .Total}}{{if gt .Configs 1}}
-    <p class="mb-4 text-sm text-gray-600 dark:text-gray-300 tabular-nums" title="The sum of each inventory's latest loaded run; older runs of the same inventory aren't added again">
-        {{.Label}}: <span class="font-medium text-gray-900 dark:text-gray-100">{{.ObjectsH}} objects · {{.BytesH}}{{if .CostH}} · est. {{.CostH}}/mo{{end}}</span>
+    {{with .Total}}{{if gt .Buckets 1}}
+    <p class="mb-4 text-sm text-gray-600 dark:text-gray-300 tabular-nums" title="Each bucket once, from its latest loaded run. Of a bucket with several inventories, the one listing the most objects counts.">
+        {{.Label}}: <span class="font-medium text-gray-900 dark:text-gray-100">{{.Stats.Line}}</span>
     </p>
     {{end}}{{end}}
 
@@ -56,33 +49,35 @@
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {{range .Configs}}
         {{$cfg := .}}
-        <article class="bg-white dark:bg-gray-800 shadow rounded-lg px-5 py-4 flex flex-col gap-3" aria-labelledby="cfg-{{.DomID}}">
+        <article id="card-{{.DomID}}" class="bg-white dark:bg-gray-800 shadow rounded-lg px-5 py-4 flex flex-col gap-3" aria-labelledby="cfg-{{.DomID}}">
             <header class="min-w-0">
                 <h2 id="cfg-{{.DomID}}" class="break-words">
                     <span class="text-lg font-semibold text-gray-900 dark:text-gray-100">{{.SourceBucket}}</span>
-                    <span class="ml-1 text-sm text-gray-500 dark:text-gray-400">{{.Name}}</span>
+                    <span class="ml-1 text-sm text-gray-600 dark:text-gray-400">{{.Name}}</span>
                 </h2>
             </header>
+            {{with .ListError}}<p class="text-sm text-red-700 dark:text-red-300">This inventory's runs couldn't be listed. {{.}}</p>{{end}}
             {{with .Loaded}}
             <dl class="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
-                    <dt class="text-xs text-gray-500 dark:text-gray-400">Objects</dt>
-                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{.Stats.ObjectsH}}</dd>
+                    <dt class="text-xs text-gray-600 dark:text-gray-400">Objects</dt>
+                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{.Stats.ObjectsH.HTML}}</dd>
                 </div>
                 <div>
-                    <dt class="text-xs text-gray-500 dark:text-gray-400">Size</dt>
-                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{.Stats.BytesH}}</dd>
+                    <dt class="text-xs text-gray-600 dark:text-gray-400">Size</dt>
+                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{.Stats.BytesH.HTML}}</dd>
                 </div>
                 <div>
-                    <dt class="text-xs text-gray-500 dark:text-gray-400">Est. cost</dt>
-                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{if .Stats.CostH}}{{.Stats.CostH}}<span class="text-sm font-normal text-gray-500 dark:text-gray-400">/mo</span>{{else}}<span class="text-sm font-normal text-gray-500 dark:text-gray-400" title="This run's inventory has no storage-class column">—</span>{{end}}</dd>
+                    <dt class="text-xs text-gray-600 dark:text-gray-400">Est. cost / month</dt>
+                    <dd class="text-lg sm:text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums whitespace-nowrap">{{template "run_cost" .Stats}}</dd>
                 </div>
             </dl>
-            <p class="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
-                Run of <span title="{{.RunLabel}}">{{$cfg.LoadedDateH}}</span>{{with $cfg.Delta}} · <span class="text-gray-700 dark:text-gray-200">{{.Line}}</span>{{end}}
+            {{if .Stats.NoStorageClass}}<p class="text-xs text-gray-600 dark:text-gray-400">{{template "no_storage_class"}}</p>{{end}}
+            <p class="text-xs text-gray-600 dark:text-gray-400 tabular-nums">
+                Run of <span title="{{.RunLabel}}">{{$cfg.LoadedDateH}}</span>{{with $cfg.Delta}} · <span class="text-gray-700 dark:text-gray-200">{{.Line}}</span>{{end}}{{if .Gone}} · no longer in S3{{end}}
             </p>
             <div class="flex flex-wrap items-center gap-2 text-sm">
-                <a href="{{.BrowseHref}}" class="inline-flex items-center px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white font-medium">Browse</a>
+                <a href="{{.BrowseHref}}" class="inline-flex items-center px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-medium">Browse</a>
                 {{if .PrevLoaded}}
                 <a href="{{.CompareHref}}" class="inline-flex items-center px-2.5 py-1 rounded border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">Compare with previous</a>
                 {{end}}
@@ -92,45 +87,45 @@
             {{end}}
             {{else}}
             <p class="text-sm"><span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full {{stateClass "not_loaded"}}">Not loaded</span>
-                {{if .Latest.Run}}<span class="ml-1 text-gray-500 dark:text-gray-400">Latest run: <span title="{{.Latest.RunLabel}}">{{.LatestDateH}}</span></span>{{else}}<span class="ml-1 text-gray-500 dark:text-gray-400">No completed run yet</span>{{end}}
+                {{if .Latest.Run}}<span class="ml-1 text-gray-600 dark:text-gray-400">Latest run: <span title="{{.Latest.RunLabel}}">{{.LatestDateH}}</span></span>{{else if not .ListError}}<span class="ml-1 text-gray-600 dark:text-gray-400">No completed run yet</span>{{end}}
             </p>
             {{template "dash_latest" $cfg}}
             {{end}}
         </article>
         {{end}}
     </div>
-    {{else}}
+    {{else if not .Notice}}
     <div class="bg-white dark:bg-gray-800 shadow sm:rounded-lg p-10 text-center">
-        <svg class="mx-auto h-10 w-10 text-gray-400 dark:text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+        <svg class="mx-auto h-10 w-10 text-gray-600 dark:text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4" />
         </svg>
         <h3 class="mt-3 text-sm font-medium text-gray-900 dark:text-gray-100">Nothing discovered yet</h3>
         {{if .HasDiscovery}}
-        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">No inventory configurations are present under the configured source. Publish one to S3 and refresh.</p>
+        <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">No inventory configurations are present under the configured source. Publish one to S3 and refresh.</p>
         {{else}}
-        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Start the server with <code class="bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 rounded text-xs">--s3-source s3://bucket/prefix/</code> (inventories) or <code class="bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 rounded text-xs">--index-source s3://bucket/prefix/</code> (published indexes) to populate this page.</p>
+        <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">Start the server with <code class="bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 rounded text-xs">--s3-source s3://bucket/prefix/</code> (inventories) or <code class="bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 rounded text-xs">--index-source s3://bucket/prefix/</code> (published indexes) to populate this page.</p>
         {{end}}
     </div>
     {{end}}
 
     {{- /* The system's state, secondary to what the buckets hold. */ -}}
     <section aria-labelledby="status-heading" class="mt-10 border-t border-gray-200 dark:border-gray-700 pt-5">
-        <h2 id="status-heading" class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">System status</h2>
+        <h2 id="status-heading" class="text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400">System status</h2>
         <dl class="mt-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 text-sm">
             <div>
-                <dt class="text-xs text-gray-500 dark:text-gray-400">Runs discovered</dt>
+                <dt class="text-xs text-gray-600 dark:text-gray-400">Runs discovered</dt>
                 <dd class="text-gray-900 dark:text-gray-100 tabular-nums">{{.TotalRuns}}</dd>
             </div>
             <div>
-                <dt class="text-xs text-gray-500 dark:text-gray-400">Builds in progress</dt>
+                <dt class="text-xs text-gray-600 dark:text-gray-400">Builds in progress</dt>
                 <dd class="{{if .BuildingRuns}}text-blue-700 dark:text-blue-300{{else}}text-gray-900 dark:text-gray-100{{end}} tabular-nums">{{.BuildingRuns}}</dd>
             </div>
             <div>
-                <dt class="text-xs text-gray-500 dark:text-gray-400">Failed builds</dt>
+                <dt class="text-xs text-gray-600 dark:text-gray-400">Failed builds</dt>
                 <dd class="{{if .FailedCount}}text-red-700 dark:text-red-300{{else}}text-gray-900 dark:text-gray-100{{end}} tabular-nums">{{.FailedCount}}</dd>
             </div>
             <div>
-                <dt class="text-xs text-gray-500 dark:text-gray-400">Auto-load</dt>
+                <dt class="text-xs text-gray-600 dark:text-gray-400">Auto-load</dt>
                 <dd class="text-gray-900 dark:text-gray-100">
                     {{if .AutoLoadRunning}}On · {{.AutoLoadConfigs}} configuration{{if ne .AutoLoadConfigs 1}}s{{end}} opted in{{else}}Off{{end}}
                     {{if .AutoLoadIssues}}<span class="block text-xs text-red-700 dark:text-red-300">{{.AutoLoadIssues}} issue{{if ne .AutoLoadIssues 1}}s{{end}}</span>{{end}}
@@ -138,9 +133,9 @@
             </div>
             {{with .Disk}}
             <div title="{{.Detail}}">
-                <dt class="text-xs text-gray-500 dark:text-gray-400">Index disk</dt>
-                {{if .CapH}}
-                <dd class="text-gray-900 dark:text-gray-100 tabular-nums">{{.UsedH}} <span class="text-gray-500 dark:text-gray-400 whitespace-nowrap">of {{.CapH}}</span></dd>
+                <dt class="text-xs text-gray-600 dark:text-gray-400">Index disk</dt>
+                {{if .Cap}}
+                <dd class="text-gray-900 dark:text-gray-100 tabular-nums">{{.Used.HTML}} <span class="text-gray-600 dark:text-gray-400 whitespace-nowrap">of {{.Cap.HTML}}</span></dd>
                 <dd class="mt-1 flex items-center gap-2">
                     <span class="flex h-1.5 flex-1 max-w-[10rem] bg-gray-200 dark:bg-gray-700 rounded overflow-hidden"
                           role="progressbar" aria-label="Index disk used" aria-valuenow="{{.Pct}}" aria-valuemin="0" aria-valuemax="100">
@@ -149,10 +144,10 @@
                     </span>
                     <span class="text-xs text-gray-600 dark:text-gray-300 tabular-nums">{{.PctH}}</span>
                 </dd>
-                {{if .ReservedH}}<dd class="mt-0.5 text-xs text-gray-500 dark:text-gray-400 tabular-nums">+ {{.ReservedH}} reserved for builds</dd>{{end}}
+                {{if .Reserved}}<dd class="mt-0.5 text-xs text-gray-600 dark:text-gray-400 tabular-nums">+ {{.Reserved.HTML}} reserved for builds</dd>{{end}}
                 {{else}}
-                <dd class="text-gray-900 dark:text-gray-100 tabular-nums">{{.UsedH}}</dd>
-                <dd class="text-xs text-gray-500 dark:text-gray-400">No limit set</dd>
+                <dd class="text-gray-900 dark:text-gray-100 tabular-nums">{{.Used.HTML}}</dd>
+                <dd class="text-xs text-gray-600 dark:text-gray-400">No limit set</dd>
                 {{end}}
             </div>
             {{end}}
@@ -174,7 +169,7 @@
         {{end}}
 
         {{if .HasDiscovery}}
-        <p class="mt-4 text-xs text-gray-500 dark:text-gray-400">
+        <p class="mt-4 text-xs text-gray-600 dark:text-gray-400">
             Source <code class="bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200 px-1 py-0.5 rounded">{{.S3Source}}</code>
             {{if .SnapshotAge}}· listed {{.SnapshotAge}} ago{{end}}
             {{if .NextRefreshIn}}<span title="When the server next lists the source for new runs">· next listing in {{.NextRefreshIn}}</span>{{end}}
@@ -190,41 +185,21 @@
        dashboard. Takes a DashboardConfig. */ -}}
 {{define "dash_latest"}}
 {{$r := .Latest}}
-{{$id := .DomID}}
+{{$actions := $r.Actions (printf "dash-%s" .DomID)}}
 {{if $r.Busy}}
-<div id="dash-{{$id}}-progress" class="space-y-1"
-     data-live-inv="{{$r.CompositeID}}"
-     data-job-id="{{if $r.LatestJob}}{{$r.LatestJob.ID}}{{end}}"
-     data-job-state="{{if $r.LatestJob}}{{$r.LatestJob.State}}{{end}}">
-    <p class="text-xs text-gray-600 dark:text-gray-300">{{if .Loaded}}Loading the newer run from {{.LatestDateH}}{{else}}Loading the run from {{.LatestDateH}}{{end}}</p>
-    <div class="text-xs text-gray-700 dark:text-gray-200 tabular-nums truncate" data-live-text>
-        {{- if not $r.LatestJob}}Starting…
-        {{- else if eq (printf "%s" $r.LatestJob.State) "queued"}}Queued — waiting for a free build slot
-        {{- else}}{{if $r.LatestJob.Stage}}{{stageLabel $r.LatestJob.Stage}}{{else}}Starting…{{end}}
-        {{- end -}}
-    </div>
-    {{if $r.LatestJob}}<div class="h-1.5 w-full max-w-xs">{{template "live_bar" $r.LatestJob}}</div>{{end}}
+<div id="dash-{{.DomID}}-progress" class="space-y-1" data-live-inv="{{$r.CompositeID}}" {{template "job_attrs" $r.LatestJob}}>
+    <p class="text-xs text-gray-600 dark:text-gray-300">Loading the {{if .Loaded}}newer {{end}}run from {{.LatestDateH}}</p>
+    {{template "run_progress" $r.LatestJob}}
+    {{template "run_actions" $actions}}
 </div>
-{{else if $r.Failed}}
+{{else if and $r.Run (not $r.State.IsLoaded)}}
 <div class="text-sm space-y-2">
-    <p class="text-red-700 dark:text-red-300">{{if .Loaded}}The newer run from {{.LatestDateH}} failed to load.{{else}}The latest run failed to load.{{end}} {{$r.ErrorSummary}}</p>
+    {{if $r.Failed}}<p class="text-red-700 dark:text-red-300">{{if .Loaded}}The newer run from {{.LatestDateH}} failed to load.{{else}}The latest run failed to load.{{end}} {{$r.ErrorSummary}}</p>
+    {{else if .Loaded}}<p class="text-gray-600 dark:text-gray-300">A newer run from {{.LatestDateH}} is available.</p>{{end}}
     <div class="flex flex-wrap items-center gap-3">
-        <button type="button" id="dash-{{$id}}-load"
-                hx-post="{{path "/partials/discovered/"}}{{$r.SourceBucket}}/{{$r.Name}}/{{$r.Run}}/load"
-                hx-swap="none"
-                hx-disabled-elt="this"
-                class="inline-flex items-center px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white disabled:opacity-60">Retry</button>
+        {{template "run_actions" $actions}}
         <a href="{{path "/inventories"}}#run={{$r.CompositeID}}" class="text-xs text-indigo-600 dark:text-indigo-400 hover:underline underline-offset-2">Details</a>
     </div>
-</div>
-{{else if and $r.Run $r.State.CanLoad}}
-<div class="flex flex-wrap items-center gap-3 text-sm">
-    {{if .Loaded}}<p class="text-gray-600 dark:text-gray-300">A newer run from {{.LatestDateH}} is available.</p>{{end}}
-    <button type="button" id="dash-{{$id}}-load"
-            hx-post="{{path "/partials/discovered/"}}{{$r.SourceBucket}}/{{$r.Name}}/{{$r.Run}}/load"
-            hx-swap="none"
-            hx-disabled-elt="this"
-            class="inline-flex items-center px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white disabled:opacity-60">{{if .Loaded}}Load{{else}}Load latest run{{end}}</button>
 </div>
 {{end}}
 {{end}}

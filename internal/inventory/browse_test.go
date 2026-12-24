@@ -154,19 +154,26 @@ func TestPaginate(t *testing.T) {
 	}
 }
 
-func TestSegmentOf(t *testing.T) {
-	tests := []struct {
-		parent, child, want string
-	}{
-		{"", "foo/", "foo"},
-		{"foo/", "foo/bar/", "bar"},
-		{"foo/bar/", "foo/bar/baz/", "baz"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.parent+"->"+tt.child, func(t *testing.T) {
-			if got := inventory.SegmentOf(tt.parent, tt.child); got != tt.want {
-				t.Errorf("inventory.SegmentOf(%q,%q) = %q, want %q", tt.parent, tt.child, got, tt.want)
-			}
-		})
+func TestResolvePrefix(t *testing.T) {
+	have := map[string]bool{"": true, "data/": true, "data/2024/": true, "s3://logs/x/": true}
+	exists := func(p string) bool { return have[p] }
+	for typed, want := range map[string]string{
+		"":                     "",
+		"data/":                "data/",
+		"data":                 "data/",
+		"data/2024":            "data/2024/",
+		"s3://logs":            "",
+		"s3://logs/":           "",
+		"s3://logs/data/2024":  "data/2024/",
+		"s3://logs/data/2024/": "data/2024/",
+		"s3://logs/x":          "s3://logs/x/", // a key that starts so
+		"s3://logs/gone/":      "gone/",
+		"s3://logs2/data/":     "s3://logs2/data/",
+		"s3://elsewhere/data/": "s3://elsewhere/data/",
+		"nope":                 "nope",
+	} {
+		if got := inventory.ResolvePrefix(typed, "logs", exists); got != want {
+			t.Errorf("ResolvePrefix(%q) = %q, want %q", typed, got, want)
+		}
 	}
 }

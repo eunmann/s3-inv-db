@@ -36,8 +36,6 @@ func (emptySource) Bucket() string { return "b" }
 func (emptySource) BuildWith(context.Context, inventory.CacheKey, string, events.ProgressFunc, *events.Bus) (string, error) {
 	return "", nil
 }
-func (emptySource) RemoveCache(inventory.CacheKey) error             { return nil }
-func (emptySource) CacheSizeBytes(inventory.CacheKey) (int64, error) { return 0, nil }
 
 // TestRefreshIndexes_HTMXReloadsThePage: the inventories page's Refresh
 // button (an htmx request) gets HX-Refresh so the page reloads with the

@@ -1,0 +1,73 @@
+{{- /* Markup several pages share. */ -}}
+
+{{- /* A loaded run's monthly cost: takes a handlers.RunStats. */}}
+{{define "run_cost"}}{{if .NoStorageClass}}<span class="text-sm font-normal text-gray-600 dark:text-gray-400">Unknown</span>{{else if .HasTiers}}{{.CostH.HTML}}{{else}}$0.00{{end}}{{end}}
+
+{{- /* Why a run has no storage classes and no cost. */}}
+{{define "no_storage_class"}}No storage classes or cost: this inventory has no StorageClass column.{{end}}
+
+
+{{- /* What the runs shown lack: takes a *handlers.ListingNotice. */}}
+{{define "listing_notice"}}{{with .}}
+<div class="mb-6 rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 px-4 py-3 text-sm text-amber-900 dark:text-amber-200" data-listing-notice>
+    {{if .Pending}}<p>S3 is still being listed. {{template "listing_shown" .}}</p>{{end}}
+    {{if .FailedAt}}<p>S3 couldn't be listed at {{.FailedAt}}. {{.Reason}} {{template "listing_shown" .}}</p>{{end}}
+    {{range .Sources}}<p>The inventories of {{.}} couldn't be listed. See the server's log.</p>{{end}}
+</div>
+{{end}}{{end}}
+{{define "listing_shown"}}{{if .ListedAt}}Showing the runs listed at {{.ListedAt}}.{{else}}Only runs already loaded are shown.{{end}}{{end}}
+
+{{- /* A build's stage, percent and time left. Takes a *jobs.Job, nil
+       before the first. live.js rewrites it in the same shape. */}}
+{{define "progress_text"}}
+    {{- if not .}}Starting…
+    {{- else if eq (printf "%s" .State) "queued"}}Queued — waiting for a free build slot
+    {{- else}}
+        {{- $pct := progressPct .StageDone .StageTotal}}{{$eta := formatETA .StepStartedAt .StageDone .StageTotal}}
+        {{- if .Stage}}{{stageLabel .Stage}}{{if .Step}} · {{.Step}}{{end}}{{else}}Starting…{{end}}
+        {{- if gt $pct 0}} · {{$pct}}%{{end}}{{if $eta}} · ~{{$eta}} left{{end}}
+    {{- end -}}
+{{end}}
+{{define "run_progress"}}
+<div class="truncate text-xs tabular-nums text-gray-700 dark:text-gray-200" data-live-text>{{template "progress_text" .}}</div>
+{{if .}}<div class="mt-1.5 h-1.5 w-full max-w-xs">{{template "live_bar" .}}</div>{{end}}
+{{end}}
+
+{{- /* The state live.js compares with the job stream. Takes a
+       *jobs.Job. */}}
+{{define "job_attrs"}}data-job-id="{{with .}}{{.ID}}{{end}}" data-job-state="{{with .}}{{.State}}{{end}}" data-job-stage="{{with .}}{{.Stage}}{{end}}" data-job-step="{{with .}}{{.Step}}{{end}}" data-job-done="{{with .}}{{.StageDone}}{{end}}"{{end}}
+
+{{- /* A run's buttons: takes a handlers.RunActions. They swap nothing;
+       live.js refreshes what shows data-run once a request succeeds. */}}
+{{define "run_actions"}}
+{{$post := printf "%s%s" (path "/partials/discovered/") .CompositeID}}
+<div class="space-y-1.5 text-sm font-medium" data-run="{{.CompositeID}}">
+    <div class="flex flex-wrap items-center gap-2 whitespace-nowrap">
+    {{if .Busy}}
+        {{with .LatestJob}}
+        <button type="button" id="{{$.ID}}-cancel" hx-post="{{path "/api/jobs/"}}{{.ID}}/cancel" hx-swap="none" hx-disabled-elt="this" class="btn-secondary">Cancel</button>
+        {{end}}
+    {{else if .State.IsLoaded}}
+        <a href="{{.BrowseHref}}" id="{{.ID}}-browse" class="btn-primary">Browse</a>
+        <a href="{{.CompareHref}}" id="{{.ID}}-compare" class="btn-secondary">{{if .PrevLoaded}}Compare with previous{{else}}Compare{{end}}</a>
+    {{else if .CanLoad}}
+        <button type="button" id="{{.ID}}-load" hx-post="{{$post}}/load" hx-swap="none" hx-disabled-elt="this" class="btn-primary">{{if or .CanRetry .State.IsError}}Retry{{else}}Load{{end}}</button>
+    {{end}}
+    </div>
+    {{if and .State.IsLoaded (not .Busy)}}
+    <div class="flex items-center gap-4 text-xs font-normal">
+        <button type="button" id="{{.ID}}-pin" hx-post="{{$post}}/pin" hx-vals='{"pinned":"{{if .Pinned}}false{{else}}true{{end}}"}' hx-swap="none" hx-disabled-elt="this" class="btn-text"
+                title="{{if .Pinned}}Unpin: allow this run to be unloaded automatically to free disk space{{else}}Pin: never unload this run automatically to free disk space{{end}}">{{if .Pinned}}Unpin{{else}}Pin{{end}}</button>
+        <button type="button" id="{{.ID}}-unload" hx-post="{{$post}}/unload" hx-swap="none" hx-disabled-elt="this" class="btn-text"
+                hx-confirm="{{if .Gone}}Unload this run? Its index is deleted from disk, and the run is no longer in S3, so it can't be loaded again.{{else}}Unload this run? Its index is deleted from disk; loading it again rebuilds it.{{end}}">Unload</button>
+    </div>
+    {{end}}
+</div>
+{{end}}
+
+{{- /* Small tags beside a run. Takes a handlers.DiscoveredRowView. */}}
+{{define "run_tags"}}
+{{if .IsLatest}}<span class="run-tag bg-indigo-50 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300">Latest</span>{{end}}
+{{if .Gone}}<span class="run-tag bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-200">No longer in S3</span>{{end}}
+{{if and .UserUnloaded (not .State.IsLoaded)}}<span class="run-tag bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300" title="You unloaded this run; auto-load skips it until a newer run appears">Unloaded by you</span>{{end}}
+{{end}}

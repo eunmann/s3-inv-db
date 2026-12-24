@@ -17,28 +17,45 @@ type BrowseQuery struct {
 	Dir         string
 	Page        int
 	PageSize    int
+	// Direct asks for the objects in none of the prefix's children, which
+	// reads every child.
+	Direct bool
 }
 
 func (q BrowseQuery) values() url.Values {
 	v := url.Values{queryInventoryID: {q.InventoryID}, queryPrefix: {q.Prefix}}
 	setSortAndPage(v, q.Sort, q.Dir, q.Page, q.PageSize)
+	if q.Direct {
+		v.Set("direct", "true")
+	}
 
 	return v
 }
 
 // BrowseResponse is a prefix in one run and one page of its children.
 type BrowseResponse struct {
-	Stats         BrowseStats   `json:"stats"`
-	InventoryID   string        `json:"inventory_id"`
-	Prefix        string        `json:"prefix"`
-	Sort          string        `json:"sort"`
-	Dir           string        `json:"dir"`
-	Breadcrumbs   []Breadcrumb  `json:"breadcrumbs"`
-	Children      []BrowseChild `json:"children"`
-	Pagination    Pagination    `json:"pagination"`
-	TotalChildren int           `json:"total_children"`
+	Stats BrowseStats `json:"stats"`
+	// Direct is set when BrowseQuery.Direct is; with every child the
+	// objects add up to Stats.
+	Direct        *DirectObjects `json:"direct,omitempty"`
+	InventoryID   string         `json:"inventory_id"`
+	Prefix        string         `json:"prefix"`
+	Sort          string         `json:"sort"`
+	Dir           string         `json:"dir"`
+	Breadcrumbs   []Breadcrumb   `json:"breadcrumbs"`
+	Children      []BrowseChild  `json:"children"`
+	Pagination    Pagination     `json:"pagination"`
+	TotalChildren int            `json:"total_children"`
 	// NotFound is set when the run has no such prefix.
 	NotFound bool `json:"not_found,omitempty"`
+}
+
+// DirectObjects is the objects directly at a prefix: in none of its
+// child prefixes.
+type DirectObjects struct {
+	ObjectCount             uint64 `json:"object_count"`
+	TotalBytes              uint64 `json:"total_bytes"`
+	MonthlyCostMicrodollars uint64 `json:"monthly_cost_microdollars,omitempty"`
 }
 
 // Breadcrumb is one step of the path from the root to a prefix.
@@ -54,6 +71,9 @@ type BrowseStats struct {
 	ObjectCount   uint64        `json:"object_count"`
 	TotalBytes    uint64        `json:"total_bytes"`
 	HasTierData   bool          `json:"has_tier_data"`
+	// NoStorageClass is set when the inventory has no StorageClass
+	// column: its storage classes and costs are unknown.
+	NoStorageClass bool `json:"no_storage_class,omitempty"`
 }
 
 // BrowseChild is one child prefix.
@@ -116,20 +136,29 @@ const (
 // HasCost; the API costs are the one-time PUT requests to write each
 // side's objects.
 type CompareResponse struct {
-	Sort          string              `json:"sort"`
-	To            string              `json:"to"`
-	Prefix        string              `json:"prefix"`
-	From          string              `json:"from"`
-	Dir           string              `json:"dir"`
-	Breadcrumbs   []Breadcrumb        `json:"breadcrumbs"`
-	Children      []CompareChild      `json:"children"`
-	Self          CompareSelf         `json:"self"`
+	Sort        string         `json:"sort"`
+	To          string         `json:"to"`
+	Prefix      string         `json:"prefix"`
+	From        string         `json:"from"`
+	Dir         string         `json:"dir"`
+	Breadcrumbs []Breadcrumb   `json:"breadcrumbs"`
+	Children    []CompareChild `json:"children"`
+	Self        CompareSelf    `json:"self"`
+	// DirectFrom and DirectTo are each side's objects directly at the
+	// prefix.
+	DirectFrom    DirectObjects       `json:"direct_from"`
+	DirectTo      DirectObjects       `json:"direct_to"`
 	StatusCounts  CompareStatusCounts `json:"status_counts"`
 	Pagination    Pagination          `json:"pagination"`
 	TotalChildren int                 `json:"total_children"`
 	HideUnchanged bool                `json:"hide_unchanged"`
 	// NotFound is set when neither run has the prefix.
 	NotFound bool `json:"not_found,omitempty"`
+	// NoStorageClassFrom and NoStorageClassTo are set for a run whose
+	// inventory has no StorageClass column. With either set no costs are
+	// compared.
+	NoStorageClassFrom bool `json:"no_storage_class_from,omitempty"`
+	NoStorageClassTo   bool `json:"no_storage_class_to,omitempty"`
 }
 
 // CompareSelf is the compared prefix's totals, before (From) and after

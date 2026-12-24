@@ -3,6 +3,7 @@ package budget_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -258,5 +259,42 @@ func TestPlanner_RetiringRunsGoBeforeLRU(t *testing.T) {
 	}
 	if len(plan.Evict) != 1 || plan.Evict[0] != "x/inv/2026-01-01T00-00Z" {
 		t.Errorf("Evict = %v, want the run another load retires", plan.Evict)
+	}
+}
+
+// An auto-load evicts only what the auto-loader would not load again; a
+// manual load evicts by least recent use.
+func TestPlanner_AutoLoadKeepsOthersNewest(t *testing.T) {
+	now := time.Now()
+	run := func(id string) inventory.Info { return loaded(id, 100, now, now, false) }
+	tests := []struct {
+		name   string
+		target inventory.ID
+		all    []inventory.Info
+		manual bool
+		evict  inventory.ID // "" for a refusal
+	}{
+		{"other's newest", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-01T00-00Z")}, false, ""},
+		{"other's newest, by hand", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-01T00-00Z")}, true, "a/i/2026-01-01T00-00Z"},
+		{"other's older", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-02T00-00Z"), run("a/i/2026-01-01T00-00Z")}, false, "a/i/2026-01-01T00-00Z"},
+		{"other's older, for a second run", "b/i/2026-01-04T00-00Z", []inventory.Info{run("a/i/2026-01-02T00-00Z"), run("a/i/2026-01-01T00-00Z"), run("b/i/2026-01-05T00-00Z")}, false, ""},
+		{"own older", "b/i/2026-01-05T00-00Z", []inventory.Info{run("b/i/2026-01-04T00-00Z"), run("a/i/2026-01-01T00-00Z")}, false, "b/i/2026-01-04T00-00Z"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			size := uint64(100 * len(tt.all))
+			tr := budget.New(size, 0, func() uint64 { return size })
+			plan, err := budget.NewPlanner(tr, nil).Plan(t.Context(), budget.Input{Target: tt.target, All: tt.all, EstimateBytes: 100, Auto: !tt.manual, Pinned: tt.manual})
+			if tt.evict == "" {
+				if _, refused := errors.AsType[*budget.PlannerRefusedError](err); !refused || !strings.Contains(plan.Refusal, budget.KeptRunsReason) {
+					t.Errorf("err = %v, refusal %q; want a refusal saying why", err, plan.Refusal)
+				}
+
+				return
+			}
+			if err != nil || len(plan.Evict) != 1 || plan.Evict[0] != tt.evict {
+				t.Errorf("evicts %v (%v), want %s", plan.Evict, err, tt.evict)
+			}
+		})
 	}
 }

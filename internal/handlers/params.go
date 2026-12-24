@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
+	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
 	"github.com/go-chi/chi/v5"
 )
@@ -44,11 +45,26 @@ func parseFilter(q url.Values) (indexread.Filter, error) {
 // auto_load, retention): a few short fields fit easily in 4 KiB.
 const maxFormBodyBytes = 4 * 1024
 
-// Compare's query parameters: the baseline run and the compared run.
+// The level pages' query parameters: Compare's baseline and compared
+// run and its filter, and the mark that the prefix is escaped (see
+// levelQuery.levelForm).
 const (
-	paramFrom = "from"
-	paramTo   = "to"
+	paramInventoryID   = "inventory_id"
+	paramFrom          = "from"
+	paramTo            = "to"
+	paramShowUnchanged = "show_unchanged"
+	paramEscaped       = "escaped"
 )
+
+// typedPrefix is the prefix a level page's request asks for, as typed.
+func typedPrefix(q url.Values) string {
+	prefix := q.Get("prefix")
+	if q.Get(paramEscaped) == trueLiteral {
+		return humanfmt.UnescapeKey(prefix)
+	}
+
+	return prefix
+}
 
 // pathParam returns the route parameter key, decoded. Chi matches on
 // the escaped path when a request's escaping differs from the default
@@ -117,8 +133,8 @@ func parseCompareOpts(q url.Values) compareViewOptions {
 	return compareViewOptions{
 		from:          inventory.ID(q.Get(paramFrom)),
 		to:            inventory.ID(q.Get(paramTo)),
-		prefix:        q.Get("prefix"),
-		hideUnchanged: q.Get("show_unchanged") != trueLiteral,
+		prefix:        typedPrefix(q),
+		hideUnchanged: q.Get(paramShowUnchanged) != trueLiteral,
 		page:          pageParams.Page,
 		pageSize:      pageParams.Size,
 		sortBy:        sortParams.Col,

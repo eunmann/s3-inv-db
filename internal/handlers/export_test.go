@@ -92,17 +92,6 @@ func (h *Handlers) ComputeCompareLevelForTest(ctx context.Context, opts CompareV
 	})
 }
 
-// BuildCompareSelfViewForTest exposes buildCompareSelfView so external
-// tests can pin the formatted view shape without going through HTTP.
-func (h *Handlers) BuildCompareSelfViewForTest(self inventory.CompareSelf) CompareSelfView {
-	return h.buildCompareSelfView(self)
-}
-
-// BuildCompareChildViewForTest exposes buildCompareChildView for tests.
-func (h *Handlers) BuildCompareChildViewForTest(c *inventory.CompareChild) CompareChildView {
-	return h.buildCompareChildView(c)
-}
-
 // CompareSidesForTest mirrors compareSides with exported fields.
 type CompareSidesForTest struct {
 	From, To    inventory.ID
@@ -125,23 +114,17 @@ func (h *Handlers) GroupDiscoveredForAPIForTest(r *http.Request, views []invento
 
 // Exported aliases for unexported helpers used by external tests.
 var (
-	NumericLabelForTest                = numericLabel
-	FormatDeltaForTest                 = formatDelta
-	FormatCostDeltaForTest             = formatCostDelta
-	PctChangeForTest                   = pctChange
-	AbsInt64ForTest                    = absInt64
-	DescribeRunForTest                 = describeRun
-	GroupManagerForAPIForTest          = groupManagerForAPI
-	GroupLoadedInventoriesForTst       = groupLoadedInventories
-	ShareOfForTest                     = shareOf
-	BuildComparePickerForTest          = buildComparePicker
-	SameConfigForTest                  = sameConfig
-	FilterComparePickerByConfigForTest = filterComparePickerByConfig
-	SummarizeBuildErrorForTest         = summarizeBuildError
-	DomIDForTest                       = domID
-	RunDateLabelForTest                = runDateLabel
-	NewRunDeltaForTest                 = newRunDelta
-	SummarizePollErrorForTest          = summarizePollError
+	DescribeRunForTest           = describeRun
+	GroupManagerForAPIForTest    = groupManagerForAPI
+	GroupLoadedInventoriesForTst = groupLoadedInventories
+	ShareOfForTest               = shareOf
+	BuildComparePickerForTest    = buildComparePicker
+	SameConfigForTest            = sameConfig
+	SummarizeBuildErrorForTest   = summarizeBuildError
+	DomIDForTest                 = domID
+	RunDateLabelForTest          = runDateLabel
+	NewRunDeltaForTest           = newRunDelta
+	SummarizePollErrorForTest    = summarizePollError
 )
 
 // AcquireSSESlotForTest exposes acquireSSESlot.

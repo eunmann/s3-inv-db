@@ -178,7 +178,7 @@ func TestInventoriesPage_ManagedConfigsDisableTheirControls(t *testing.T) {
 	for _, tc := range []struct {
 		group    string
 		disabled bool
-	}{{"grp-src-inv", true}, {"grp-src-free", false}} {
+	}{{"grp-src_2finv", true}, {"grp-src_2ffree", false}} {
 		sec := doc.Find(`section[aria-labelledby="` + tc.group + `"]`)
 		if sec.Length() != 1 {
 			t.Fatalf("group %s not rendered", tc.group)

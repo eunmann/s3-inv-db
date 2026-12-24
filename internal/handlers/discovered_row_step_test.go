@@ -12,11 +12,11 @@ import (
 	"github.com/eunmann/s3-inv-db/internal/templates"
 )
 
-// TestDiscoveredRowPartial_StepAndETA pins that a busy row names the
+// TestDiscoveredRow_StepAndETA pins that a busy row names the
 // current step and extrapolates its ETA from when that step's counter
 // started, not from the job's start: halfway through a step that began
 // 10s into an hour-long build is ~10s left, not ~1h.
-func TestDiscoveredRowPartial_StepAndETA(t *testing.T) {
+func TestDiscoveredRow_StepAndETA(t *testing.T) {
 	renderer, err := templates.New()
 	if err != nil {
 		t.Fatalf("templates.New: %v", err)

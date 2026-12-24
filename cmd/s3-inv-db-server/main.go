@@ -70,6 +70,7 @@ type serverFlags struct {
 	queryBatchMax     *int
 	levelCache        *string
 	trustedProxies    *string
+	allowedHosts      *string
 	basePath          *string
 }
 
@@ -92,6 +93,7 @@ func defineFlags(fs *flag.FlagSet) *serverFlags {
 		autoLoadRetention: fs.Uint("auto-load-retention-default", defaultAutoLoadRetention, "default per-config run-retention when a configuration sets none"),
 		queryBatchMax:     fs.Int("query-batch-max", 0, "max prefixes per batch stats request (0 = handler default)"),
 		levelCache:        fs.String("level-cache", "64MiB", "memory for the order of large browse/compare levels, so paging through one is O(page) (0 = off)"),
+		allowedHosts:      fs.String("allowed-hosts", "", "comma-separated host names or IPs requests may be addressed to; others get 421 (default: any)"),
 		trustedProxies:    fs.String("trusted-proxies", "", "comma-separated CIDRs/IPs of reverse proxies whose X-Forwarded-For is trusted (default: none; the TCP peer is the client)"),
 		basePath:          fs.String("base-path", "", "URL prefix to serve every route under behind a reverse proxy, e.g. /admin/inventory (default: the root); /healthz also answers at the root"),
 	}
@@ -120,6 +122,10 @@ func resolveRuntimeOptions(f *serverFlags, fileCfg *appconfig.Config, explicit m
 	if err != nil {
 		return server.RuntimeOptions{}, fmt.Errorf("trusted_proxies: %w", err)
 	}
+	allowedHosts, err := resolveAllowedHosts(*f.allowedHosts, explicit["allowed-hosts"], fileCfg)
+	if err != nil {
+		return server.RuntimeOptions{}, fmt.Errorf("allowed_hosts: %w", err)
+	}
 
 	return server.RuntimeOptions{
 		Addr:                     appconfig.PickFile(*f.addr, explicit["addr"], fileCfg, func(c *appconfig.Config) *string { return c.Addr }),
@@ -137,6 +143,7 @@ func resolveRuntimeOptions(f *serverFlags, fileCfg *appconfig.Config, explicit m
 		QueryBatchMax:            appconfig.PickFile(*f.queryBatchMax, explicit["query-batch-max"], fileCfg, func(c *appconfig.Config) *int { return c.QueryBatchMax }),
 		LevelCacheBytes:          int64(min(levelCacheBytes, math.MaxInt64)),
 		TrustedProxies:           trustedProxies,
+		AllowedHosts:             allowedHosts,
 		BasePath:                 appconfig.PickFile(*f.basePath, explicit["base-path"], fileCfg, func(c *appconfig.Config) *string { return c.BasePath }),
 		InventoryConfigs:         inventoryConfigsFromFile(fileCfg),
 		Logger:                   logger,
@@ -223,6 +230,21 @@ func resolveTrustedProxies(flagVal string, explicit bool, cfg *appconfig.Config)
 	}
 
 	return prefixes, nil
+}
+
+// resolveAllowedHosts applies flag > file > none precedence to the
+// allowed host names.
+func resolveAllowedHosts(flagVal string, explicit bool, cfg *appconfig.Config) ([]string, error) {
+	entries := strings.Split(flagVal, ",")
+	if !explicit && cfg != nil {
+		entries = cfg.AllowedHosts
+	}
+	hosts, err := appconfig.ParseHosts(entries)
+	if err != nil {
+		return nil, fmt.Errorf("parse: %w", err)
+	}
+
+	return hosts, nil
 }
 
 func inventoryConfigsFromFile(cfg *appconfig.Config) []server.InventoryConfigEntry {

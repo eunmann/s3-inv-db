@@ -161,8 +161,7 @@ func (l *Loader) fetchPublished(ctx context.Context, key inventory.CacheKey, out
 	return nil
 }
 
-// RemoveCache deletes a run's on-disk cache. Used by Unload to free
-// disk after the in-memory index is released. Missing dirs are a no-op
+// RemoveCache deletes a run's on-disk cache. Missing dirs are a no-op
 // — callers don't have to check existence.
 func (l *Loader) RemoveCache(key inventory.CacheKey) error {
 	dir, err := l.CacheDirFor(key)
@@ -174,43 +173,6 @@ func (l *Loader) RemoveCache(key inventory.CacheKey) error {
 	}
 
 	return nil
-}
-
-// CacheSizeBytes returns 0 (not an error) when the cache dir is absent.
-func (l *Loader) CacheSizeBytes(key inventory.CacheKey) (int64, error) {
-	dir, err := l.CacheDirFor(key)
-	if err != nil {
-		return 0, err
-	}
-	var total int64
-	err = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-
-			return fmt.Errorf("stat entry: %w", err)
-		}
-		total += info.Size()
-
-		return nil
-	})
-	if err != nil && !os.IsNotExist(err) {
-		return 0, fmt.Errorf("walk cache dir %s: %w", dir, err)
-	}
-
-	return total, nil
 }
 
 var (

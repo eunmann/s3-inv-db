@@ -99,18 +99,12 @@ func TestCount(t *testing.T) {
 	}
 }
 
-func TestFormatWithCommas(t *testing.T) {
-	tests := []struct {
-		n    int64
-		want string
-	}{
-		{0, "0"},
-		{42, "42"},
-		{999, "999"},
-	}
-	for _, tt := range tests {
-		if got := humanfmt.FormatWithCommas(tt.n); got != tt.want {
-			t.Errorf("FormatWithCommas(%d) = %q, want %q", tt.n, got, tt.want)
+func TestGrouped(t *testing.T) {
+	for n, want := range map[uint64]string{
+		0: "0", 999: "999", 1000: "1,000", 12_345: "12,345", 123_456: "123,456", 1_234_567: "1,234,567", math.MaxUint64: "18,446,744,073,709,551,615",
+	} {
+		if got := humanfmt.Grouped(n); got != want {
+			t.Errorf("Grouped(%d) = %q, want %q", n, got, want)
 		}
 	}
 }

@@ -390,6 +390,10 @@ func (idx *Index) HasTierData() bool {
 	return idx.tierStats != nil && idx.tierStats.HasTierData()
 }
 
+// NoStorageClass reports whether the index holds objects whose storage
+// class is unknown, because the inventory has no StorageClass column.
+func (idx *Index) NoStorageClass() bool { return idx.count > 0 && !idx.HasTierData() }
+
 // TierBreakdown returns the per-tier statistics for the node at pos.
 // Returns nil if:
 //   - No tier data was collected during index build (check HasTierData first)

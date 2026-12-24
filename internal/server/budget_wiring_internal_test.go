@@ -138,3 +138,26 @@ func TestServer_BackfillIndexSizesPersistsMeasuredSize(t *testing.T) {
 		t.Errorf("persisted size = %d, want %d", persisted.IndexBytes, want)
 	}
 }
+
+// An inventory registered from a local path keeps its directory when it
+// is unloaded or deleted.
+func TestServer_UnloadKeepsALocalPathInventory(t *testing.T) {
+	cacheRoot := t.TempDir()
+	srv := newS3Server(t, Config{DB: testDB(t), CacheDir: cacheRoot})
+	dir := buildRunCache(t, t.TempDir(), "2026-01-01T00-00Z")
+	if err := srv.manager.Register(t.Context(), "local", "local", dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.manager.Load(t.Context(), "local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.manager.Unload(t.Context(), "local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.manager.Remove(t.Context(), "local"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil {
+		t.Errorf("the registered directory was deleted: %v", err)
+	}
+}

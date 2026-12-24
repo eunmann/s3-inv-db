@@ -83,7 +83,7 @@ func ParetoTiers() TierDistribution {
 	}
 }
 
-// UniformAllTiers spreads mass evenly across all 11 tiers. Worst case
+// UniformAllTiers spreads mass evenly across 11 tiers. Worst case
 // for sparse-tier encoding wins.
 func UniformAllTiers() TierDistribution {
 	p := 1.0 / uniformAllTierCount

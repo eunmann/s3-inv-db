@@ -50,9 +50,6 @@ func (*slowBuilder) Evict(string, string) error { return nil }
 // returns 202 + queued, job moves through running, ends in failed (our
 // fake builder always fails after the delay).
 
-func (b *slowBuilder) RemoveCache(inventory.CacheKey) error             { return nil }
-func (b *slowBuilder) CacheSizeBytes(inventory.CacheKey) (int64, error) { return 0, nil }
-
 func TestAsyncLifecycle_LoadSucceeds(t *testing.T) {
 	disc := inventory.Inventory{SourceBucket: "b", Name: "i", Run: "2026-05-13T03-00Z", ManifestKey: "k/2026-05-13T03-00Z/manifest.json"}
 	h := newDiscoveredHandlers(t,
@@ -63,7 +60,7 @@ func TestAsyncLifecycle_LoadSucceeds(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/partials/discovered/b/i/load", http.NoBody)
 	req = chiCtxWithParams(req, "src", "b", "id", "i", "run", "2026-05-13T03-00Z")
 	w := httptest.NewRecorder()
-	h.LoadDiscoveredRowPartial(w, req)
+	h.LoadDiscoveredRun(w, req)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202", w.Code)
 	}
@@ -86,7 +83,7 @@ func TestAsyncLifecycle_Cancel(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/partials/discovered/b/i/load", http.NoBody)
 	req = chiCtxWithParams(req, "src", "b", "id", "i", "run", "2026-05-13T03-00Z")
 	w := httptest.NewRecorder()
-	h.LoadDiscoveredRowPartial(w, req)
+	h.LoadDiscoveredRun(w, req)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("Load status = %d, want 202", w.Code)
 	}
@@ -115,26 +112,19 @@ func TestAsyncLifecycle_Cancel(t *testing.T) {
 func TestAsyncLifecycle_RowReflectsJobState(t *testing.T) {
 	disc := inventory.Inventory{SourceBucket: "b", Name: "i", Run: "2026-05-13T03-00Z", ManifestKey: "k/2026-05-13T03-00Z/manifest.json"}
 	h := newDiscoveredHandlers(t,
-		&fakeDiscoverer{findResp: disc, bucket: "dst"},
+		&fakeDiscoverer{listResp: []inventory.Inventory{disc}, findResp: disc, bucket: "dst"},
 		&slowBuilder{delay: 5 * time.Second},
 	)
 
 	loadReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/partials/discovered/b/i/load", http.NoBody)
 	loadReq = chiCtxWithParams(loadReq, "src", "b", "id", "i", "run", "2026-05-13T03-00Z")
 	lw := httptest.NewRecorder()
-	h.LoadDiscoveredRowPartial(lw, loadReq)
+	h.LoadDiscoveredRun(lw, loadReq)
 
 	// Wait for running so the row should render with Cancel.
 	running := waitForJobInState(t, h.JobStoreForTest(), disc.CompositeID(), jobs.StateRunning)
 
-	rowReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/partials/discovered/b/i", http.NoBody)
-	rowReq = chiCtxWithParams(rowReq, "src", "b", "id", "i", "run", "2026-05-13T03-00Z")
-	rw := httptest.NewRecorder()
-	h.DiscoveredRowPartial(rw, rowReq)
-	if rw.Code != http.StatusOK {
-		t.Fatalf("row status = %d, want 200", rw.Code)
-	}
-	body := rw.Body.String()
+	body := renderRunGroup(t, h, "b", "i", "")
 	if !strings.Contains(body, "Cancel") || !strings.Contains(body, "data-live-bar") {
 		t.Errorf("running row missing Cancel button or live progress bar:\n%s", body)
 	}
@@ -145,18 +135,14 @@ func TestAsyncLifecycle_RowReflectsJobState(t *testing.T) {
 	h.CancelJob(httptest.NewRecorder(), cancelReq)
 	waitForJobInState(t, h.JobStoreForTest(), disc.CompositeID(), jobs.StateCancelled)
 
-	rw2 := httptest.NewRecorder()
-	h.DiscoveredRowPartial(rw2, rowReq)
-	if !strings.Contains(rw2.Body.String(), "Retry") {
-		t.Errorf("cancelled row missing Retry button:\n%s", rw2.Body.String())
+	if body := renderRunGroup(t, h, "b", "i", ""); !strings.Contains(body, "Retry") {
+		t.Errorf("cancelled row missing Retry button:\n%s", body)
 	}
 }
 
 // TestAsyncLifecycle_DuplicateSubmitSkipped verifies the handler's
 // dedup path: a second Load while a build is already live for the same
-// inventory must render the current row (200), not spawn a duplicate
-// job (202). The scheduler returns ErrDuplicateInventory; the handler
-// translates that to a plain row render.
+// inventory answers 204 and spawns no duplicate job.
 func TestAsyncLifecycle_DuplicateSubmitSkipped(t *testing.T) {
 	disc := inventory.Inventory{SourceBucket: "b", Name: "i", Run: "2026-05-13T03-00Z", ManifestKey: "k/2026-05-13T03-00Z/manifest.json"}
 	h := newDiscoveredHandlers(t,
@@ -168,7 +154,7 @@ func TestAsyncLifecycle_DuplicateSubmitSkipped(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/partials/discovered/b/i/load", http.NoBody)
 		req = chiCtxWithParams(req, "src", "b", "id", "i", "run", "2026-05-13T03-00Z")
 		w := httptest.NewRecorder()
-		h.LoadDiscoveredRowPartial(w, req)
+		h.LoadDiscoveredRun(w, req)
 
 		return w
 	}
@@ -178,8 +164,8 @@ func TestAsyncLifecycle_DuplicateSubmitSkipped(t *testing.T) {
 	}
 	waitForJobInState(t, h.JobStoreForTest(), disc.CompositeID(), jobs.StateRunning)
 
-	if w := load(); w.Code != http.StatusOK {
-		t.Fatalf("duplicate load status = %d, want 200 (deduped); body=%s", w.Code, w.Body.String())
+	if w := load(); w.Code != http.StatusNoContent {
+		t.Fatalf("duplicate load status = %d, want 204 (deduped); body=%s", w.Code, w.Body.String())
 	}
 
 	js, err := h.JobStoreForTest().ListForInventory(t.Context(), disc.CompositeID())

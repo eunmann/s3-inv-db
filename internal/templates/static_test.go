@@ -59,7 +59,7 @@ func TestLayout_LoadsVendoredHtmx(t *testing.T) {
 	if err := json.Unmarshal([]byte(html.UnescapeString(m[1])), &cfg); err != nil {
 		t.Fatalf("htmx-config is not JSON: %v (%s)", err, m[1])
 	}
-	want := map[string]any{"selfRequestsOnly": true, "allowEval": false, "historyCacheSize": float64(0)}
+	want := map[string]any{"selfRequestsOnly": true, "allowEval": false, "historyCacheSize": float64(0), "refreshOnHistoryMiss": true}
 	for k, v := range want {
 		if cfg[k] != v {
 			t.Errorf("htmx-config %s = %v, want %v", k, cfg[k], v)

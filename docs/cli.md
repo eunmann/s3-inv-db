@@ -39,7 +39,7 @@ s3-inv-db build --s3-manifest s3://bucket/inv/data/manifest.json --out ./my-inde
 | `--s3-manifest` | yes |  | S3 URI to `manifest.json` |
 | `--out` | yes |  | Output directory for the index: missing, empty, or a previous index (which is replaced). Or `s3://bucket/prefix/` to publish it for a server's `index_source` (see [operations](operations.md#builds-outside-the-server)) |
 | `--work-dir` |  | `.` | With `--out s3://...`: the local directory the index is built in before it's uploaded, scratch included. Not `/tmp`, which may be RAM. Each build starts by removing what killed builds left there; builds may share it |
-| `--max-depth` |  | 0 (unlimited) | Maximum prefix depth to retain |
+| `--max-depth` |  | 0 (unlimited) | Maximum prefix depth to retain. Deeper objects count in the deepest prefix kept, and Browse and Compare show them as directly at it |
 | `--allow-malformed-rows` |  | false | Build even when inventory rows can't be read exactly (a short row, an empty or null key, a size that doesn't parse or is null, a key that isn't valid URL encoding). They're skipped or indexed with size 0 and logged, so totals differ from the inventory. Without it the build fails and names the chunk and counts. A chunk whose downloaded size differs from the manifest always fails. CLI only: builds the server starts have no opt-out and always fail on such rows. |
 | `--event-log` |  |  | Append build events as JSONL to this path (overrides `build_event_log`) |
 | `--config` |  |  | JSON config file (see above) |
@@ -88,13 +88,16 @@ s3-inv-db query --index ./my-index --prefix "data/2024/"
 
 `--price-table` points at a JSON file with per-GB-month storage rates,
 per-1,000-object monitoring rates, and per-1,000-request PUT rates.
-The schema, defaults (us-east-1, 2025), and tier semantics (IT-Frequent-Small
-bucket, IA minimum-billable size, Glacier metadata overhead) live in
-`pkg/pricing` — see `DefaultUSEast1Prices` for the seed values and the
-inline package docs for the field-by-field rules. `OUTPOSTS` and `SNOW`
+The schema, defaults (us-east-1, 2025), and tier semantics (the `_SMALL`
+tiers, Glacier metadata overhead) live in `pkg/pricing` — see
+`DefaultUSEast1Prices` for the seed values and the inline package docs
+for the field-by-field rules. Objects under 128 KiB of `STANDARD_IA`,
+`ONEZONE_IA` and `GLACIER_IR` are in a `_SMALL` tier and are each billed
+as 128 KiB; a table without a price for a `_SMALL` tier prices it as its
+parent class. `OUTPOSTS` and `SNOW`
 have no default price: AWS bills them by provisioned capacity, not per
 GB, so their bytes add nothing to an estimate unless the table prices
-them. A tier the table leaves out is left out of the estimate.
+them. Such a tier is listed as not priced (`unpriced_tiers` in JSON).
 
 ## `top`
 
@@ -176,7 +179,7 @@ s3-inv-db config-check --config ./config.json
 ```
 
 Validates the JSON config (rejects unknown fields, enforces inventory
-entry shape, checks `trusted_proxies`) and prints every set field.
+entry shape, checks `trusted_proxies` and `allowed_hosts`) and prints every set field.
 Empty `--config` succeeds: an empty config is valid. It does not parse
 sizes, durations or `base_path`, or catch `auto_load` without
 `max_index_disk`; those fail when the server starts. See

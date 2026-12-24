@@ -38,7 +38,7 @@ func TestBodyDecodingHandlers_RejectOversizedBodies(t *testing.T) {
 		{
 			name: "partial pin", body: oversizedForm, contentType: "application/x-www-form-urlencoded",
 			params: []string{"src", "buck", "id", "inv", "run", "2026-05-13T03-00Z"},
-			call:   (*handlers.Handlers).PinDiscoveredRowPartial,
+			call:   (*handlers.Handlers).PinDiscoveredRun,
 		},
 	}
 	for _, c := range cases {

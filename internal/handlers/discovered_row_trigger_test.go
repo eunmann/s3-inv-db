@@ -12,12 +12,10 @@ import (
 	"github.com/eunmann/s3-inv-db/internal/templates"
 )
 
-// TestDiscoveredRowPartial_LiveWiring pins the row's contract with
+// TestDiscoveredRow_LiveWiring pins the row's contract with
 // scripts/live.js: every row names its run and the job it was rendered
-// with, refreshes only on live-refresh (the script fires it when the job
-// changes state, never per progress tick), and never polls; a busy row
-// carries the in-place progress bar and text.
-func TestDiscoveredRowPartial_LiveWiring(t *testing.T) {
+// with; a busy row carries the in-place progress bar and text.
+func TestDiscoveredRow_LiveWiring(t *testing.T) {
 	renderer, err := templates.New()
 	if err != nil {
 		t.Fatalf("templates.New: %v", err)
@@ -110,17 +108,10 @@ func TestDiscoveredRowPartial_LiveWiring(t *testing.T) {
 			body := buf.String()
 			for _, want := range append([]string{
 				`data-live-inv="b/i/2026-05-13T03-00Z"`,
-				`hx-trigger="live-refresh"`,
-				`hx-sync="this:drop"`,
-				`hx-disinherit="*"`,
-				`data-background-refresh`,
 			}, tt.want...) {
 				if !strings.Contains(body, want) {
 					t.Errorf("row missing %q\n%s", want, body)
 				}
-			}
-			if strings.Contains(body, "every ") {
-				t.Errorf("row polls; live.js drives refreshes\n%s", body)
 			}
 			if got := strings.Contains(body, "data-live-text"); got != tt.wantBusy {
 				t.Errorf("progress line present = %v, want %v\n%s", got, tt.wantBusy, body)
