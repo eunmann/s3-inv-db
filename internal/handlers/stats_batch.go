@@ -102,13 +102,14 @@ func (h *Handlers) lookupBatchRow(idx *indexread.Index, prefix string, showTiers
 		ObjectCountHuman: humanfmt.CountUint64(stats.ObjectCount),
 		TotalBytesHuman:  humanfmt.BytesUint64(stats.TotalBytes),
 	}
+	row.NoStorageClass = (showTiers || estimateCost) && idx.NoStorageClass()
 	if showTiers && idx.HasTierData() {
 		breakdown := idx.TierBreakdown(pos)
 		row.TierBreakdown = assembleTierStats(breakdown)
 		if estimateCost {
 			row.CostEstimate = h.computeCostEstimate(breakdown, true)
 		}
-	} else if estimateCost {
+	} else if estimateCost && !row.NoStorageClass {
 		row.CostEstimate = h.computeCostEstimate(idx.TierBreakdown(pos), false)
 	}
 

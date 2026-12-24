@@ -20,6 +20,9 @@ type queryOutput struct {
 	TotalBytes    uint64                 `json:"total_bytes"`
 	TierBreakdown []format.TierBreakdown `json:"tier_breakdown,omitempty"`
 	CostEstimate  *queryCostEstimate     `json:"cost_estimate,omitempty"`
+	// NoStorageClass: the inventory has no StorageClass column, so there
+	// are no tiers or costs to show.
+	NoStorageClass bool `json:"no_storage_class,omitempty"`
 }
 
 type queryCostEstimate struct {
@@ -79,9 +82,10 @@ func runQuery(args []string) error {
 
 	stats := idx.Stats(pos)
 	result := queryOutput{
-		Prefix:      *prefix,
-		ObjectCount: stats.ObjectCount,
-		TotalBytes:  stats.TotalBytes,
+		Prefix:         *prefix,
+		ObjectCount:    stats.ObjectCount,
+		TotalBytes:     stats.TotalBytes,
+		NoStorageClass: idx.NoStorageClass(),
 	}
 
 	if (*showTiers || *estimateCost) && idx.HasTierData() {
@@ -107,12 +111,12 @@ func runQuery(args []string) error {
 		return writeJSON(os.Stdout, result)
 	}
 
-	printQueryText(result, *showTiers, *estimateCost, idx.HasTierData())
+	printQueryText(result, *showTiers, *estimateCost, !idx.NoStorageClass())
 
 	return nil
 }
 
-func printQueryText(r queryOutput, showTiers, estimateCost, hasTierData bool) {
+func printQueryText(r queryOutput, showTiers, estimateCost, hasClasses bool) {
 	fmt.Fprintf(os.Stdout, "Prefix: %s\n", r.Prefix)
 	fmt.Fprintf(os.Stdout, "Objects: %d\n", r.ObjectCount)
 	fmt.Fprintf(os.Stdout, "Bytes: %d\n", r.TotalBytes)
@@ -121,8 +125,8 @@ func printQueryText(r queryOutput, showTiers, estimateCost, hasTierData bool) {
 		return
 	}
 
-	if !hasTierData {
-		fmt.Fprintln(os.Stdout, "\nNo tier data available (index was built without tier tracking)")
+	if !hasClasses {
+		fmt.Fprintln(os.Stdout, "\nNo storage classes or costs: the inventory has no StorageClass column")
 
 		return
 	}

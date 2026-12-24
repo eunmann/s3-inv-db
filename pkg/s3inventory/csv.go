@@ -40,6 +40,10 @@ type Reader interface {
 	// into an exact inventory row.
 	Anomalies() Anomalies
 
+	// HasStorageClass reports whether the inventory has a StorageClass
+	// column. Without one no row's storage class is known.
+	HasStorageClass() bool
+
 	// Close releases resources associated with the reader.
 	Close() error
 }
@@ -575,6 +579,9 @@ func isTrue(field string) bool {
 
 // Anomalies counts the rows read so far that could not be read exactly.
 func (r *CSVReader) Anomalies() Anomalies { return r.anomalies }
+
+// HasStorageClass implements Reader.
+func (r *CSVReader) HasStorageClass() bool { return r.storageCol >= 0 }
 
 // Close closes the stream and returns the reader's buffers to the pool,
 // after which the rows read no longer hold. A second Close does nothing.

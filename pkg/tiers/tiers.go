@@ -126,9 +126,9 @@ func NewMapping() *Mapping {
 
 // FromS3 maps an S3 Inventory StorageClass and
 // IntelligentTieringAccessTier to a tier ID, in any letter case and with
-// surrounding whitespace. An empty storage class is STANDARD (the
-// inventory has no StorageClass field), and INTELLIGENT_TIERING with an
-// empty access tier is FREQUENT. Any other value AWS does not document
+// surrounding whitespace. An empty storage class is STANDARD, and
+// INTELLIGENT_TIERING with an empty access tier is FREQUENT; an
+// inventory without a StorageClass column gets no tier data at all. Any other value AWS does not document
 // returns ErrUnknownStorageClass or ErrUnknownAccessTier: counting it
 // under another tier would make the per-tier stats wrong.
 func FromS3(storageClass, accessTier string) (ID, error) {

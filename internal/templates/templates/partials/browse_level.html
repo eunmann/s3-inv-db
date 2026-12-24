@@ -31,6 +31,7 @@
                 </div>
                 {{end}}
             </dl>
+            {{if .Level.NoStorageClass}}<p class="mt-3 text-sm text-gray-600 dark:text-gray-400">{{template "no_storage_class"}}</p>{{end}}
         </div>
 
         {{if .TierRows}}

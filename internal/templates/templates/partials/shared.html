@@ -1,4 +1,7 @@
 {{- /* Markup several pages share. */ -}}
 
 {{- /* A loaded run's monthly cost: takes a handlers.RunStats. */}}
-{{define "run_cost"}}{{if .HasTiers}}{{.CostH.HTML}}{{else}}<span class="text-sm font-normal text-gray-600 dark:text-gray-400">no storage class data</span>{{end}}{{end}}
+{{define "run_cost"}}{{if .NoStorageClass}}<span class="text-sm font-normal text-gray-600 dark:text-gray-400">Unknown</span>{{else if .HasTiers}}{{.CostH.HTML}}{{else}}$0.00{{end}}{{end}}
+
+{{- /* Why a run has no storage classes and no cost. */}}
+{{define "no_storage_class"}}No storage classes or cost: this inventory has no StorageClass column.{{end}}

@@ -22,7 +22,10 @@ type RunStats struct {
 	CostMicro uint64
 	Prefixes  uint64
 	HasTiers  bool
-	Priced    bool // some storage class it holds has a price
+	// NoStorageClass: the inventory has no StorageClass column, so
+	// neither classes nor a cost are known.
+	NoStorageClass bool
+	Priced         bool // some storage class it holds has a price
 }
 
 func (s RunStats) ObjectsH() templates.Quantity  { return templates.Count(s.Objects) }
@@ -76,6 +79,7 @@ func (h *Handlers) runStats(id inventory.ID, withTiers bool) (RunStats, error) {
 		}
 		root := idx.Stats(pos)
 		s.Objects, s.Bytes, s.Prefixes = root.ObjectCount, root.TotalBytes, idx.Count()
+		s.NoStorageClass = idx.NoStorageClass()
 		breakdown := idx.TierBreakdown(pos)
 		if est := h.computeCostEstimate(breakdown, withTiers); est != nil {
 			s.CostMicro = est.TotalMicrodollars

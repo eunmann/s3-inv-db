@@ -70,7 +70,9 @@ type BrowseLevel struct {
 	ObjectCount   uint64
 	TotalBytes    uint64
 	HasTierData   bool
-	NotFound      bool
+	// NoStorageClass: the inventory has no StorageClass column.
+	NoStorageClass bool
+	NotFound       bool
 }
 
 // BrowseLevelView is what the browse_level.html partial renders.
@@ -338,11 +340,12 @@ func shareOf(part, whole uint64) (string, string) {
 // needs tier data to price.
 func (h *Handlers) buildBrowseLevel(idx *indexread.Index, opts browseViewOptions) (BrowseLevel, error) {
 	level := BrowseLevel{
-		InventoryID: opts.inventoryID,
-		Prefix:      opts.prefix,
-		HasTierData: idx.HasTierData(),
-		Sort:        opts.sortBy,
-		Dir:         opts.dir,
+		InventoryID:    opts.inventoryID,
+		Prefix:         opts.prefix,
+		HasTierData:    idx.HasTierData(),
+		NoStorageClass: idx.NoStorageClass(),
+		Sort:           opts.sortBy,
+		Dir:            opts.dir,
 	}
 	if opts.typed {
 		level.Prefix = inventory.ResolvePrefix(opts.prefix, opts.inventoryID.Split().Source, func(p string) bool {
@@ -457,11 +460,12 @@ func (h *Handlers) BrowseLevelAPI(w http.ResponseWriter, r *http.Request) {
 		TotalChildren: level.TotalChildren,
 		NotFound:      level.NotFound,
 		Stats: client.BrowseStats{
-			ObjectCount:   level.ObjectCount,
-			TotalBytes:    level.TotalBytes,
-			HasTierData:   level.HasTierData,
-			TierBreakdown: level.TierBreakdown,
-			CostEstimate:  level.CostEstimate,
+			ObjectCount:    level.ObjectCount,
+			TotalBytes:     level.TotalBytes,
+			HasTierData:    level.HasTierData,
+			NoStorageClass: level.NoStorageClass,
+			TierBreakdown:  level.TierBreakdown,
+			CostEstimate:   level.CostEstimate,
 		},
 		Direct: client.DirectObjects{
 			ObjectCount:             level.Direct.ObjectCount,

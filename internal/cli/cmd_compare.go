@@ -130,7 +130,7 @@ func levelAt(idx *indexread.Index, prefix string, depth int) (level, error) {
 }
 
 // diffLevels merges the two sorted levels. A prefix in both is changed
-// when its objects, bytes or tier mix differ, as in the server's
+// when its objects, bytes or tier mix (where both know it) differ, as in the server's
 // compare view.
 func diffLevels(from, to level) []compareRow {
 	rows := make([]compareRow, 0, max(len(from.pos), len(to.pos)))
@@ -162,7 +162,7 @@ func diffLevels(from, to level) []compareRow {
 			row.Prefix, row.Status = from.names[i], "unchanged"
 			if f != t {
 				row.Status = "changed"
-			} else {
+			} else if !from.idx.NoStorageClass() && !to.idx.NoStorageClass() {
 				tiersA = from.idx.AppendTierBreakdown(tiersA[:0], from.pos[i])
 				tiersB = to.idx.AppendTierBreakdown(tiersB[:0], to.pos[j])
 				if !indexread.TiersEqual(tiersA, tiersB) {

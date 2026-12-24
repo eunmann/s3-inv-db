@@ -65,6 +65,9 @@ type BrowseStats struct {
 	ObjectCount   uint64        `json:"object_count"`
 	TotalBytes    uint64        `json:"total_bytes"`
 	HasTierData   bool          `json:"has_tier_data"`
+	// NoStorageClass is set when the inventory has no StorageClass
+	// column: its storage classes and costs are unknown.
+	NoStorageClass bool `json:"no_storage_class,omitempty"`
 }
 
 // BrowseChild is one child prefix.
@@ -145,6 +148,11 @@ type CompareResponse struct {
 	HideUnchanged bool                `json:"hide_unchanged"`
 	// NotFound is set when neither run has the prefix.
 	NotFound bool `json:"not_found,omitempty"`
+	// NoStorageClassFrom and NoStorageClassTo are set for a run whose
+	// inventory has no StorageClass column. With either set no costs are
+	// compared.
+	NoStorageClassFrom bool `json:"no_storage_class_from,omitempty"`
+	NoStorageClassTo   bool `json:"no_storage_class_to,omitempty"`
 }
 
 // CompareSelf is the compared prefix's totals, before (From) and after

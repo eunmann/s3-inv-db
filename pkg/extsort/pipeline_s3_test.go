@@ -384,6 +384,39 @@ func TestPipelineRun_CSVNewStorageClassTiers(t *testing.T) {
 	}
 }
 
+// Storage classes are known by the inventory's schema: a missing column
+// leaves the index without tier data, an empty value is STANDARD. Totals
+// are exact either way.
+func TestPipelineRun_CSVWithoutStorageClassColumn(t *testing.T) {
+	fc := s3test.FetchClient(t)
+	for _, tt := range []struct {
+		schema  string
+		rows    [][]string
+		classes bool
+	}{
+		{"Bucket, Key, Size", [][]string{{"src", "a/x", "1"}, {"src", "a/b/y", "2"}}, false},
+		{"Bucket, Key, Size, StorageClass", [][]string{{"src", "a/x", "1", ""}, {"src", "a/b/y", "2", ""}}, true},
+	} {
+		outDir := filepath.Join(t.TempDir(), "index")
+		if _, err := extsort.NewPipeline(extsort.DefaultConfig(), fc).Run(t.Context(), uploadCSVInventory(t, fc, tt.schema, tt.rows), outDir); err != nil {
+			t.Fatalf("%s: Run: %v", tt.schema, err)
+		}
+		idx, err := indexread.Open(outDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx.HasTierData() != tt.classes || idx.NoStorageClass() == tt.classes {
+			t.Errorf("%s: tier data %v, no storage class %v", tt.schema, idx.HasTierData(), idx.NoStorageClass())
+		}
+		if st, ok := idx.StatsForPrefix("a/"); !ok || st.ObjectCount != 2 || st.TotalBytes != 3 {
+			t.Errorf("%s: a/ = %+v, want 2 objects and 3 bytes", tt.schema, st)
+		}
+		if err := idx.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // A storage class or Intelligent-Tiering access tier AWS does not
 // document fails the build with an error naming the value, the file and
 // the object, and leaves no index; an empty storage class is STANDARD.

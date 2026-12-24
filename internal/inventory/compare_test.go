@@ -429,14 +429,12 @@ func referenceSelf(a, b *indexread.Index, cost inventory.CompareCostFunc) invent
 	costA, pricedA := cost(a, rootA)
 	costB, pricedB := cost(b, rootB)
 	return inventory.CompareSelf{
-		Objects:      inventory.CompareNumeric{Before: sa.ObjectCount, After: sb.ObjectCount, Delta: int64(sb.ObjectCount) - int64(sa.ObjectCount)},
-		Bytes:        inventory.CompareNumeric{Before: sa.TotalBytes, After: sb.TotalBytes, Delta: int64(sb.TotalBytes) - int64(sa.TotalBytes)},
-		CostBefore:   costA,
-		CostAfter:    costB,
-		PricedA:      pricedA,
-		PricedB:      pricedB,
-		HasTierDataA: true,
-		HasTierDataB: true,
+		Objects:    inventory.CompareNumeric{Before: sa.ObjectCount, After: sb.ObjectCount, Delta: int64(sb.ObjectCount) - int64(sa.ObjectCount)},
+		Bytes:      inventory.CompareNumeric{Before: sa.TotalBytes, After: sb.TotalBytes, Delta: int64(sb.TotalBytes) - int64(sa.TotalBytes)},
+		CostBefore: costA,
+		CostAfter:  costB,
+		PricedA:    pricedA,
+		PricedB:    pricedB,
 	}
 }
 

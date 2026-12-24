@@ -180,8 +180,10 @@ type CompareLevelView struct {
 	Status           CompareStatusCounts
 	TotalChildren    int
 	HideUnchanged    bool
-	// HasCost is set when either run has tier data.
+	// HasCost is set when both runs' storage classes are known; NoCost
+	// says which isn't otherwise.
 	HasCost  bool
+	NoCost   string
 	NotFound bool
 }
 
@@ -335,7 +337,7 @@ func (h *Handlers) readCompareLevel(ctx context.Context, opts compareViewOptions
 				return inA || inB
 			})
 		}
-		if opts.sortBy == inventory.SortColCost && !a.HasTierData() && !b.HasTierData() {
+		if opts.sortBy == inventory.SortColCost && (a.NoStorageClass() || b.NoStorageClass()) {
 			opts.sortBy, opts.dir = "", inventory.SortDirDesc
 		}
 		var err error
@@ -364,7 +366,8 @@ func (h *Handlers) computeCompareLevel(ctx context.Context, opts compareViewOpti
 		PrefixName:    templates.KeyHTML(opts.prefix),
 		NotFound:      data.Self.NotFoundInA && data.Self.NotFoundInB,
 		Self:          buildCompareSelfView(data.Self),
-		HasCost:       data.Self.HasTierDataA || data.Self.HasTierDataB,
+		HasCost:       !data.Self.NoStorageClassA && !data.Self.NoStorageClassB,
+		NoCost:        compareNoCost(data.Self),
 		Status:        CompareStatusCounts(data.Counts),
 		HideUnchanged: opts.hideUnchanged,
 		TotalChildren: data.Total,
@@ -395,6 +398,20 @@ func (h *Handlers) computeCompareLevel(ctx context.Context, opts compareViewOpti
 	return &view, nil
 }
 
+// compareNoCost says why no costs are compared; "" when they are.
+func compareNoCost(self inventory.CompareSelf) string {
+	switch {
+	case self.NoStorageClassA && self.NoStorageClassB:
+		return "No costs: neither run's inventory has a StorageClass column."
+	case self.NoStorageClassA:
+		return "No costs: the From run's inventory has no StorageClass column."
+	case self.NoStorageClassB:
+		return "No costs: the To run's inventory has no StorageClass column."
+	}
+
+	return ""
+}
+
 // compareDirectRow is the row of the objects directly at the level;
 // false when neither run has any, or they are the same and unchanged
 // rows are hidden.
@@ -402,6 +419,9 @@ func (h *Handlers) compareDirectRow(data inventory.CompareLevelData, hideUnchang
 	a, b := data.DirectA, data.DirectB
 	if a.ObjectCount == 0 && b.ObjectCount == 0 {
 		return CompareChildView{}, false
+	}
+	if data.Self.NoStorageClassA || data.Self.NoStorageClassB {
+		a.Tiers, b.Tiers = nil, nil
 	}
 	child := inventory.CompareChild{
 		Objects:    inventory.CompareNumeric{Before: a.ObjectCount, After: b.ObjectCount},
@@ -624,16 +644,18 @@ func (h *Handlers) CompareLevelAPI(w http.ResponseWriter, r *http.Request) {
 // shared with the HTML view.
 func (h *Handlers) buildCompareAPIResponse(opts compareViewOptions, data inventory.CompareLevelData) client.CompareResponse {
 	resp := client.CompareResponse{
-		From:          string(opts.from),
-		To:            string(opts.to),
-		Prefix:        opts.prefix,
-		Sort:          opts.sortBy,
-		Dir:           opts.dir,
-		HideUnchanged: opts.hideUnchanged,
-		DirectFrom:    h.directJSON(data.DirectA),
-		DirectTo:      h.directJSON(data.DirectB),
-		NotFound:      data.Self.NotFoundInA && data.Self.NotFoundInB,
-		Breadcrumbs:   breadcrumbsJSON(inventory.Breadcrumbs(opts.prefix)),
+		From:               string(opts.from),
+		To:                 string(opts.to),
+		Prefix:             opts.prefix,
+		Sort:               opts.sortBy,
+		Dir:                opts.dir,
+		HideUnchanged:      opts.hideUnchanged,
+		DirectFrom:         h.directJSON(data.DirectA),
+		DirectTo:           h.directJSON(data.DirectB),
+		NotFound:           data.Self.NotFoundInA && data.Self.NotFoundInB,
+		NoStorageClassFrom: data.Self.NoStorageClassA,
+		NoStorageClassTo:   data.Self.NoStorageClassB,
+		Breadcrumbs:        breadcrumbsJSON(inventory.Breadcrumbs(opts.prefix)),
 	}
 	resp.Self = h.buildCompareSelfJSON(data.Self)
 

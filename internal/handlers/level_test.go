@@ -1,15 +1,16 @@
 package handlers_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/pkg/format"
@@ -203,16 +204,14 @@ func TestLevelPages_UnpricedTiers(t *testing.T) {
 	}
 }
 
-// TestLevelPages_WithoutTierDataHasNoCost: an index without
-// storage classes has no costs to show or sort by.
-func TestLevelPages_WithoutTierDataHasNoCost(t *testing.T) {
+// noClassHandlers is a server with two loaded runs whose inventory has
+// no StorageClass column.
+func noClassHandlers(t *testing.T) *handlers.Handlers {
+	t.Helper()
 	mgr := inventory.NewCatalog(nil)
 	t.Cleanup(func() { _ = mgr.Close() })
 	for _, id := range []inventory.ID{levelID, levelNext} {
-		dir := buildCostIndex(t, []costObj{{"a/x", 1, tiers.Standard}, {"b/x", 2, tiers.Standard}})
-		if err := os.Remove(filepath.Join(dir, tiers.ManifestFile)); err != nil {
-			t.Fatal(err)
-		}
+		dir := buildTestIndex(t, []costObj{{"a/x", 1, tiers.Standard}, {"b/x", 2, tiers.Standard}}, false)
 		if err := mgr.Register(t.Context(), id, "n", dir); err != nil {
 			t.Fatal(err)
 		}
@@ -220,18 +219,73 @@ func TestLevelPages_WithoutTierDataHasNoCost(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := newWiredHandlers(t, mgr)
+
+	return newWiredHandlers(t, mgr)
+}
+
+// TestLevelPages_WithoutStorageClassHasNoCost: an inventory without a
+// StorageClass column has no costs to show or sort by, and says so.
+func TestLevelPages_WithoutStorageClassHasNoCost(t *testing.T) {
+	h := noClassHandlers(t)
 	for page, open := range levelPages {
 		w := open(t, h, url.Values{"sort": {"cost"}, "dir": {"asc"}, "show_unchanged": {"true"}}, true)
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s: status %d", page, w.Code)
 		}
-		if strings.Contains(w.Body.String(), "cost") {
+		body := w.Body.String()
+		if strings.Contains(body, "Est. cost") || strings.Contains(body, "sort=cost") || strings.Contains(body, "$") {
 			t.Errorf("%s: shows costs without storage classes", page)
+		}
+		if !strings.Contains(body, "StorageClass column") {
+			t.Errorf("%s: doesn't say why there are no costs", page)
 		}
 	}
 	w := levelPages["browse"](t, h, url.Values{"sort": {"cost"}}, true)
 	if got := squash(parseHTMLFragment(t, w.Body.String()).Find(`th[aria-sort="descending"]`).Text()); !strings.HasPrefix(got, "Size") {
 		t.Errorf("sort=cost sorts by %q, want size", got)
+	}
+}
+
+// TestCompare_ClassesKnownOnOneSide: a run whose classes are unknown is
+// not compared by cost or class with one whose are.
+func TestCompare_ClassesKnownOnOneSide(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	t.Cleanup(func() { _ = mgr.Close() })
+	registerCostIndex(t, mgr, levelID, []costObj{{"a/x", 1, tiers.Standard}, {"b/x", 2, tiers.GlacierFR}})
+	dir := buildTestIndex(t, []costObj{{"a/x", 1, tiers.Standard}, {"b/x", 2, tiers.Standard}}, false)
+	if err := mgr.Register(t.Context(), levelNext, "n", dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Load(t.Context(), levelNext); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	q := url.Values{"from": {string(levelID)}, "to": {string(levelNext)}}
+	newWiredHandlers(t, mgr).CompareLevelAPI(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/compare?"+q.Encode(), http.NoBody))
+	var resp client.CompareResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.NoStorageClassFrom || !resp.NoStorageClassTo {
+		t.Errorf("no storage class = %v, %v; want only the To run", resp.NoStorageClassFrom, resp.NoStorageClassTo)
+	}
+	if resp.Self.HasCost || resp.StatusCounts.Unchanged != 2 {
+		t.Errorf("has cost = %v, counts = %+v; want no cost and both prefixes unchanged", resp.Self.HasCost, resp.StatusCounts)
+	}
+}
+
+// TestStatsAPI_WithoutStorageClass: neither the stats nor the batch route
+// prices objects whose class is unknown.
+func TestStatsAPI_WithoutStorageClass(t *testing.T) {
+	h := noClassHandlers(t)
+	w := httptest.NewRecorder()
+	q := url.Values{"inventory_id": {string(levelID)}, "prefix": {""}, "show_tiers": {"true"}, "estimate_cost": {"true"}}
+	h.GetStatsAPI(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/stats?"+q.Encode(), http.NoBody))
+	var resp client.StatsResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.NoStorageClass || resp.CostEstimate != nil || resp.TierBreakdown != nil || resp.ObjectCount != 2 {
+		t.Errorf("stats = %+v, want 2 objects, no tiers, no cost and the reason", resp)
 	}
 }

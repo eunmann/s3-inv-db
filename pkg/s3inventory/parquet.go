@@ -56,6 +56,8 @@ type ParquetReader struct {
 	rgOpen       bool
 	bufIdx       int
 	bufLen       int
+	// hasStorageClass: the file has a storage class column.
+	hasStorageClass bool
 }
 
 // The columns a ParquetReader reads, in cols order.
@@ -295,6 +297,8 @@ func newParquetReader(file *parquet.File, tempFile *os.File, cfg ParquetReaderCo
 	r.accessTier.init(plainStrings, valueString)
 	r.deleteMarker.init(plainBools, valueBool)
 	r.cols = [numParquetColumns]batchColumn{&r.key, &r.size, &r.storage, &r.accessTier, &r.deleteMarker}
+
+	r.hasStorageClass = cfg.StorageCol.Index() >= 0
 
 	schema := file.Schema()
 	leaves := schema.Columns()
@@ -798,6 +802,9 @@ func valueBool(v parquet.Value) bool {
 
 // Anomalies counts the rows read so far that could not be read exactly.
 func (r *ParquetReader) Anomalies() Anomalies { return r.anomalies }
+
+// HasStorageClass implements Reader.
+func (r *ParquetReader) HasStorageClass() bool { return r.hasStorageClass }
 
 // Close releases resources.
 func (r *ParquetReader) Close() error {

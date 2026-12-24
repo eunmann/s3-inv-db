@@ -236,13 +236,14 @@ func (h *Handlers) buildStatsResponse(idx *indexread.Index, prefix string, showT
 		TotalBytesHuman:  humanfmt.BytesUint64(stats.TotalBytes),
 	}
 
+	resp.NoStorageClass = (showTiers || estimateCost) && idx.NoStorageClass()
 	if showTiers && idx.HasTierData() {
 		breakdown := idx.TierBreakdown(pos)
 		resp.TierBreakdown = assembleTierStats(breakdown)
 		if estimateCost {
 			resp.CostEstimate = h.computeCostEstimate(breakdown, true)
 		}
-	} else if estimateCost {
+	} else if estimateCost && !resp.NoStorageClass {
 		resp.CostEstimate = h.computeCostEstimate(idx.TierBreakdown(pos), false)
 	}
 

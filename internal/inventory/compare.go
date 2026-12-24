@@ -148,17 +148,19 @@ type CompareNumeric struct {
 // the empty state. CostBefore/CostAfter are the monthly storage costs in
 // microdollars (zero without a cost function or tier data).
 type CompareSelf struct {
-	Prefix       string
-	Objects      CompareNumeric
-	Bytes        CompareNumeric
-	CostBefore   uint64
-	CostAfter    uint64
-	NotFoundInA  bool
-	NotFoundInB  bool
-	HasTierDataA bool
-	HasTierDataB bool
-	PricedA      bool
-	PricedB      bool
+	Prefix      string
+	Objects     CompareNumeric
+	Bytes       CompareNumeric
+	CostBefore  uint64
+	CostAfter   uint64
+	NotFoundInA bool
+	NotFoundInB bool
+	PricedA     bool
+	PricedB     bool
+	// NoStorageClassA and NoStorageClassB: that run's inventory has no
+	// StorageClass column. With either, no cost is compared.
+	NoStorageClassA bool
+	NoStorageClassB bool
 }
 
 // CompareChild is one immediate-child segment comparison. CostBefore and
@@ -244,6 +246,9 @@ func CompareLevel(a, b *indexread.Index, prefix string, q CompareQuery, cost Com
 func (c *LevelCache) CompareLevel(a, b *indexread.Index, prefix string, q CompareQuery, cost CompareCostFunc) (CompareLevelData, error) {
 	posA, okA := a.Lookup(prefix)
 	posB, okB := b.Lookup(prefix)
+	if a.NoStorageClass() || b.NoStorageClass() {
+		cost = nil // a cost on one side only would read as a change
+	}
 	out := CompareLevelData{Self: compareSelf(a, b, prefix, posA, okA, posB, okB, cost)}
 	if !okA && !okB {
 		return out, nil
@@ -296,13 +301,13 @@ func compareSelf(a, b *indexread.Index, prefix string, posA uint64, okA bool, po
 	if !okA && !okB {
 		return self
 	}
-	self.HasTierDataA = a.HasTierData()
-	self.HasTierDataB = b.HasTierData()
+	self.NoStorageClassA = a.NoStorageClass()
+	self.NoStorageClassB = b.NoStorageClass()
 	if okA {
 		st := a.Stats(posA)
 		self.Objects.Before = st.ObjectCount
 		self.Bytes.Before = st.TotalBytes
-		if self.HasTierDataA && cost != nil {
+		if cost != nil {
 			self.CostBefore, self.PricedA = cost(a, posA)
 		}
 	}
@@ -310,7 +315,7 @@ func compareSelf(a, b *indexread.Index, prefix string, posA uint64, okA bool, po
 		st := b.Stats(posB)
 		self.Objects.After = st.ObjectCount
 		self.Bytes.After = st.TotalBytes
-		if self.HasTierDataB && cost != nil {
+		if cost != nil {
 			self.CostAfter, self.PricedB = cost(b, posB)
 		}
 	}
@@ -522,8 +527,8 @@ type tierScratch struct {
 }
 
 // classifyRow: present on one side only is Added/Removed; present on
-// both is Changed if objects, bytes or the tier mix moved. The tier mix
-// is read only when objects and bytes are equal.
+// both is Changed if objects, bytes or the tier mix, where both know
+// it, moved. The tier mix is read only when objects and bytes are equal.
 func classifyRow(a, b *indexread.Index, r *compareRow, tiers *tierScratch) CompareStatus {
 	switch {
 	case !r.inA:
@@ -532,6 +537,8 @@ func classifyRow(a, b *indexread.Index, r *compareRow, tiers *tierScratch) Compa
 		return CompareRemoved
 	case a.Stats(r.posA) != b.Stats(r.posB):
 		return CompareChanged
+	case a.NoStorageClass() || b.NoStorageClass():
+		return CompareUnchanged
 	}
 	tiers.a = a.AppendTierBreakdown(tiers.a[:0], r.posA)
 	tiers.b = b.AppendTierBreakdown(tiers.b[:0], r.posB)

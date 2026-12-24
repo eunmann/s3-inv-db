@@ -44,6 +44,9 @@ type StatsResponse struct {
 	TierBreakdown    []TierStats   `json:"tier_breakdown,omitempty"`
 	ObjectCount      uint64        `json:"object_count"`
 	TotalBytes       uint64        `json:"total_bytes"`
+	// NoStorageClass is set when tiers or a cost were asked for but the
+	// inventory has no StorageClass column, so neither is known.
+	NoStorageClass bool `json:"no_storage_class,omitempty"`
 }
 
 // TierStats is one storage class's share of a prefix.
@@ -187,6 +190,8 @@ type BatchStatsRow struct {
 	TotalBytesHuman  string        `json:"total_bytes_human,omitempty"`
 	TierBreakdown    []TierStats   `json:"tier_breakdown,omitempty"`
 	CostEstimate     *CostEstimate `json:"cost_estimate,omitempty"`
+	// NoStorageClass is as in StatsResponse.
+	NoStorageClass bool `json:"no_storage_class,omitempty"`
 }
 
 // BatchStatsResponse is one row per requested prefix, in order.

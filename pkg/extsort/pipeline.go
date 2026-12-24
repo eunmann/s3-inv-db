@@ -47,7 +47,10 @@ type Pipeline struct {
 	// spilled or kept in memory.
 	runRows         atomic.Uint64
 	presentTierMask atomic.Uint32
-	runFilesMu      sync.Mutex
+	// noStorageClass: an inventory file has no StorageClass column, so
+	// the index can't tell which class its objects are in.
+	noStorageClass atomic.Bool
+	runFilesMu     sync.Mutex
 	// syncPath makes a published file durable; a seam for tests.
 	syncPath syncFunc
 }
@@ -872,6 +875,9 @@ func (p *Pipeline) streamChunkIntoAggregator(ctx context.Context, fetched fetche
 		return fmt.Errorf("open inventory reader: %w", err)
 	}
 	defer reader.Close()
+	if !reader.HasStorageClass() {
+		p.noStorageClass.Store(true)
+	}
 
 	const (
 		ctxCheckInterval = 4096
@@ -1295,6 +1301,9 @@ func (p *Pipeline) buildIndex(ctx context.Context, builder *IndexBuilder, rows R
 func (p *Pipeline) fillAndFinalize(ctx context.Context, builder *IndexBuilder, rows RowIterator, rowsDone func()) error {
 	if err := builder.SetPresentTiers(p.presentTiers()); err != nil {
 		return fmt.Errorf("set present tiers: %w", err)
+	}
+	if p.noStorageClass.Load() {
+		builder.OmitTiers()
 	}
 	if rows != nil {
 		if err := builder.AddAll(ctx, rows); err != nil {
