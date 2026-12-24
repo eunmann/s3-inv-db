@@ -79,9 +79,6 @@ func durationFromNs(ns int64) string {
 	return humanfmt.Duration(time.Duration(ns))
 }
 
-// Span exposes span to other packages: d in whole units, "1m5s".
-func Span(d time.Duration) string { return span(d) }
-
 // Clock exposes clockSince to other packages.
 func Clock(now, t time.Time) string { return clockSince(now, t) }
 
@@ -214,12 +211,6 @@ func (r *Renderer) buildFuncMap() template.FuncMap {
 	}
 
 	return out
-}
-
-// FuncMap returns a default-clock, root-served function map. Kept for
-// tests and callers that don't need the time-injection plumbing.
-func FuncMap() template.FuncMap {
-	return (&Renderer{now: time.Now}).buildFuncMap()
 }
 
 // urlFuncs build every URL a template writes, under the renderer's base

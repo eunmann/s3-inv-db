@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -582,17 +581,15 @@ func wholeShare(part, whole uint64) string {
 		return "0%"
 	}
 	const all = 100
-	switch share := float64(part) / float64(whole) * all; {
+	share := float64(part) / float64(whole) * all
+	switch {
 	case part >= whole:
 		return "100%"
 	case share < 1:
 		return "<1%"
+	case all-share < 1:
+		return ">99%"
 	default:
-		// Never 100% for less than all.
-		if share = math.Round(share); share == all {
-			return ">99%"
-		}
-
 		return fmt.Sprintf("%.0f%%", share)
 	}
 }
