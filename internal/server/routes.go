@@ -185,7 +185,7 @@ func (s *Server) appRoutes(r chi.Router) {
 	// Embedded CSS and scripts; see staticAsset for caching.
 	r.Get("/static/tailwind.css", staticAsset("text/css; charset=utf-8", templates.TailwindCSS(), templates.AssetVersion("tailwind.css")))
 	r.Get("/static/source-sans-3.woff2", staticAsset("font/woff2", templates.FontWOFF2(), templates.AssetVersion("source-sans-3.woff2")))
-	r.Get("/static/source-sans-3.txt", staticAsset("text/plain; charset=utf-8", templates.FontLicence(), ""))
+	r.Get("/static/source-sans-3.txt", staticAsset("text/plain; charset=utf-8", templates.FontLicence(), templates.AssetVersion("source-sans-3.txt")))
 	r.Get("/static/levels.js", staticAsset("application/javascript; charset=utf-8", templates.LevelsJS(), templates.AssetVersion("levels.js")))
 	r.Get("/static/live.js", staticAsset("application/javascript; charset=utf-8", templates.LiveJS(), templates.AssetVersion("live.js")))
 	r.Get("/static/htmx.min.js", staticAsset("application/javascript; charset=utf-8", templates.HtmxJS(), templates.AssetVersion("htmx.min.js")))
@@ -207,6 +207,8 @@ func (s *Server) appRoutes(r chi.Router) {
 	// at separate /partials/ URLs.
 	r.Get("/partials/browse/direct", s.handlers.BrowseDirectPartial)
 	r.Get("/partials/browse/note/{src}/{name}", s.handlers.BrowseNotePartial)
+	// Needs no source: a loaded run may outlast its server's.
+	r.Post("/partials/discovered/{src}/{id}/{run}/unload", s.handlers.UnloadDiscoveredRun)
 	// Discovery-dependent partials. The group-scoped middleware
 	// short-circuits with 503 when neither --s3-source nor
 	// --index-source is configured, so every route in here can assume
@@ -214,7 +216,6 @@ func (s *Server) appRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(requireDiscoveryMiddleware(s.handlers.DiscoveryEnabled))
 		r.Post("/partials/discovered/{src}/{id}/{run}/load", s.handlers.LoadDiscoveredRun)
-		r.Post("/partials/discovered/{src}/{id}/{run}/unload", s.handlers.UnloadDiscoveredRun)
 	})
 
 	// API routes

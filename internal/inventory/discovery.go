@@ -353,10 +353,10 @@ func (d *Discovery) overlayCatalog(views []MergedInventory, listing Listing) []M
 	return append(views, extra...)
 }
 
-// Past returns the runs a snapshot of a good listing leaves out: unloaded
-// and not listed, but with the totals of their last load. Those whose
-// configuration was listed are gone, and can't be loaded again.
-func (d *Discovery) Past(snapshot []MergedInventory) []MergedInventory {
+// Past returns the runs a snapshot leaves out: unloaded and not listed,
+// but with the totals of their last load. Those whose configuration a good
+// listing covered are gone, and can't be loaded again.
+func (d *Discovery) Past(snapshot []MergedInventory, listing Listing) []MergedInventory {
 	shown := make(map[ID]bool, len(snapshot))
 	unlistable := map[string]bool{}
 	for i := range snapshot {
@@ -375,7 +375,7 @@ func (d *Discovery) Past(snapshot []MergedInventory) []MergedInventory {
 		}
 		m := MergedInventory{SourceBucket: p.Source, Name: p.Inventory, Run: p.Run}
 		m.overlay(&infos[i])
-		m.Gone = !unlistable[m.ConfigID()] && !unlistable[p.Source+"/"]
+		m.Gone = !listing.At.IsZero() && !unlistable[m.ConfigID()] && !unlistable[p.Source+"/"]
 		out = append(out, m)
 	}
 	slices.SortFunc(out, func(a, b MergedInventory) int { return cmp.Compare(a.CompositeID(), b.CompositeID()) })

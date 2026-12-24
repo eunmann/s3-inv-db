@@ -287,7 +287,7 @@ func (c *configRuns) newestLoaded() int {
 // how the listing went. Without a source it is the catalog's.
 func (h *Handlers) knownRuns(ctx context.Context) ([]inventory.MergedInventory, inventory.Listing) {
 	if !h.discovery.Enabled() {
-		return h.discovery.Past(nil), inventory.Listing{}
+		return h.discovery.Past(nil, inventory.Listing{}), inventory.Listing{}
 	}
 	views, listing, err := h.discovery.Snapshot(ctx)
 	if err != nil {
@@ -295,7 +295,7 @@ func (h *Handlers) knownRuns(ctx context.Context) ([]inventory.MergedInventory, 
 		listing.Err, listing.FailedAt = err, time.Now()
 	}
 
-	return append(views, h.discovery.Past(views)...), listing
+	return append(views, h.discovery.Past(views, listing)...), listing
 }
 
 // groupRuns builds every run's view and groups them by configuration, in

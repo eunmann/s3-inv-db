@@ -44,7 +44,7 @@ refreshes what shows the run.
 |---|---|---|
 | `/partials/discovered/{src}/{id}/{run}/load` | POST | Submits an async build job: 202, or 204 when the run is already loaded or building. After a failed or cancelled build it is the next attempt |
 | `/partials/discovered/{src}/{id}/{run}/unload` | POST | Unload and delete the index: 204 |
-| `/partials/browse/direct?inventory_id=&prefix=` | GET | The row of the objects in no child, which a level of 4096+ children loads after the page |
+| `/partials/browse/direct?inventory=&run=&since=&prefix=` | GET | The row of the objects in no child, which a level of 4096+ children loads after the page |
 | `/partials/browse/note/{src}/{name}?shown=&since=&latest=` | GET | Browse's note about a newer or failed run |
 
 ### JSON APIs

@@ -52,7 +52,7 @@ func (c *Client) DiskBudget(ctx context.Context) (DiskBudgetResponse, error) {
 	return out, err
 }
 
-// Notifications returns the failed polls and auto-loads: GET
+// Notifications returns the failed listings and auto-loads: GET
 // /api/notifications.
 func (c *Client) Notifications(ctx context.Context) (NotificationsResponse, error) {
 	var out NotificationsResponse

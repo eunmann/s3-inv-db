@@ -21,21 +21,30 @@ const contrastJS = `(() => {
 	const behind = (el) => { const layers = []; for (; el; el = el.parentElement) { const c = rgba(getComputedStyle(el).backgroundColor); layers.push(c); if (c[3] === 1) break; }
 		return layers.reverse().reduce((b, c) => over(c, b), [255, 255, 255, 1]); };
 	const bad = new Set();
-	const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-	while (walk.nextNode()) {
-		const text = walk.currentNode.textContent.trim(), el = walk.currentNode.parentElement;
-		if (!text || !el || el.closest('script, style, noscript, .sr-only, [aria-disabled=true], :disabled') || !el.checkVisibility({checkOpacity: true})) continue;
-		const s = getComputedStyle(el), size = parseFloat(s.fontSize), large = size >= 24 || (size >= 18.66 && s.fontWeight >= 700);
+	document.querySelectorAll('details').forEach(d => { d.open = true; });
+	const check = (text, el, s) => {
+		const size = parseFloat(s.fontSize), large = size >= 24 || (size >= 18.66 && s.fontWeight >= 700);
 		const bg = behind(el), fg = over(rgba(s.color), bg);
 		const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a);
 		const ratio = (hi + 0.05) / (lo + 0.05);
 		if (ratio < (large ? 3 : 4.5)) bad.add(ratio.toFixed(2) + ' ' + JSON.stringify(text.slice(0, 40)) + ' .' + el.className);
+	};
+	document.querySelectorAll('[data-u]').forEach(el => {
+		const s = getComputedStyle(el, '::after');
+		if (s.content !== 'none' && el.checkVisibility()) check(el.dataset.u, el, s);
+	});
+	const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+	while (walk.nextNode()) {
+		const text = walk.currentNode.textContent.trim(), el = walk.currentNode.parentElement;
+		if (!text || !el || el.closest('script, style, noscript, .sr-only, [aria-disabled=true], :disabled') || !el.checkVisibility({checkOpacity: true})) continue;
+		check(text, el, getComputedStyle(el));
 	}
 	return JSON.stringify([...bad]);
 })()`
 
 // Every page's text meets WCAG AA in both themes, in the states a user
-// sees: loaded, failed, building, unlisted, and with a log open.
+// sees: loaded, failed, building, unlisted, and with a log or the storage
+// classes open, on a wide and a narrow screen.
 func TestBrowser_TextContrast(t *testing.T) {
 	u := newUIServer(t)
 	u.src.addRun(runOld, someObjects)
@@ -74,13 +83,16 @@ func TestBrowser_TextContrast(t *testing.T) {
 			if want := eval[string](tb, `getComputedStyle(document.documentElement).colorScheme`); want != theme {
 				t.Errorf("%s: native controls are %s in the %s theme", path, want, theme)
 			}
-			tb.frames()
-			var bad []string
-			if err := json.Unmarshal([]byte(eval[string](tb, contrastJS)), &bad); err != nil {
-				t.Fatal(err)
-			}
-			for _, b := range bad {
-				t.Errorf("%s %s: %s", theme, path, b)
+			for _, width := range []int64{375, 1280} {
+				tb.resize(width, 900)
+				tb.frames()
+				var bad []string
+				if err := json.Unmarshal([]byte(eval[string](tb, contrastJS)), &bad); err != nil {
+					t.Fatal(err)
+				}
+				for _, b := range bad {
+					t.Errorf("%s %s at %dpx: %s", theme, path, width, b)
+				}
 			}
 		}
 	}

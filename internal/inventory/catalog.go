@@ -110,7 +110,7 @@ func (c *Catalog) SetIndexRemover(fn func(ID) error) { c.removeIndex = fn }
 
 // SetOnChange registers fn to be called with an inventory's ID after
 // each of its state changes is persisted: register, load, unload,
-// evict, pin, remove. The callback runs on the changing goroutine, without the
+// evict, remove. The callback runs on the changing goroutine, without the
 // catalog's locks held, so it must not block.
 func (c *Catalog) SetOnChange(fn func(ID)) {
 	c.onChange.Store(&fn)
@@ -154,8 +154,8 @@ func NewCatalog(store *Store) *Catalog {
 
 // AttachStoreForTest swaps the persistence sink. Test-only seam: a
 // Catalog is constructed nil-store via tests that pre-build state,
-// then late-wired to an invStore shared with peer dependencies (jobs,
-// configStore). Production wires via the constructor — never call this
+// then late-wired to an invStore shared with peer dependencies (jobs).
+// Production wires via the constructor — never call this
 // from non-test code. The mutex makes the swap safe against concurrent
 // reads, but the function only exists so the test suite can keep its
 // pre-build-then-attach pattern.

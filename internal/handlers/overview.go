@@ -36,6 +36,9 @@ type OverviewTotal struct {
 	// Change sums the change of the rows with an earlier run; nil when
 	// none has one.
 	Change *RunChange
+	// NoCost is how many inventories the cost leaves out: theirs isn't
+	// known.
+	NoCost int
 }
 
 // OverviewRow is one inventory: its newest loaded run's figures and what
@@ -223,17 +226,21 @@ func sumOverview(rows []OverviewRow) *OverviewTotal {
 	if len(counted) == 0 {
 		return nil
 	}
-	t := &OverviewTotal{CostKnown: true}
+	t := &OverviewTotal{}
 	var before, after RunFigures
-	before.CostKnown, after.CostKnown = true, true
 	compared := false
 	for _, r := range counted {
 		f := r.Loaded.Figures
-		addFigures(&t.RunFigures, f)
+		known := f.CostKnown && !f.NoClasses
+		if !known {
+			t.NoCost++
+		}
+		addFigures(&t.RunFigures, f, known)
 		if r.before != nil {
 			compared = true
-			addFigures(&before, r.before)
-			addFigures(&after, f)
+			known = known && r.before.CostKnown && !r.before.NoClasses
+			addFigures(&before, r.before, known)
+			addFigures(&after, f, known)
 		}
 	}
 	if compared {
@@ -243,12 +250,14 @@ func sumOverview(rows []OverviewRow) *OverviewTotal {
 	return t
 }
 
-// addFigures adds o to f; the sum's cost is known only when every one is.
-func addFigures(f, o *RunFigures) {
+// addFigures adds o to f, its cost only withCost.
+func addFigures(f, o *RunFigures, withCost bool) {
 	f.Objects += o.Objects
 	f.Bytes += o.Bytes
-	f.CostMicro += o.CostMicro
-	f.CostKnown = f.CostKnown && o.CostKnown && !o.NoClasses
+	if withCost {
+		f.CostMicro += o.CostMicro
+		f.CostKnown = true
+	}
 }
 
 // overviewScope is what the page counts: "4 buckets, 5 inventories, 3

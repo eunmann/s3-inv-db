@@ -57,7 +57,7 @@ func FontLicence() []byte { return fontLicence }
 func HtmxJS() []byte { return htmxJS }
 
 // AssetVersion is the content hash of the embedded asset name
-// ("tailwind.css", "source-sans-3.woff2", "live.js", "levels.js",
+// ("tailwind.css", "source-sans-3.woff2" and ".txt", "live.js", "levels.js",
 // "htmx.min.js"): the ?v= its URL carries and the value of its weak ETag.
 // It is empty for an unknown name.
 func AssetVersion(name string) string { return assetVersions()[name] }
@@ -70,6 +70,7 @@ var assetVersions = sync.OnceValue(func() map[string]string {
 	assets := map[string][]byte{
 		"tailwind.css":        tailwindCSS,
 		"source-sans-3.woff2": fontWOFF2,
+		"source-sans-3.txt":   fontLicence,
 		"live.js":             liveJS,
 		"levels.js":           levelsJS,
 		"htmx.min.js":         htmxJS,

@@ -253,7 +253,7 @@ td .c.down.big { background: var(--down-bg); }
 
 /* Browse and Compare: dim what is being replaced while its request runs,
    after a short delay so fast answers don't flicker. */
-#browse-target.htmx-request, #compare-target.htmx-request { opacity: 0.55; transition: opacity 0.15s ease 0.15s; }
+#browse-target.htmx-request, #children.htmx-request, #compare-target.htmx-request { opacity: 0.55; transition: opacity 0.15s ease 0.15s; }
 
 /* A build's bar (scripts/live.js): one segment per stage, finished ones
    full, so it never moves back when a stage starts. */
@@ -311,6 +311,7 @@ td .c.down.big { background: var(--down-bg); }
     .stack td:empty { display: none; }
     .stack td.n, .stack td.why { flex: 1 1 100%; }
     .stack td[data-u]::after { content: " " attr(data-u); color: var(--ink-2); }
+    .hero .stack td[data-u]::after { color: var(--hero-ink-2); }
     .stack td .c { padding: 0 5px; margin: 0 -5px; }
     .stack .acts { justify-content: flex-start; flex-wrap: wrap; }
 }
