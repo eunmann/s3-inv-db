@@ -211,22 +211,30 @@ func BenchmarkOverview(b *testing.B) {
 }
 
 // TestOverview_TotalWithUnknownCost: the total costs what is known, says
-// what it leaves out, and mentions no change where it knows of none.
+// what it leaves out, and what a change is since where there is one.
 func TestOverview_TotalWithUnknownCost(t *testing.T) {
-	mgr := inventory.NewCatalog(nil)
-	t.Cleanup(func() { _ = mgr.Close() })
-	for id, classes := range map[inventory.ID]bool{
-		"a/inv/2026-10-02T00-00Z": true,
-		"b/inv/2026-10-01T00-00Z": false,
-		"b/inv/2026-10-02T00-00Z": false,
+	for before, want := range map[uint64]string{
+		100: "200.00 GiB 2 buckets",
+		80:  "200.00 GiB +20.00 GiB changes since the runs before 2 buckets",
 	} {
-		dir := buildTestIndex(t, []costObj{{"x", 100 * gib, tiers.Standard}}, classes)
-		if err := mgr.Hydrate(t.Context(), inventory.Info{ID: id, State: inventory.StateLoaded}, dir); err != nil {
-			t.Fatal(err)
+		mgr := inventory.NewCatalog(nil)
+		t.Cleanup(func() { _ = mgr.Close() })
+		for id, run := range map[inventory.ID]struct {
+			gibs    uint64
+			classes bool
+		}{
+			"a/inv/2026-10-02T00-00Z": {100, true},
+			"b/inv/2026-10-01T00-00Z": {before, false},
+			"b/inv/2026-10-02T00-00Z": {100, false},
+		} {
+			dir := buildTestIndex(t, []costObj{{"x", run.gibs * gib, tiers.Standard}}, run.classes)
+			if err := mgr.Hydrate(t.Context(), inventory.Info{ID: id, State: inventory.StateLoaded}, dir); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	got := squash(visibleText(getOverview(t, newWiredHandlers(t, mgr)).Find(".hero")))
-	if want := "$2.30 est./mo without 1 inventory whose cost is unknown 200.00 GiB"; !strings.HasPrefix(got, want) {
-		t.Errorf("total %q, want %q", got, want)
+		got := squash(visibleText(getOverview(t, newWiredHandlers(t, mgr)).Find(".hero")))
+		if want = "$2.30 est./mo without 1 inventory whose cost is unknown " + want; !strings.HasPrefix(got, want) {
+			t.Errorf("total %q, want %q", got, want)
+		}
 	}
 }
