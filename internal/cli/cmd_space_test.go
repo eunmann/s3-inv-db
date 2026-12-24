@@ -140,6 +140,7 @@ func TestUnknownPrefix_NamesMatches(t *testing.T) {
 		{"prefix not found: data/raw0/; it may be data/raw00/, data/raw01/, data/raw02/, data/raw03/, data/raw04/, data/raw05/, data/raw06/, data/raw07/, data/raw08/, data/raw09/", []string{"space", "--index", dir, "--prefix", "data/raw0/"}},
 		{"data/raw09/ or one of 2 more", []string{"browse", "--index", dir, "--prefix", "data/raw"}},
 		{"prefix not found: gone/d; it may be gone/deep/", []string{"changes", "--from", older, "--to", dir, "--prefix", "gone/d"}},
+		{"prefix not found: gone/d; it may be gone/deep/", []string{"compare", "--from", older, "--to", dir, "--prefix", "gone/d"}},
 		{"prefix not found: zz", []string{"top", "--index", dir, "--parent", "zz"}},
 	} {
 		err := cli.Run(tc.args)

@@ -81,6 +81,10 @@ func runCompare(args []string) error {
 	}
 	defer to.Close()
 
+	_, inFrom := from.Lookup(*prefix)
+	if _, inTo := to.Lookup(*prefix); !inFrom && !inTo {
+		return prefixNotFound(*prefix, to, from)
+	}
 	fromLevel, err := levelAt(from, *prefix, *depth)
 	if err != nil {
 		return fmt.Errorf("from: %w", err)
