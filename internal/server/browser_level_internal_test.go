@@ -221,8 +221,23 @@ func TestBrowser_LargeLevelShowsDirectObjects(t *testing.T) {
 	}
 	u.src.addRun(runNew, objects)
 	u.load(runNew)
+	held := make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	defer release()
+	u.intercept(func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/partials/browse/direct" {
+			<-held
+		}
+
+		return false
+	})
 	tb := newTab(t)
 	tb.open(u.url + browseURL)
+	tb.wait(`document.querySelector('tr[data-direct].htmx-request')`)
+	if !eval[bool](tb, `!document.querySelector('#browse-target').matches('.htmx-request, [aria-busy]')`) {
+		t.Error("the page reads as loading while its direct objects are read")
+	}
+	release()
 	tb.wait(`document.querySelector('tr[data-direct]:not([hidden])')?.innerText.includes('Objects directly at this level')`)
 	if n := eval[int](tb, `document.querySelectorAll('tr[data-direct]').length`); n != 1 {
 		t.Errorf("%d direct rows, want 1", n)

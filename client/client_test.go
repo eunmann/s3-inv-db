@@ -180,13 +180,13 @@ func readRequestCases() []requestCase {
 		{
 			name: "browse",
 			call: func(ctx context.Context, c *client.Client) error {
-				q := client.BrowseQuery{InventoryID: runID, Prefix: "a/", Sort: "cost", Dir: "asc", Page: 2, PageSize: 50}
+				q := client.BrowseQuery{InventoryID: runID, Prefix: "a/", Sort: "cost", Dir: "asc", Page: 2, PageSize: 50, Direct: true}
 
 				return errOnly(c.Browse(ctx, q))
 			},
 			want: recorded{
 				method: http.MethodGet, path: "/api/browse",
-				query: url.Values{"inventory_id": {runID}, "prefix": {"a/"}, "sort": {"cost"}, "dir": {"asc"}, "page": {"2"}, "page_size": {"50"}},
+				query: url.Values{"inventory_id": {runID}, "prefix": {"a/"}, "sort": {"cost"}, "dir": {"asc"}, "page": {"2"}, "page_size": {"50"}, "direct": {"true"}},
 			},
 		},
 		{

@@ -89,7 +89,7 @@
                 </tr>
             </thead>
             <tbody class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                {{with .DirectURL}}<tr hidden data-direct hx-get="{{.}}" hx-trigger="load" hx-target="this" hx-swap="outerHTML"></tr>{{end}}
+                {{with .DirectURL}}<tr hidden data-direct hx-get="{{.}}" hx-trigger="load" hx-target="this" hx-indicator="this" hx-swap="outerHTML"></tr>{{end}}
                 {{template "templates/partials/browse_rows.html" .Rows}}
             </tbody>
         </table>
