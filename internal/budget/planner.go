@@ -185,7 +185,7 @@ type planPool struct {
 
 func (p *Planner) candidates(in Input) planPool {
 	var pool planPool
-	newest := newestLoaded(in.All)
+	newest := newestLoaded(in.All, in.Target)
 	for i := range in.All {
 		info := &in.All[i]
 		if info.ID == in.Target {
@@ -223,11 +223,12 @@ func configOf(id inventory.ID) string {
 	return p.Source + "/" + p.Inventory
 }
 
-// newestLoaded is the name of each configuration's newest loaded run.
-func newestLoaded(all []inventory.Info) map[string]string {
+// newestLoaded is the name of each configuration's newest loaded run
+// besides target, which is loaded when its measured size is settled.
+func newestLoaded(all []inventory.Info, target inventory.ID) map[string]string {
 	newest := map[string]string{}
 	for i := range all {
-		if all[i].State != inventory.StateLoaded {
+		if all[i].State != inventory.StateLoaded || all[i].ID == target {
 			continue
 		}
 		cfg := configOf(all[i].ID)

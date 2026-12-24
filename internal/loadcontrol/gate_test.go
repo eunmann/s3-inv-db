@@ -713,3 +713,40 @@ func TestGate_Load_AutoLoadOverItsEstimateKeepsOthers(t *testing.T) {
 		t.Errorf("%s state = %s, want loaded", a, got.State)
 	}
 }
+
+// Settled at its measured size, an auto-load still takes another
+// configuration's older run.
+func TestGate_Load_AutoLoadOverItsEstimateEvictsAnOlderRun(t *testing.T) {
+	ctx := t.Context()
+	mgr := inventory.NewCatalog(nil)
+	defer mgr.Close()
+	dir := buildIndexDir(t)
+	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+	older := inventory.ID("a/inv/2026-01-01T00-00Z")
+	newest := inventory.ID("a/inv/2026-01-02T00-00Z")
+	c := inventory.ID("c/inv/2026-01-01T00-00Z")
+	setup := budget.New(0, 0, mgr.LoadedBytes)
+	for _, id := range []inventory.ID{older, newest, c} {
+		if err := mgr.Register(ctx, id, "n", ""); err != nil {
+			t.Fatal(err)
+		}
+		if id == c {
+			continue
+		}
+		if err := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, nil)).Load(ctx, id, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
+			t.Fatalf("load %s: %v", id, err)
+		}
+	}
+	info, _ := mgr.Get(older)
+	tracker := budget.New(info.IndexBytes*5/2, 0, mgr.LoadedBytes)
+	mgr.SetIndexRemover(func(inventory.ID) error { return nil })
+
+	if err := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, nil)).Load(ctx, c, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
+		t.Fatalf("load %s: %v", c, err)
+	}
+	for id, want := range map[inventory.ID]inventory.State{older: inventory.StateNotLoaded, newest: inventory.StateLoaded, c: inventory.StateLoaded} {
+		if got, _ := mgr.Get(id); got.State != want {
+			t.Errorf("%s state = %s, want %s", id, got.State, want)
+		}
+	}
+}
