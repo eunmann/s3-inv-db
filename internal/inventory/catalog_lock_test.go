@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,12 +67,14 @@ func TestCatalog_LoadWaitsForAPendingUnload(t *testing.T) {
 			}
 			<-built
 
-			inReader, release := make(chan struct{}), make(chan struct{})
+			inReader, released := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(released) })
+			defer release()
 			readerDone := make(chan error, 1)
 			go func() {
 				readerDone <- c.WithIndex(id, func(*indexread.Index) error {
 					close(inReader)
-					<-release
+					<-released
 
 					return nil
 				})
@@ -89,14 +92,14 @@ func TestCatalog_LoadWaitsForAPendingUnload(t *testing.T) {
 			waitUntil(t, "the load to start", func() bool {
 				info, _ := c.Get(id)
 
-				return info.State == inventory.StateLoading
+				return info.State.IsLoading() || info.State.IsLoaded()
 			})
 			select {
 			case <-built:
 				t.Error("the load built while the old index was still being freed")
 			case <-time.After(50 * time.Millisecond):
 			}
-			close(release)
+			release()
 			for what, done := range map[string]chan error{"reader": readerDone, name: freeDone, "load": loadDone} {
 				if err := <-done; err != nil {
 					t.Fatalf("%s: %v", what, err)
