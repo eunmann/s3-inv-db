@@ -17,7 +17,9 @@ disk and memory, and what to watch. Settings are in
 - **Auto-loads.** With `auto_load`, every `auto_load_poll_interval`
   (15m) it builds the newest unloaded run of each auto-load
   configuration, among its newest `retention_count` runs (2). A failed
-  auto-load backs off from 1 minute to 1 hour.
+  auto-load backs off from 1 minute to 1 hour. To make room it unloads
+  older runs, never another configuration's newest loaded one; with no
+  room left it fails and says so.
 - **Keeps state** (runs, configurations, pins, index ratios, job history) in
   `<cache_dir>/state.db` (SQLite). Finished jobs older than 30 days
   are pruned daily, keeping each run's last 20.

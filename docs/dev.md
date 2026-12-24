@@ -40,7 +40,7 @@ curl -s http://localhost:8080/api/discovered | jq
 # Compare two loaded runs of the same configuration
 curl -s 'http://localhost:8080/api/compare?from=src/inv/runA&to=src/inv/runB' | jq
 
-# Trigger a load via the partial route (returns HTML for the swapped row)
+# Trigger a load via the partial route (202, no body)
 curl -X POST \
   -H "Origin: http://localhost:8080" \
   http://localhost:8080/partials/discovered/synthetic-prod/inv-001/2026-05-13T03-02Z/load
