@@ -92,9 +92,9 @@ func TestComparePartial_GrowthIsRedShrinkageGreen(t *testing.T) {
 	}
 }
 
-func TestComparePartial_EveryRowHasItsStatus(t *testing.T) {
+func TestComparePartial_TagsOnlyNewAndRemovedRows(t *testing.T) {
 	rows := compareRows(compareViewGet(t, compareViewHandlers(t), compareViewTarget()))
-	for seg, badge := range map[string]string{"grew": "changed", "shrank": "changed", "same": "unchanged", "new": "added", "gone": "removed"} {
+	for seg, badge := range map[string]string{"grew": "", "shrank": "", "same": "", "new": "added", "gone": "removed"} {
 		tr, ok := rows[seg]
 		if !ok {
 			t.Fatalf("no row for %q", seg)
@@ -154,9 +154,6 @@ func TestComparePartial_DirectObjectsRow(t *testing.T) {
 	if _, ok := rows.First().Attr("data-direct"); rows.Length() != 2 || !ok {
 		t.Fatalf("rows = %d (first is direct: %v), want the direct objects, then a/", rows.Length(), ok)
 	}
-	if got := strings.TrimSpace(rows.First().Find("td").Eq(2).Text()); got != "changed" {
-		t.Errorf("direct objects are %q, want changed", got)
-	}
 	if got := strings.Join(strings.Fields(visibleText(rows.First().Find("td").Eq(3))), " "); got != "+4 B (+133%) 3 B → 7 B" {
 		t.Errorf("direct size = %q", got)
 	}
@@ -166,8 +163,8 @@ func TestComparePartial_DirectObjectsRow(t *testing.T) {
 		t.Errorf("rows under a/ = %d with unchanged hidden, want none", n)
 	}
 	shown := compareViewGet(t, h, hidden+"&show_unchanged=true").Find("tbody tr")
-	if got := strings.TrimSpace(shown.First().Find("td").Eq(2).Text()); got != "unchanged" {
-		t.Errorf("direct objects under a/ are %q, want unchanged", got)
+	if got := strings.Join(strings.Fields(visibleText(shown.First().Find("td").Eq(3))), " "); !strings.HasPrefix(got, "±0") {
+		t.Errorf("direct size change under a/ = %q, want none", got)
 	}
 
 	w := httptest.NewRecorder()

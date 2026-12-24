@@ -426,10 +426,8 @@ func compareFuncs() template.FuncMap {
 				return "bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300"
 			case "removed":
 				return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
-			case "changed":
-				return "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
 			default:
-				return "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300"
+				return ""
 			}
 		},
 		"deltaClass": deltaClass,

@@ -2,7 +2,7 @@
 <div class="text-xs text-gray-600 dark:text-gray-400">{{.Before.HTML}} <span aria-hidden="true">→</span><span class="sr-only">to</span> {{.After.HTML}}</div>{{end}}
 {{define "compare_total"}}<dd class="mt-1 text-2xl sm:text-3xl font-semibold tabular-nums {{deltaClass .Sign}}">{{.Delta.HTML}}{{with .Change}} <span class="text-base font-medium">({{.}})</span>{{end}}</dd>
 <dd class="mt-1 text-xs tabular-nums text-gray-600 dark:text-gray-400">{{.Before.HTML}} <span aria-hidden="true">→</span><span class="sr-only">to</span> {{.After.HTML}}</dd>{{end}}
-{{define "compare_badge"}}<span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full {{compareStatusClass .}}">{{.}}</span>{{end -}}
+{{define "compare_badge"}}{{if or (eq . "added") (eq . "removed")}}<span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full {{compareStatusClass .}}">{{.}}</span>{{end}}{{end -}}
 {{$root := index .Nav.Crumbs 0 -}}
 <div class="space-y-6">
     <div hidden data-level-form data-prefix="{{.Nav.Form.Prefix}}" data-announce="{{.Nav.Announce}}">{{template "level_form" .Nav.Form}}</div>
