@@ -74,9 +74,8 @@ func TestBasePath_RoutesAnswerUnderIt(t *testing.T) {
 	}
 }
 
-// TestBasePath_PagesAndRedirects: pages link under the base path, and
-// the old /stats URL redirects under it.
-func TestBasePath_PagesAndRedirects(t *testing.T) {
+// TestBasePath_PagesLinkUnderIt: pages link under the base path.
+func TestBasePath_PagesLinkUnderIt(t *testing.T) {
 	router := newBasePathServer(t, testBasePath).Router()
 	page := get(t, router, testBasePath+"/").Body.String()
 	for _, want := range []string{
@@ -91,10 +90,6 @@ func TestBasePath_PagesAndRedirects(t *testing.T) {
 	}
 	if strings.Contains(page, `="/static`) || strings.Contains(page, `="/inventories"`) {
 		t.Error("dashboard links outside the base path")
-	}
-	w := get(t, router, testBasePath+"/stats")
-	if w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != testBasePath+"/browse" {
-		t.Errorf("/stats: %d to %q, want 301 to %s/browse", w.Code, w.Header().Get("Location"), testBasePath)
 	}
 }
 

@@ -179,7 +179,7 @@ s3-inv-db config-check --config ./config.json
 ```
 
 Validates the JSON config (rejects unknown fields, enforces inventory
-entry shape, checks `trusted_proxies`) and prints every set field.
+entry shape, checks `trusted_proxies` and `allowed_hosts`) and prints every set field.
 Empty `--config` succeeds: an empty config is valid. It does not parse
 sizes, durations or `base_path`, or catch `auto_load` without
 `max_index_disk`; those fail when the server starts. See

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -177,5 +178,22 @@ func TestLoad_RejectsInvalidTrustedProxies(t *testing.T) {
 	path := writeConfig(t, `{"trusted_proxies": ["not-an-ip"]}`)
 	if _, err := appconfig.Load(path); !errors.Is(err, appconfig.ErrInvalidPrefix) {
 		t.Fatalf("Load err = %v, want ErrInvalidPrefix", err)
+	}
+}
+
+func TestParseHosts(t *testing.T) {
+	got, err := appconfig.ParseHosts([]string{" Inv.Example.com ", "", "10.0.0.5", "::1", "host."})
+	if want := []string{"inv.example.com", "10.0.0.5", "::1", "host"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("ParseHosts = %v, %v, want %v", got, err, want)
+	}
+	for _, bad := range []string{"https://a.example", "a.example:8080", "a.example/x", "*.example"} {
+		if _, err := appconfig.Load(writeConfig(t, `{"allowed_hosts": ["`+bad+`"]}`)); !errors.Is(err, appconfig.ErrInvalidHost) {
+			t.Errorf("allowed_hosts %q: err = %v, want ErrInvalidHost", bad, err)
+		}
+	}
+	for header, want := range map[string]string{"A.example:8080": "a.example", "[::1]:80": "::1", "[::1]": "::1", "a.example": "a.example"} {
+		if got := appconfig.HostName(header); got != want {
+			t.Errorf("HostName(%q) = %q, want %q", header, got, want)
+		}
 	}
 }

@@ -85,18 +85,21 @@ func healthz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok"))
 }
 
-// apiRecoverer answers a panic under /api with a JSON 500, logged with
-// its stack; the global Recoverer answers the rest with an empty one.
-func apiRecoverer(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer answerAPIPanic(w, r)
-		next.ServeHTTP(w, r)
-	})
+// recoverer answers a panic with answer (a JSON 500 under /api, the
+// error page on pages), logged with its stack; the global Recoverer
+// answers the rest with an empty one.
+func recoverer(answer http.HandlerFunc) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer answerPanic(w, r, answer)
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
-// answerAPIPanic is apiRecoverer's deferred recovery. It re-raises
+// answerPanic is recoverer's deferred recovery. It re-raises
 // http.ErrAbortHandler, so that response is still aborted.
-func answerAPIPanic(w http.ResponseWriter, r *http.Request) {
+func answerPanic(w http.ResponseWriter, r *http.Request, answer http.HandlerFunc) {
 	rvr := recover()
 	if rvr == nil {
 		return
@@ -104,7 +107,11 @@ func answerAPIPanic(w http.ResponseWriter, r *http.Request) {
 	if err, ok := rvr.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 		panic(rvr)
 	}
-	zerolog.Ctx(r.Context()).Error().Interface("panic", rvr).Bytes("stack", debug.Stack()).Msg("API handler panicked")
+	zerolog.Ctx(r.Context()).Error().Interface("panic", rvr).Bytes("stack", debug.Stack()).Msg("handler panicked")
+	answer(w, r)
+}
+
+func apiInternalError(w http.ResponseWriter, _ *http.Request) {
 	handlers.WriteJSONError(w, http.StatusInternalServerError, "internal server error")
 }
 
@@ -125,11 +132,14 @@ func apiMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
 	}
 	routes := chi.RouteContext(r.Context()).Routes
 	for _, m := range [...]string{
-		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodGet, http.MethodPost, http.MethodPut,
 		http.MethodPatch, http.MethodDelete, http.MethodOptions,
 	} {
 		if routes.Match(chi.NewRouteContext(), m, path) {
 			w.Header().Add("Allow", m)
+			if m == http.MethodGet {
+				w.Header().Add("Allow", http.MethodHead)
+			}
 		}
 	}
 	handlers.WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -152,7 +162,11 @@ func (s *Server) setupRoutes() {
 	for _, mw := range hlogChain(s.config.Logger) {
 		r.Use(mw)
 	}
+	r.Use(securityHeaders)
+	r.Use(allowedHostsMiddleware(s.config.AllowedHosts, s.base))
 	r.Use(sameOriginMiddleware(s.base.Path("/api/")))
+	r.Use(middleware.Compress(gzipLevel, compressibleTypes...))
+	r.Use(headAsGet)
 
 	r.Get("/healthz", healthz)
 	if s.base == "" {
@@ -176,14 +190,14 @@ func (s *Server) appRoutes(r chi.Router) {
 	r.Get("/static/htmx.min.js", staticAsset("application/javascript; charset=utf-8", templates.HtmxJS(), templates.AssetVersion("htmx.min.js")))
 
 	// HTML pages
-	r.Get("/", s.handlers.Dashboard)
-	r.Get("/inventories", s.handlers.InventoriesPage)
-	r.Get("/browse", s.handlers.BrowsePage)
-	r.Get("/compare", s.handlers.ComparePage)
-	r.Get("/help", s.handlers.HelpPage)
-	// /stats redirects to /browse so old bookmarks still resolve.
-	r.Get("/stats", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, s.base.Path("/browse"), http.StatusMovedPermanently)
+	r.NotFound(s.handlers.NotFoundPage)
+	r.Group(func(r chi.Router) {
+		r.Use(recoverer(s.handlers.InternalErrorPage))
+		r.Get("/", s.handlers.Dashboard)
+		r.Get("/inventories", s.handlers.InventoriesPage)
+		r.Get("/browse", s.handlers.BrowsePage)
+		r.Get("/compare", s.handlers.ComparePage)
+		r.Get("/help", s.handlers.HelpPage)
 	})
 
 	// HTMX partials. Mutating partial routes return updated row HTML so
@@ -207,7 +221,7 @@ func (s *Server) appRoutes(r chi.Router) {
 
 	// API routes
 	r.Route("/api", func(r chi.Router) {
-		r.Use(apiRecoverer)
+		r.Use(recoverer(apiInternalError))
 		r.NotFound(apiNotFound)
 		r.MethodNotAllowed(apiMethodNotAllowed)
 

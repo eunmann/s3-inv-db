@@ -83,6 +83,10 @@ type RuntimeOptions struct {
 	// entries determine the client IP. Empty: the TCP peer is the client.
 	TrustedProxies []netip.Prefix
 
+	// AllowedHosts are the host names (appconfig.ParseHosts) requests may
+	// name in Host. Empty: any.
+	AllowedHosts []string
+
 	// BasePath is the URL prefix the server is served under; see
 	// Config.BasePath.
 	BasePath string
@@ -195,6 +199,7 @@ func Bootstrap(ctx context.Context, opts RuntimeOptions) (*Server, func(), error
 		LevelCacheBytes:          opts.LevelCacheBytes,
 		ManagedConfigs:           managedConfigs(opts.InventoryConfigs),
 		TrustedProxies:           opts.TrustedProxies,
+		AllowedHosts:             opts.AllowedHosts,
 		BasePath:                 opts.BasePath,
 	})
 	if err != nil {

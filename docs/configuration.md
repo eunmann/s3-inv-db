@@ -25,6 +25,7 @@ durations or `base_path`; those fail at server start).
   "discovery_refresh_interval": "1m",
   "level_cache": "64MiB",
   "trusted_proxies": ["10.0.0.0/8"],
+  "allowed_hosts": ["inventory.example.com"],
   "inventories": [
     {"source": "prod-bucket", "name": "daily-inventory", "auto_load": true, "retention_count": 5}
   ]
@@ -48,6 +49,7 @@ durations or `base_path`; those fail at server start).
 | `query_batch_max` | `--query-batch-max` | `1000` | Most prefixes in one batch stats request. |
 | `level_cache` | `--level-cache` | `64MiB` | Memory for the full order of levels with 4096+ children, so paging through them reads only the page. `0` turns it off. |
 | `trusted_proxies` | `--trusted-proxies` | none | CIDRs or IPs whose `X-Forwarded-For` is believed; otherwise the client IP is the TCP peer. |
+| `allowed_hosts` | `--allowed-hosts` | any | Host names or IPs, without ports, that requests may be addressed to. Any other `Host` gets a 421, which stops a web page from reaching the server through a name it controls (DNS rebinding). `/healthz` answers whatever the host. |
 | `base_path` | `--base-path` | empty (the root) | URL prefix every route is served under, for a reverse proxy that serves the server at a sub-path, e.g. `/admin/inventory`. `/` plus segments of letters, digits, `-`, `.`, `_` and `~`, with no trailing `/`; any other value refuses to start. `/healthz` also answers at the root. See [operations](operations.md#behind-a-reverse-proxy). |
 | `price_table` | `--price-table` | built-in us-east-1 | JSON price table for cost estimates (server and `query`). |
 | `build_event_log` | `--event-log` (`build`) | off | `s3-inv-db build` appends its events here as JSON lines. |

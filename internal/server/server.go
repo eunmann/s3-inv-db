@@ -79,6 +79,10 @@ type Config struct {
 	// entries determine the client IP. Empty: the TCP peer is the client.
 	TrustedProxies []netip.Prefix
 
+	// AllowedHosts are the host names (appconfig.ParseHosts) requests may
+	// name in Host. Empty: any.
+	AllowedHosts []string
+
 	// BasePath is the URL prefix every route is served under, such as
 	// "/admin/inventory" behind a reverse proxy; "" serves at the root.
 	// /healthz also answers at the root. New refuses a value

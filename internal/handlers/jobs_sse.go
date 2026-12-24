@@ -169,6 +169,11 @@ type syncedEvent struct {
 // always delivered. A reader that falls too far behind is disconnected:
 // the browser reconnects and resynchronises from the connect snapshot.
 func (h *Handlers) JobsStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "text/event-stream")
+
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		WriteJSONError(w, http.StatusInternalServerError, "streaming not supported")

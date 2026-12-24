@@ -241,13 +241,41 @@ func (h *Handlers) renderHTMLStatus(w http.ResponseWriter, r *http.Request, stat
 	var buf bytes.Buffer
 	if err := h.renderer.Render(&buf, name, data); err != nil {
 		zerolog.Ctx(r.Context()).Error().Err(err).Msg(logMsg)
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
+		h.InternalErrorPage(w, r)
 
 		return
 	}
 	setHTMLHeaders(w)
 	w.WriteHeader(status)
 	_, _ = buf.WriteTo(w)
+}
+
+// NotFoundPage answers a path no route serves.
+func (h *Handlers) NotFoundPage(w http.ResponseWriter, r *http.Request) {
+	h.errorPage(w, r, http.StatusNotFound, "Page not found", "Nothing is served at this address.")
+}
+
+// InternalErrorPage answers a page that failed to render.
+func (h *Handlers) InternalErrorPage(w http.ResponseWriter, r *http.Request) {
+	h.errorPage(w, r, http.StatusInternalServerError, "Something went wrong", "The server failed to build this page. Its log says why.")
+}
+
+// errorPage is a page with the site's navigation for a browser opening
+// an address, and one line of text for htmx and other clients.
+func (h *Handlers) errorPage(w http.ResponseWriter, r *http.Request, status int, title, text string) {
+	if r.Header.Get("Hx-Request") == "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
+		var buf bytes.Buffer
+		err := h.renderer.Render(&buf, "error.html", struct{ Title, Text string }{title, text})
+		if err == nil {
+			setHTMLHeaders(w)
+			w.WriteHeader(status)
+			_, _ = buf.WriteTo(w)
+
+			return
+		}
+		zerolog.Ctx(r.Context()).Error().Err(err).Msg("render error page")
+	}
+	http.Error(w, title+". "+text, status)
 }
 
 // renderHTMLPartial is renderHTML for partial templates (htmx fragments).

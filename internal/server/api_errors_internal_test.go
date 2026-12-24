@@ -11,14 +11,14 @@ import (
 // TestAPIRecoverer_AnswersJSON: a panic in an /api handler is a JSON
 // 500, and http.ErrAbortHandler still aborts the response.
 func TestAPIRecoverer_AnswersJSON(t *testing.T) {
-	h := apiRecoverer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+	h := recoverer(apiInternalError)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/x", http.NoBody))
 	if w.Code != http.StatusInternalServerError || strings.TrimSpace(w.Body.String()) != `{"error":"internal server error"}` {
 		t.Errorf("panic answered %d %q, want a JSON 500", w.Code, w.Body.String())
 	}
 
-	abort := apiRecoverer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	abort := recoverer(apiInternalError)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
 	defer func() {
 		rvr := recover()
 		if err, ok := rvr.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
@@ -53,7 +53,7 @@ func TestAPIErrors_RouterAndMiddlewareAnswerJSON(t *testing.T) {
 			{http.MethodGet, "/api/nope", "", http.StatusNotFound, `{"error":"no such API route"}`, ""},
 			{http.MethodGet, "/api", "", http.StatusNotFound, `{"error":"no such API route"}`, ""},
 			{http.MethodGet, "/api/jobs/j1/cancel", "", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`, "POST"},
-			{http.MethodPut, "/api/inventories/x", "", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`, "GET, DELETE"},
+			{http.MethodPut, "/api/inventories/x", "", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`, "GET, HEAD, DELETE"},
 			{http.MethodPost, "/api/inventories/x/pin", "https://evil.example", http.StatusForbidden, `{"error":"cross-origin request rejected"}`, ""},
 		} {
 			w := serve(tc.method, tc.path, tc.origin)
