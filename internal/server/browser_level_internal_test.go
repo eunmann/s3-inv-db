@@ -211,3 +211,20 @@ func TestBrowser_ComparePickersStayAPair(t *testing.T) {
 		t.Errorf("no From: To is %q, want every run offered", got)
 	}
 }
+
+// A large level's page asks for the row of its direct objects by itself.
+func TestBrowser_LargeLevelShowsDirectObjects(t *testing.T) {
+	u := newUIServer(t)
+	objects := map[string]uint64{"top": 5 << 30}
+	for i := range inventory.LevelCacheMinChildren {
+		objects[fmt.Sprintf("p%d/x", i)] = 1
+	}
+	u.src.addRun(runNew, objects)
+	u.load(runNew)
+	tb := newTab(t)
+	tb.open(u.url + browseURL)
+	tb.wait(`document.querySelector('tr[data-direct]:not([hidden])')?.innerText.includes('Objects directly at this level')`)
+	if n := eval[int](tb, `document.querySelectorAll('tr[data-direct]').length`); n != 1 {
+		t.Errorf("%d direct rows, want 1", n)
+	}
+}

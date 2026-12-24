@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,5 +160,31 @@ func TestNotifications_OnlyWhileAutoLoadRuns(t *testing.T) {
 		if got := parseHTMLFragment(t, w.Body.String()).Find("li").Length(); got != want {
 			t.Errorf("server auto-load %v, configuration's %v: %d issues, want %d", tc.server, tc.config, got, want)
 		}
+	}
+}
+
+// Every configuration's poll fails in the same second when S3 is down.
+func TestNotifications_SameTimeKeepsOneOrder(t *testing.T) {
+	h := newWiredHandlers(t, nil, handlers.WithAutoLoad(true))
+	at := time.Now().Truncate(time.Second)
+	want := []string{"src/a", "src/b", "src/c", "src/d", "src/e", "src/f"}
+	for _, id := range want {
+		cfg := inventory.Config{Source: "src", Name: strings.TrimPrefix(id, "src/"), AutoLoad: true, LastPollError: "boom", LastPolledAt: at}
+		if err := h.ConfigStoreForTest().Upsert(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := httptest.NewRecorder()
+	h.NotificationsAPI(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/notifications", http.NoBody))
+	var resp client.NotificationsResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(want))
+	for _, n := range resp.Notifications {
+		got = append(got, n.Target)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
 	}
 }

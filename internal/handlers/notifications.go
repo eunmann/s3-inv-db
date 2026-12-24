@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/eunmann/s3-inv-db/client"
@@ -48,7 +50,9 @@ func (h *Handlers) collectNotifications(ctx context.Context) []client.Notificati
 			At:      info.LastAutoLoadFailedAt,
 		})
 	}
-	slices.SortFunc(out, func(a, b client.Notification) int { return b.At.Compare(a.At) })
+	slices.SortFunc(out, func(a, b client.Notification) int {
+		return cmp.Or(b.At.Compare(a.At), strings.Compare(a.Target, b.Target))
+	})
 
 	return out
 }

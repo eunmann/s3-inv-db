@@ -11,6 +11,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/eunmann/s3-inv-db/client"
+	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
 	"github.com/eunmann/s3-inv-db/pkg/pricing"
@@ -179,8 +180,11 @@ func TestBrowse_DirectObjectsCompleteTheLevel(t *testing.T) {
 
 		return resp
 	}
-	level := get(url.Values{"inventory_id": {id}, "prefix": {"p/"}})
-	sum := level.Direct
+	level := get(url.Values{"inventory_id": {id}, "prefix": {"p/"}, "direct": {"true"}})
+	if level.Direct == nil {
+		t.Fatal("no direct objects")
+	}
+	sum := *level.Direct
 	for _, c := range level.Children {
 		sum.ObjectCount += c.ObjectCount
 		sum.TotalBytes += c.TotalBytes
@@ -188,7 +192,7 @@ func TestBrowse_DirectObjectsCompleteTheLevel(t *testing.T) {
 	}
 	want := client.DirectObjects{ObjectCount: level.Stats.ObjectCount, TotalBytes: level.Stats.TotalBytes, MonthlyCostMicrodollars: level.Stats.CostEstimate.TotalMicrodollars}
 	if level.Direct.ObjectCount != 1 || sum != want {
-		t.Errorf("direct %+v and the children add up to %+v, want %+v", level.Direct, sum, want)
+		t.Errorf("direct %+v and the children add up to %+v, want %+v", *level.Direct, sum, want)
 	}
 
 	for _, page := range []string{"1", "2"} {
@@ -201,5 +205,41 @@ func TestBrowse_DirectObjectsCompleteTheLevel(t *testing.T) {
 		if got := strings.TrimSpace(visibleText(rows.First().Find("td").Eq(2))); got != "10.0%" {
 			t.Errorf("page %s: direct share = %q, want 10.0%%", page, got)
 		}
+	}
+}
+
+// TestBrowse_LargeLevelLoadsDirectObjectsApart: a level's page doesn't
+// read every child for the row of its direct objects; the row comes from
+// its own request.
+func TestBrowse_LargeLevelLoadsDirectObjectsApart(t *testing.T) {
+	const id = "src/inv/2026-01-01T00-00Z"
+	objs := make([]costObj, 0, inventory.LevelCacheMinChildren+1)
+	objs = append(objs, costObj{"p/x", 1 * gib, tiers.StandardIA})
+	for i := range inventory.LevelCacheMinChildren {
+		objs = append(objs, costObj{fmt.Sprintf("p/c%04d/x", i), 1, tiers.Standard})
+	}
+	h := newWiredHandlers(t, loadCostIndex(t, id, objs))
+	w := httptest.NewRecorder()
+	h.BrowsePage(w, newHXRequest(t, http.MethodGet, "/browse?"+url.Values{"inventory_id": {id}, "prefix": {"p/"}}.Encode()))
+	loader := parseHTMLFragment(t, w.Body.String()).Find("tr[data-direct]")
+	href, _ := loader.Attr("hx-get")
+	if loader.Length() != 1 || !strings.HasPrefix(href, "/partials/browse/direct?") {
+		t.Fatalf("%d loaders asking %q", loader.Length(), href)
+	}
+	direct := func(target string) *goquery.Selection {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.BrowseDirectPartial(w, newHXRequest(t, http.MethodGet, target))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", target, w.Code, w.Body)
+		}
+
+		return parseHTMLFragment(t, "<table>"+w.Body.String()+"</table>").Find("tr")
+	}
+	if row := direct(href); row.Length() != 1 || !strings.Contains(row.Text(), "Objects directly at this level") || !strings.Contains(row.Text(), "1.0") {
+		t.Errorf("row = %q", squash(row.Text()))
+	}
+	if rows := direct(strings.Replace(href, "p%2F", "", 1)); rows.Length() != 0 {
+		t.Errorf("%d rows for a level without direct objects", rows.Length())
 	}
 }

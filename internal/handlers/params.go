@@ -49,6 +49,7 @@ const maxFormBodyBytes = 4 * 1024
 // run and its filter, and the mark that the prefix is escaped (see
 // levelQuery.levelForm).
 const (
+	paramInventoryID   = "inventory_id"
 	paramFrom          = "from"
 	paramTo            = "to"
 	paramShowUnchanged = "show_unchanged"

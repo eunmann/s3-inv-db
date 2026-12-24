@@ -70,7 +70,7 @@ const (
 // GetStatsAPI returns stats for a prefix. Inventory_id comes from the
 // query string (legacy / cross-inventory variant).
 func (h *Handlers) GetStatsAPI(w http.ResponseWriter, r *http.Request) {
-	id := inventory.ID(r.URL.Query().Get("inventory_id"))
+	id := inventory.ID(r.URL.Query().Get(paramInventoryID))
 	if id == "" {
 		WriteJSONError(w, http.StatusBadRequest, "inventory_id is required")
 

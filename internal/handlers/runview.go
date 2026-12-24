@@ -118,7 +118,7 @@ func domID(s string) string {
 }
 
 func browseHref(base templates.BasePath, id inventory.ID) string {
-	return base.Path("/browse?") + url.Values{"inventory_id": {string(id)}}.Encode()
+	return base.Path("/browse?") + url.Values{paramInventoryID: {string(id)}}.Encode()
 }
 
 // compareHref compares from with to; an empty to opens Compare with

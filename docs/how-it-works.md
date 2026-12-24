@@ -37,7 +37,7 @@ flowchart LR
    costs a worker about 80 bytes with realistic keys: a 32-byte node
    holding its totals and its one tier, its last segment, its
    hash-table slot and the spill's scratch, plus, for the 5% of
-   prefixes with objects in more than one tier, a 256-byte block of
+   prefixes with objects in more than one tier, a 304-byte block of
    per-tier counts.
 3. **Spill.** An aggregator walks its prefixes in order and writes them
    to a zstd-compressed run file when any of these holds: the

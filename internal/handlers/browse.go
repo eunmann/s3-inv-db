@@ -64,8 +64,9 @@ type BrowseLevel struct {
 	Children      []BrowseChild
 	TierBreakdown []client.TierStats
 	Pagination    BrowsePagination
-	// Direct is the objects directly at the prefix, which no child holds.
-	Direct        BrowseChild
+	// Direct is the objects directly at the prefix, which no child holds;
+	// nil when they weren't read.
+	Direct        *BrowseChild
 	TotalChildren int
 	ObjectCount   uint64
 	TotalBytes    uint64
@@ -86,7 +87,10 @@ type BrowseLevelView struct {
 	Unpriced []string
 	TierRows []BrowseTierRow
 	Rows     []BrowseRow
-	Level    BrowseLevel
+	// DirectURL loads the row of the objects directly at a level too large
+	// to read for it before the page.
+	DirectURL string
+	Level     BrowseLevel
 }
 
 // BrowseRow is one row of the children table: a child prefix or, when
@@ -100,6 +104,7 @@ type BrowseRow struct {
 	ShareH     string
 	ShareWidth string
 	Direct     bool
+	ShowCost   bool
 }
 
 // browseViewOptions bundles the query-string knobs BrowsePage parses so
@@ -114,6 +119,9 @@ type browseViewOptions struct {
 	// typed is set when a person may have typed the prefix, which is
 	// then resolved (see inventory.ResolvePrefix).
 	typed bool
+	// direct reads the objects directly at the prefix; view does when the
+	// level is small.
+	direct, view bool
 }
 
 func parseBrowseOptions(q url.Values) browseViewOptions {
@@ -121,12 +129,13 @@ func parseBrowseOptions(q url.Values) browseViewOptions {
 	pageParams := inventory.NormalizePage(q.Get("page"), q.Get("page_size"))
 
 	return browseViewOptions{
-		inventoryID: inventory.ID(q.Get("inventory_id")),
+		inventoryID: inventory.ID(q.Get(paramInventoryID)),
 		prefix:      typedPrefix(q),
 		sortBy:      sortParams.Col,
 		dir:         sortParams.Dir,
 		page:        pageParams.Page,
 		pageSize:    pageParams.Size,
+		direct:      q.Get("direct") == trueLiteral,
 	}
 }
 
@@ -185,9 +194,17 @@ func (h *Handlers) renderBrowseLevelPartial(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	view, err := h.browseLevelView(opts)
+	if err != nil {
+		h.browseLevelError(w, r, opts, err)
+
+		return
+	}
+	h.renderHTMLPartial(w, r, "browse_level.html", "failed to render browse level", view)
+}
+
+// browseLevelError answers a partial of a level that can't be read.
+func (h *Handlers) browseLevelError(w http.ResponseWriter, r *http.Request, opts browseViewOptions, err error) {
 	switch {
-	case err == nil:
-		h.renderHTMLPartial(w, r, "browse_level.html", "failed to render browse level", view)
 	case errors.Is(err, inventory.ErrNotFound):
 		http.Error(w, "inventory not found", http.StatusNotFound)
 	case errors.Is(err, inventory.ErrNotLoaded):
@@ -201,7 +218,7 @@ func (h *Handlers) renderBrowseLevelPartial(w http.ResponseWriter, r *http.Reque
 // levelQuery is the query of this browse view, for its links under base.
 func (o browseViewOptions) levelQuery(base templates.BasePath) levelQuery {
 	return levelQuery{
-		keep:        url.Values{"inventory_id": {string(o.inventoryID)}},
+		keep:        url.Values{paramInventoryID: {string(o.inventoryID)}},
 		path:        base.Path("/browse"),
 		target:      "#browse-target",
 		form:        "browse-form",
@@ -215,6 +232,7 @@ func (o browseViewOptions) levelQuery(base templates.BasePath) levelQuery {
 
 // browseLevelView reads the level opts asks for and formats it.
 func (h *Handlers) browseLevelView(opts browseViewOptions) (BrowseLevelView, error) {
+	opts.view = true
 	var level BrowseLevel
 	err := h.manager.WithIndex(opts.inventoryID, func(idx *indexread.Index) error {
 		var err error
@@ -241,16 +259,18 @@ func (h *Handlers) browseLevelView(opts browseViewOptions) (BrowseLevelView, err
 	view.TierRows = browseTierRows(level.TierBreakdown, level.CostEstimate, level.TotalBytes)
 
 	view.Rows = make([]BrowseRow, 0, len(level.Children)+1)
-	if level.Direct.ObjectCount > 0 {
-		row := browseRow(&level.Direct, level.TotalBytes)
-		row.Direct = true
-		view.Rows = append(view.Rows, row)
+	switch {
+	case level.NotFound:
+	case level.Direct == nil:
+		view.DirectURL = h.base.Path("/partials/browse/direct?") + url.Values{paramInventoryID: {string(level.InventoryID)}, "prefix": {level.Prefix}}.Encode()
+	case level.Direct.ObjectCount > 0:
+		view.Rows = append(view.Rows, directRow(level.Direct, level.TotalBytes, level.HasTierData))
 	}
 	pageSize := pageSizeParam(opts.pageSize)
 	for i := range level.Children {
 		c := &level.Children[i]
 		row := browseRow(c, level.TotalBytes)
-		row.Name = templates.KeyHTML(c.Segment)
+		row.Name, row.ShowCost = templates.KeyHTML(c.Segment), level.HasTierData
 		if c.HasChildren {
 			row.Href = h.base.BrowseLink(string(level.InventoryID), c.Prefix, pageSize)
 		}
@@ -267,6 +287,14 @@ func browseRow(c *BrowseChild, levelBytes uint64) BrowseRow {
 		Cost:    costLabel(c.MonthlyCostMicrodollars, c.Priced),
 	}
 	row.ShareH, row.ShareWidth = shareOf(c.TotalBytes, levelBytes)
+
+	return row
+}
+
+// directRow is the row of the objects directly at a level.
+func directRow(direct *BrowseChild, levelBytes uint64, showCost bool) BrowseRow {
+	row := browseRow(direct, levelBytes)
+	row.Direct, row.ShowCost = true, showCost
 
 	return row
 }
@@ -386,18 +414,13 @@ func (h *Handlers) buildBrowseLevel(idx *indexread.Index, opts browseViewOptions
 	if err != nil {
 		return BrowseLevel{}, fmt.Errorf("browse children: %w", err)
 	}
-	direct, err := h.levels.DirectObjects(idx, pos)
-	if err != nil {
-		return BrowseLevel{}, fmt.Errorf("browse level: %w", err)
-	}
-	level.Direct = BrowseChild{
-		ObjectCount:             direct.ObjectCount,
-		TotalBytes:              direct.TotalBytes,
-		MonthlyCostMicrodollars: h.prices.MonthlyTotal(direct.Tiers),
-		Priced:                  h.prices.Priced(direct.Tiers),
-	}
 	level.TotalChildren = page.Total
 	level.Pagination = page.Pagination
+	if opts.direct || opts.view && page.Total < inventory.LevelCacheMinChildren {
+		if level.Direct, err = h.browseDirect(idx, pos); err != nil {
+			return BrowseLevel{}, err
+		}
+	}
 	level.Children = make([]BrowseChild, 0, len(page.Positions))
 	var tiers []indexread.TierBreakdown
 	for _, p := range page.Positions {
@@ -405,6 +428,47 @@ func (h *Handlers) buildBrowseLevel(idx *indexread.Index, opts browseViewOptions
 	}
 
 	return level, nil
+}
+
+// browseDirect is the objects directly at the prefix at pos. It reads
+// every child, once for a large level.
+func (h *Handlers) browseDirect(idx *indexread.Index, pos uint64) (*BrowseChild, error) {
+	direct, err := h.levels.DirectObjects(idx, pos)
+	if err != nil {
+		return nil, fmt.Errorf("browse direct objects: %w", err)
+	}
+
+	return &BrowseChild{
+		ObjectCount:             direct.ObjectCount,
+		TotalBytes:              direct.TotalBytes,
+		MonthlyCostMicrodollars: h.prices.MonthlyTotal(direct.Tiers),
+		Priced:                  h.prices.Priced(direct.Tiers),
+	}, nil
+}
+
+// BrowseDirectPartial renders the row of the objects directly at a large
+// level, which its page asks for on its own; nothing when there are none.
+func (h *Handlers) BrowseDirectPartial(w http.ResponseWriter, r *http.Request) {
+	opts := parseBrowseOptions(r.URL.Query())
+	rows := []BrowseRow{}
+	err := h.manager.WithIndex(opts.inventoryID, func(idx *indexread.Index) error {
+		pos, ok := idx.Lookup(opts.prefix)
+		if !ok {
+			return nil
+		}
+		direct, err := h.browseDirect(idx, pos)
+		if err == nil && direct.ObjectCount > 0 {
+			rows = append(rows, directRow(direct, idx.Stats(pos).TotalBytes, idx.HasTierData()))
+		}
+
+		return err
+	})
+	if err != nil {
+		h.browseLevelError(w, r, opts, err)
+
+		return
+	}
+	h.renderHTMLPartial(w, r, "browse_rows.html", "failed to render direct objects", rows)
 }
 
 // browseChild builds the row for one child; only rows on the visible
@@ -429,7 +493,8 @@ func (h *Handlers) browseChild(idx *indexread.Index, p uint64, parent string, ti
 
 // BrowseLevelAPI returns the same data the Browse page renders, in
 // JSON form. Accepts the same query parameters as the page: inventory_id,
-// prefix, sort, dir, page, page_size. Returns 400 on missing inventory_id,
+// prefix, sort, dir, page, page_size, and direct=true for the objects in
+// no child. Returns 400 on missing inventory_id,
 // 404 when the inventory isn't registered, 409 when not loaded.
 func (h *Handlers) BrowseLevelAPI(w http.ResponseWriter, r *http.Request) {
 	opts := parseBrowseOptions(r.URL.Query())
@@ -467,13 +532,11 @@ func (h *Handlers) BrowseLevelAPI(w http.ResponseWriter, r *http.Request) {
 			TierBreakdown:  level.TierBreakdown,
 			CostEstimate:   level.CostEstimate,
 		},
-		Direct: client.DirectObjects{
-			ObjectCount:             level.Direct.ObjectCount,
-			TotalBytes:              level.Direct.TotalBytes,
-			MonthlyCostMicrodollars: level.Direct.MonthlyCostMicrodollars,
-		},
 		Breadcrumbs: breadcrumbsJSON(inventory.Breadcrumbs(level.Prefix)),
 		Pagination:  paginationFromBrowse(level.Pagination, level.TotalChildren),
+	}
+	if d := level.Direct; d != nil {
+		resp.Direct = &client.DirectObjects{ObjectCount: d.ObjectCount, TotalBytes: d.TotalBytes, MonthlyCostMicrodollars: d.MonthlyCostMicrodollars}
 	}
 	resp.Children = make([]client.BrowseChild, 0, len(level.Children))
 	for i := range level.Children {

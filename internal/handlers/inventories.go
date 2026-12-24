@@ -120,9 +120,6 @@ func (h *Handlers) groupDiscoveredForAPI(_ *http.Request, views []inventory.Merg
 			if !info.LoadedAt.IsZero() {
 				run.LoadedAt = info.LoadedAt.UTC().Format(time.RFC3339)
 			}
-			// Prefer Info.IndexBytes (cached at load time) over an
-			// on-the-fly cache dir walk: per-row CacheSizeBytes used to
-			// dominate page latency on slow filesystems.
 			run.CacheBytes = int64(info.IndexBytes)
 		}
 		out[idx].Runs = append(out[idx].Runs, run)

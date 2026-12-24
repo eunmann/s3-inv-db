@@ -15,8 +15,8 @@ Every route below is under `base_path`, which is empty unless set:
 with `base_path` `/admin/inventory`, the dashboard is
 `/admin/inventory/` and the job stream
 `/admin/inventory/api/jobs/stream`. `/healthz` also answers at the
-root. Links, redirects (`Location`) and htmx headers (`HX-Push-Url`,
-`HX-Replace-Url`) carry the prefix; scripts read it from the page's
+root. Links, redirects (`Location`) and the htmx header
+`HX-Replace-Url` carry the prefix; scripts read it from the page's
 `<meta name="base-path">`.
 
 ### HTML pages
@@ -47,6 +47,7 @@ refreshes what shows the run.
 | `/partials/discovered/{src}/{id}/{run}/load` | POST | Submits an async build job: 202, or 204 when the run is already loaded or building. After a failed or cancelled build it is the next attempt |
 | `/partials/discovered/{src}/{id}/{run}/unload` | POST | Unload and delete the index: 204 |
 | `/partials/discovered/{src}/{id}/{run}/pin` | POST | Set the pin (`pinned=true\|false`): 204 |
+| `/partials/browse/direct?inventory_id=&prefix=` | GET | The row of the objects in no child, which a level of 4096+ children loads after the page |
 | `/partials/notifications` | GET | Failure-aggregation banner; the layout polls this every 30s |
 
 ### JSON APIs
@@ -72,7 +73,7 @@ Read-only:
 | `GET /api/discovered` | List discovered inventories (when discovery configured). `gone` marks a loaded run that is no longer in S3, `discovery_error` what S3 couldn't list or read |
 | `GET /api/stats?inventory_id=&prefix=` | Stats for one prefix in one inventory. `no_storage_class` is set, here and in every stats answer, when the inventory has no StorageClass column: there are no tiers and no cost |
 | `GET /api/configurations` | Inventory configurations grouped by `<src>/<inv>` with their runs; `gone` and `discovery_error` as in `/api/discovered` |
-| `GET /api/browse?inventory_id=&prefix=&sort=&dir=&page=&page_size=` | Browse one prefix in one run; `sort` is `size`, `objects`, `cost` or `segment` (default `size`, `desc`). `direct` is the objects in no child |
+| `GET /api/browse?inventory_id=&prefix=&sort=&dir=&page=&page_size=&direct=` | Browse one prefix in one run; `sort` is `size`, `objects`, `cost` or `segment` (default `size`, `desc`). `direct=true` adds `direct`, the objects in no child, which reads every child |
 | `GET /api/compare?from=&to=&prefix=&sort=&dir=&page=&page_size=&show_unchanged=` | Compare two runs at one prefix (includes PUT API one-time costs). `direct_from` and `direct_to` are the objects in no child |
 | `GET /api/disk-budget` | Tracker counters: cap, used, reserved, available, headroom |
 | `GET /api/notifications` | Aggregated poll-failure + auto-load-failure list; each has the raw `message` and a one-sentence `summary` |

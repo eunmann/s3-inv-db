@@ -204,6 +204,7 @@ func (s *Server) appRoutes(r chi.Router) {
 	// then refreshes the runs it shows. The Browse page
 	// itself content-negotiates via the HX-Request header rather than
 	// living at a separate /partials/ URL.
+	r.Get("/partials/browse/direct", s.handlers.BrowseDirectPartial)
 	r.Get("/partials/notifications", s.handlers.NotificationsPartial)
 	// Discovery-dependent partials. The group-scoped middleware
 	// short-circuits with 503 when neither --s3-source nor
@@ -253,7 +254,7 @@ func (s *Server) appRoutes(r chi.Router) {
 		r.Get("/notifications", s.handlers.NotificationsAPI)
 
 		// Discovery — read-only listing. Mutating operations live on
-		// the /partials/discovered/* routes and return HTML directly.
+		// the /partials/discovered/* routes and answer without a body.
 		r.Get("/discovered", s.handlers.ListDiscoveredAPI)
 
 		// Stats queries — instrumented so dashboards see request rate

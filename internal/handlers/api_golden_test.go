@@ -141,7 +141,7 @@ func TestAPI_JSONMatchesGolden(t *testing.T) {
 			contentType: "application/json", body: `{"prefixes":[]}`,
 		},
 		{handler: h.BrowseLevelAPI, method: http.MethodGet, target: "/api/browse?inventory_id=" + q(newer) + "&sort=cost"},
-		{handler: h.BrowseLevelAPI, method: http.MethodGet, target: "/api/browse?inventory_id=" + q(newer) + "&prefix=a%2F&page_size=1"},
+		{handler: h.BrowseLevelAPI, method: http.MethodGet, target: "/api/browse?inventory_id=" + q(newer) + "&prefix=a%2F&page_size=1&direct=true"},
 		{handler: h.BrowseLevelAPI, method: http.MethodGet, target: "/api/browse?inventory_id=" + q(newer) + "&prefix=zzz%2F"},
 		{handler: h.BrowseLevelAPI, method: http.MethodGet, target: "/api/browse"},
 		{handler: h.CompareLevelAPI, method: http.MethodGet, target: "/api/compare?from=" + q(older) + "&to=" + q(newer) + "&show_unchanged=true"},

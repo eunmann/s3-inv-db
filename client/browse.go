@@ -17,11 +17,17 @@ type BrowseQuery struct {
 	Dir         string
 	Page        int
 	PageSize    int
+	// Direct asks for the objects in none of the prefix's children, which
+	// reads every child.
+	Direct bool
 }
 
 func (q BrowseQuery) values() url.Values {
 	v := url.Values{queryInventoryID: {q.InventoryID}, queryPrefix: {q.Prefix}}
 	setSortAndPage(v, q.Sort, q.Dir, q.Page, q.PageSize)
+	if q.Direct {
+		v.Set("direct", "true")
+	}
 
 	return v
 }
@@ -29,17 +35,17 @@ func (q BrowseQuery) values() url.Values {
 // BrowseResponse is a prefix in one run and one page of its children.
 type BrowseResponse struct {
 	Stats BrowseStats `json:"stats"`
-	// Direct is the objects directly at the prefix; with every child they
-	// add up to Stats.
-	Direct        DirectObjects `json:"direct"`
-	InventoryID   string        `json:"inventory_id"`
-	Prefix        string        `json:"prefix"`
-	Sort          string        `json:"sort"`
-	Dir           string        `json:"dir"`
-	Breadcrumbs   []Breadcrumb  `json:"breadcrumbs"`
-	Children      []BrowseChild `json:"children"`
-	Pagination    Pagination    `json:"pagination"`
-	TotalChildren int           `json:"total_children"`
+	// Direct is set when BrowseQuery.Direct is; with every child the
+	// objects add up to Stats.
+	Direct        *DirectObjects `json:"direct,omitempty"`
+	InventoryID   string         `json:"inventory_id"`
+	Prefix        string         `json:"prefix"`
+	Sort          string         `json:"sort"`
+	Dir           string         `json:"dir"`
+	Breadcrumbs   []Breadcrumb   `json:"breadcrumbs"`
+	Children      []BrowseChild  `json:"children"`
+	Pagination    Pagination     `json:"pagination"`
+	TotalChildren int            `json:"total_children"`
 	// NotFound is set when the run has no such prefix.
 	NotFound bool `json:"not_found,omitempty"`
 }
