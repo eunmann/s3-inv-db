@@ -151,9 +151,25 @@ jobs:
       - name: Unit-test coverage floor
         run: make cover-check
 
+  # The runner image ships Chrome.
+  browser:
+    name: Browser tests
+    needs: changes
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.code == 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: UI tests in headless Chrome
+        run: make test-browser
+
   gate:
     name: Gate
-    needs: [changes, lint, build, test]
+    needs: [changes, lint, build, test, browser]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

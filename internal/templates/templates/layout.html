@@ -35,12 +35,13 @@
     <script src="{{assetURL "htmx.min.js"}}"></script>
     <script src="{{assetURL "live.js"}}" defer></script>
     <script>
-        // Prefix-input sync for browse + compare: after an in-page htmx
-        // swap the address bar updates but the prefix input doesn't.
-        // Re-read the URL so the user can edit from where they landed.
-        document.addEventListener('htmx:afterSettle', function (event) {
+        // After a level swap in Browse or Compare: bring the new level into
+        // view if it starts above the viewport (in afterSwap, before the
+        // browser paints), and copy the address bar's prefix to the input.
+        document.addEventListener('htmx:afterSwap', function (event) {
             if (!event.target) return;
             if (event.target.id !== 'browse-target' && event.target.id !== 'compare-target') return;
+            if (event.target.getBoundingClientRect().top < 0) event.target.scrollIntoView({ block: 'start' });
             var el = document.getElementById('prefix');
             if (!el) return;
             el.value = new URLSearchParams(window.location.search).get('prefix') || '';

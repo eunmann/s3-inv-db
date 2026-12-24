@@ -52,6 +52,7 @@ Open `http://localhost:8080` for the HTMX UI.
 
 ```bash
 make test-unit    # host: go test ./... — no Docker, no network
+make test-browser # UI tests in headless Chrome (or set CHROME_PATH)
 make test         # full suite, including S3 integration tests, in Docker
 make test-race    # same with -race
 ```
