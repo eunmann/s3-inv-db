@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -135,6 +136,10 @@ func openParquet(t *testing.T, rows any) *s3inventory.ParquetReader {
 		err = parquet.WriteFile(path, v)
 	case []nullableRecord:
 		err = parquet.WriteFile(path, v)
+	case []optionalLatestRecord:
+		err = parquet.WriteFile(path, v)
+	case []textLatestRecord:
+		err = parquet.WriteFile(path, v)
 	}
 	if err != nil {
 		t.Fatalf("write parquet: %v", err)
@@ -243,5 +248,90 @@ func TestParquetReader_CountsNullKeysAndSizes(t *testing.T) {
 	want := s3inventory.Anomalies{MissingKeys: 1, BadSizes: 1}
 	if got := r.Anomalies(); got != want {
 		t.Errorf("Anomalies() = %+v, want %+v", got, want)
+	}
+}
+
+// optionalLatestRecord writes is_latest as null when nil.
+type optionalLatestRecord struct {
+	Key      string `parquet:"key"`
+	Size     int64  `parquet:"size"`
+	IsLatest *bool  `parquet:"is_latest,optional"`
+}
+
+// textLatestRecord writes is_latest as text.
+type textLatestRecord struct {
+	Key       string `parquet:"key"`
+	Size      int64  `parquet:"size"`
+	IsLatest  string `parquet:"is_latest"`
+	VersionID string `parquet:"version_id"`
+}
+
+// TestNoncurrentVersions: IsLatest marks noncurrent versions in both
+// formats, however it is written; a value that doesn't say is an anomaly,
+// not a current object passed off as exact.
+func TestNoncurrentVersions(t *testing.T) {
+	yes, no := true, false
+	csvLatest := func(cells ...string) s3inventory.Reader {
+		records := make([][]string, 0, len(cells))
+		for i, c := range cells {
+			records = append(records, []string{"k" + strconv.Itoa(i), "1", c})
+		}
+
+		return mustCSVReader(t, bytes.NewReader(csvBytes(t, records)), s3inventory.CSVReaderConfig{
+			KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), IsLatestCol: s3inventory.ColumnAt(2),
+		})
+	}
+	for name, tc := range map[string]struct {
+		reader s3inventory.Reader
+		want   []bool
+		bad    uint64
+	}{
+		"csv":              {csvLatest("true", "false", "TRUE", " False "), []bool{false, true, false, true}, 0},
+		"csv, unreadable":  {csvLatest("", "0", "false"), []bool{false, false, true}, 2},
+		"parquet":          {openParquet(t, []versionedRecord{{Key: "a", Size: 1, IsLatest: true}, {Key: "b", Size: 1}}), []bool{false, true}, 0},
+		"parquet, null":    {openParquet(t, []optionalLatestRecord{{Key: "a", IsLatest: &yes}, {Key: "b"}, {Key: "c", IsLatest: &no}}), []bool{false, false, true}, 1},
+		"parquet, as text": {openParquet(t, []textLatestRecord{{Key: "a", IsLatest: "true"}, {Key: "b", IsLatest: "false"}, {Key: "c", IsLatest: "?"}}), []bool{false, true, false}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []bool
+			for _, row := range readAllRows(t, tc.reader) {
+				got = append(got, row.Noncurrent)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("noncurrent = %v, want %v", got, tc.want)
+			}
+			if a := tc.reader.Anomalies(); a != (s3inventory.Anomalies{BadIsLatest: tc.bad}) {
+				t.Errorf("anomalies = %s, want %d bad IsLatest", a, tc.bad)
+			}
+			if c := tc.reader.Columns(); !c.AllVersions || !c.IsLatest || c.StorageClass {
+				t.Errorf("columns = %+v, want all versions with IsLatest and no class", c)
+			}
+		})
+	}
+}
+
+// TestShortRowWithoutIsLatest: a CSV row that ends before IsLatest
+// doesn't say either.
+func TestShortRowWithoutIsLatest(t *testing.T) {
+	r := mustCSVReader(t, strings.NewReader("k,1\n"), s3inventory.CSVReaderConfig{
+		KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), IsLatestCol: s3inventory.ColumnAt(5),
+	})
+	if rows := readAllRows(t, r); len(rows) != 1 || rows[0].Noncurrent || r.Anomalies().BadIsLatest != 1 {
+		t.Errorf("rows %+v, anomalies %s", rows, r.Anomalies())
+	}
+}
+
+// TestColumnsOfACurrentInventory: without a version column nothing
+// claims to list versions.
+func TestColumnsOfACurrentInventory(t *testing.T) {
+	r := openParquet(t, []S3InventoryRecord{{Key: "a", Size: 1}})
+	if c := r.Columns(); c.AllVersions || c.IsLatest || !c.StorageClass {
+		t.Errorf("columns = %+v", c)
+	}
+	csvReader := mustCSVReader(t, strings.NewReader(""), s3inventory.CSVReaderConfig{
+		KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), VersionIDCol: s3inventory.ColumnAt(2),
+	})
+	if c := csvReader.Columns(); c != (s3inventory.Columns{AllVersions: true}) {
+		t.Errorf("columns with only VersionId = %+v", c)
 	}
 }

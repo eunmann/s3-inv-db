@@ -61,6 +61,7 @@ type IndexBuilder struct {
 	declaredTiers []tiers.ID
 	resolvedTiers []tiers.ID
 	omitTiers     bool
+	source        *format.Source
 	outDir        string
 	tempDir       string
 	stack         []stackEntry
@@ -148,9 +149,14 @@ func (b *IndexBuilder) SetPresentTiers(present []tiers.ID) error {
 	return nil
 }
 
+// SetSource records what the index is built from in its manifest. Call it
+// before Finalize.
+func (b *IndexBuilder) SetSource(s format.Source) { b.source = &s }
+
 // OmitTiers builds an index without tier data: the source doesn't say
-// which storage class an object is in. Must be called before the first
-// Add. It wins over SetPresentTiers.
+// which storage class an object is in, so every object must be in
+// STANDARD. Noncurrent versions, when SetPresentTiers declares any, keep
+// a slot of their own. Must be called before the first Add.
 func (b *IndexBuilder) OmitTiers() { b.omitTiers = true }
 
 // startTierPlan starts the tier plan at the first Add, resolving the
@@ -161,9 +167,14 @@ func (b *IndexBuilder) startTierPlan() error {
 		present = tiers.AllTierIDs()
 	}
 	if b.omitTiers {
-		// Every object counts in one tier, whose stats are the prefix's
-		// totals, so nothing is stored; no manifest names it.
+		// Every object counts in one tier. With no noncurrent versions its
+		// stats are the prefix's totals, so nothing is stored; no manifest
+		// names it.
+		old := slices.ContainsFunc(present, tiers.ID.IsNoncurrent)
 		present = []tiers.ID{tiers.Standard}
+		if old {
+			present = append(present, tiers.Noncurrent(tiers.Standard))
+		}
 	}
 	plan, err := format.NewTierStatsPlan(present)
 	if err != nil {
@@ -181,7 +192,7 @@ func (b *IndexBuilder) startTierPlan() error {
 func (b *IndexBuilder) planRow(e *spoolEntry, slots []uint64) ([]uint64, error) {
 	r, depth := &e.rec, e.depth
 	start := len(slots)
-	mask, slots, err := b.tierPlan.Add(&e.tierCounts, &e.tierBytes, r.count, r.bytes, slots)
+	mask, slots, err := b.tierPlan.Add(&e.tierCounts, &e.tierBytes, e.old, r.count, r.bytes, slots)
 	if err != nil {
 		return slots, fmt.Errorf("prefix segment %q at depth %d: tier stats: %w", e.name, depth, err)
 	}
@@ -335,7 +346,7 @@ func (b *IndexBuilder) Add(row *PrefixRow) error {
 	e.keyHash, e.fp = b.mphfBuilder.KeyHashes(row.Prefix)
 	e.local = b.levelRows[depth]
 	e.name = append(e.name[:0], name...)
-	e.tierCounts, e.tierBytes = row.TierCounts, row.TierBytes
+	e.tierCounts, e.tierBytes, e.old = row.TierCounts, row.TierBytes, row.Old
 	if err := b.spool.commit(); err != nil {
 		return err
 	}
@@ -505,7 +516,7 @@ func (b *IndexBuilder) FinalizeWithContext(ctx context.Context) error {
 
 	log.Debug().Msg("index builder: writing manifest")
 
-	reread, err := format.WriteManifest(b.outDir, b.posCount, b.maxDepth, b.checksums, b.stepProgress)
+	reread, err := format.WriteManifest(b.outDir, b.posCount, b.maxDepth, b.source, b.checksums, b.stepProgress)
 	if err != nil {
 		return fmt.Errorf("write manifest: %w", err)
 	}
@@ -859,13 +870,14 @@ func (b *IndexBuilder) finishMPHF(ctx context.Context, h *format.MPHFBuild, star
 
 // writeTierManifest writes the tier manifest listing the resolved
 // present tiers, in the same slot order the row writer used. Skipped
-// for an empty index (no rows, no tier writer) and with OmitTiers, matching the reader's
-// "no manifest → empty tier reader" contract.
+// for an empty index (no rows, no tier writer) and with OmitTiers unless
+// it has noncurrent versions, matching the reader's "no manifest → empty
+// tier reader" contract.
 func (b *IndexBuilder) writeTierManifest() error {
-	if b.posCount == 0 || len(b.resolvedTiers) == 0 || b.omitTiers {
+	if b.posCount == 0 || len(b.resolvedTiers) == 0 || (b.omitTiers && len(b.resolvedTiers) == 1) {
 		return nil
 	}
-	data, err := tiers.EncodeManifest(b.resolvedTiers)
+	data, err := tiers.EncodeManifest(b.resolvedTiers, b.omitTiers)
 	if err != nil {
 		return fmt.Errorf("write tier manifest: %w", err)
 	}

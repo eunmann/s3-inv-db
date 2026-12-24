@@ -21,7 +21,7 @@ import (
 // scanNode is a prefix as a direct scan of the objects gives it.
 type scanNode struct {
 	stats indexread.Stats
-	tiers map[tiers.ID]indexread.Stats
+	tiers map[tiers.ID]indexread.Stats // by slot, noncurrent apart
 	kids  map[string]bool
 }
 
@@ -260,7 +260,10 @@ var spaceShapes = map[string]func(rng *rand.Rand, run int) []testObject{
 // randomTree is n objects in directories of up to depth levels, each
 // level one of fan names; a later run drops some and renames others.
 func randomTree(rng *rand.Rand, n, depth, fan, run int, size func() uint64) []testObject {
-	ids := []tiers.ID{tiers.Standard, tiers.StandardIA, tiers.GlacierFR, tiers.DeepArchive}
+	ids := []tiers.ID{
+		tiers.Standard, tiers.StandardIA, tiers.GlacierFR, tiers.DeepArchive,
+		tiers.Noncurrent(tiers.Standard), tiers.Noncurrent(tiers.StandardIA),
+	}
 	out := make([]testObject, 0, n)
 	for i := range n {
 		var key strings.Builder
@@ -315,8 +318,14 @@ func samplePrefixes(rng *rand.Rand, n int, scans ...scan) []string {
 func tierList(m map[tiers.ID]indexread.Stats) []indexread.TierBreakdown {
 	var out []indexread.TierBreakdown
 	for _, info := range tiers.AllTiers() {
-		if s, ok := m[info.ID]; ok {
-			out = append(out, indexread.TierBreakdown{TierID: info.ID, TierName: info.Name, ObjectCount: s.ObjectCount, Bytes: s.TotalBytes})
+		s, ok := m[info.ID]
+		old, okOld := m[tiers.Noncurrent(info.ID)]
+		if ok || okOld {
+			out = append(out, indexread.TierBreakdown{
+				TierID: info.ID, TierName: info.Name,
+				ObjectCount: s.ObjectCount + old.ObjectCount, Bytes: s.TotalBytes + old.TotalBytes,
+				NoncurrentCount: old.ObjectCount, NoncurrentBytes: old.TotalBytes,
+			})
 		}
 	}
 

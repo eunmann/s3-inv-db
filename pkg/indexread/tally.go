@@ -7,8 +7,12 @@ import "github.com/eunmann/s3-inv-db/pkg/tiers"
 type ownTally struct {
 	held, ceded Stats
 	classes     []TierBreakdown // the prefix's
-	cededTiers  *[tiers.NumTiers]Stats
+	cededTiers  *[tiers.NumTiers]classStats
 }
+
+// classStats is a storage class's objects and, among them, its
+// noncurrent versions.
+type classStats struct{ all, old Stats }
 
 // hold gives the tally its prefix's stats; classes is copied.
 func (t *ownTally) hold(s Stats, classes []TierBreakdown) {
@@ -21,12 +25,14 @@ func (t *ownTally) cede(s Stats, classes []TierBreakdown) {
 	t.ceded.ObjectCount += s.ObjectCount
 	t.ceded.TotalBytes += s.TotalBytes
 	if t.cededTiers == nil && len(classes) > 0 {
-		t.cededTiers = new([tiers.NumTiers]Stats)
+		t.cededTiers = new([tiers.NumTiers]classStats)
 	}
 	for _, tb := range classes {
 		c := &t.cededTiers[tb.TierID]
-		c.ObjectCount += tb.ObjectCount
-		c.TotalBytes += tb.Bytes
+		c.all.ObjectCount += tb.ObjectCount
+		c.all.TotalBytes += tb.Bytes
+		c.old.ObjectCount += tb.NoncurrentCount
+		c.old.TotalBytes += tb.NoncurrentBytes
 	}
 }
 
@@ -42,13 +48,14 @@ func (t *ownTally) valid() bool {
 	left := *t.cededTiers
 	for _, tb := range t.classes {
 		c := &left[tb.TierID]
-		if c.ObjectCount > tb.ObjectCount || c.TotalBytes > tb.Bytes {
+		if c.all.ObjectCount > tb.ObjectCount || c.all.TotalBytes > tb.Bytes ||
+			c.old.ObjectCount > tb.NoncurrentCount || c.old.TotalBytes > tb.NoncurrentBytes {
 			return false
 		}
-		*c = Stats{}
+		*c = classStats{}
 	}
 
-	return left == [tiers.NumTiers]Stats{}
+	return left == [tiers.NumTiers]classStats{}
 }
 
 // stats is what the prefix holds itself; the tally must be valid, as
@@ -69,8 +76,10 @@ func (t *ownTally) tiers() []TierBreakdown {
 	var out []TierBreakdown
 	for _, tb := range t.classes {
 		c := t.cededTiers[tb.TierID]
-		tb.ObjectCount -= c.ObjectCount
-		tb.Bytes -= c.TotalBytes
+		tb.ObjectCount -= c.all.ObjectCount
+		tb.Bytes -= c.all.TotalBytes
+		tb.NoncurrentCount -= c.old.ObjectCount
+		tb.NoncurrentBytes -= c.old.TotalBytes
 		if tb.ObjectCount != 0 || tb.Bytes != 0 {
 			out = append(out, tb)
 		}

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/binary"
 	"fmt"
-	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -272,7 +271,7 @@ func TestAggregatorAdversarialOrdersAreExact(t *testing.T) {
 						}
 					}
 					drain()
-					if want := referenceAggregate(seq, maxDepth); !maps.Equal(want, got) {
+					if want := referenceAggregate(seq, maxDepth); !sameRows(want, got) {
 						t.Fatalf("%s maxDepth=%d segmentEvery=%d drainEvery=%d (-reference +aggregator):\n%s",
 							name, maxDepth, segmentEvery, drainEvery, gocmp.Diff(want, got))
 					}
@@ -303,6 +302,12 @@ func checkAggregatorAccounting(t *testing.T, agg *Aggregator) {
 				t.Fatalf("node %d has tier block %d of %d, node %d's too: %v", i, n.tiers, agg.blocksUsed, owner, ok)
 			}
 			blockOwner[n.tiers] = uint32(i)
+			if old := agg.block(n.tiers).old; old != 0 {
+				if owner, ok := blockOwner[old]; ok || int(old) > agg.blocksUsed {
+					t.Fatalf("node %d has noncurrent tier block %d of %d, node %d's too: %v", i, old, agg.blocksUsed, owner, ok)
+				}
+				blockOwner[old] = uint32(i)
+			}
 		}
 		if agg.parent(uint32(i)) == deadNode {
 			continue
@@ -310,8 +315,14 @@ func checkAggregatorAccounting(t *testing.T, agg *Aggregator) {
 		if b := agg.nodeBlock(n); b != nil {
 			var count, size uint64
 			for tier := range MaxTiers {
-				count += b.counts[tier]
-				size += b.bytes[tier]
+				count += b.Counts[tier]
+				size += b.Bytes[tier]
+			}
+			if old := agg.oldStats(b); old != nil {
+				for tier := range MaxTiers {
+					count += old.Counts[tier]
+					size += old.Bytes[tier]
+				}
 			}
 			if count != n.count || size != n.bytes {
 				t.Fatalf("node %d has %d objects, %d bytes; its tiers add up to %d, %d", i, n.count, n.bytes, count, size)
@@ -426,7 +437,7 @@ func TestAggregatorDrainProperty(t *testing.T) {
 							}
 						}
 						drain()
-						if want := referenceAggregate(order, maxDepth); !maps.Equal(want, got) {
+						if want := referenceAggregate(order, maxDepth); !sameRows(want, got) {
 							t.Fatalf("seed=%d %s segmentEvery=%d maxDepth=%d drainEvery=%d (-reference +aggregator):\n%s",
 								seed, name, segmentEvery, maxDepth, drainEvery, gocmp.Diff(want, got))
 						}

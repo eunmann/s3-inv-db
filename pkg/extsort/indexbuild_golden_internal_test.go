@@ -21,6 +21,11 @@ import (
 // These digests were taken at format version 17; a test failing here means the change altered the
 // on-disk format, which takes a Version bump.
 
+// goldenVersioned are two classes and their noncurrent versions.
+var goldenVersioned = []tiers.ID{
+	tiers.Standard, tiers.GlacierIR, tiers.Noncurrent(tiers.Standard), tiers.Noncurrent(tiers.GlacierIR),
+}
+
 // goldenTierRows is a root and its tree of rows, in key order, each with
 // data in each of the given tiers with probability p: rows with no tier,
 // one or many, counts and bytes of every width, empty objects and,
@@ -40,9 +45,7 @@ func goldenTierRows(ids []tiers.ID, p float64, seed uint64) []*PrefixRow {
 				c = 0
 				b++
 			}
-			row.TierCounts[id], row.TierBytes[id] = c, b
-			row.Count += c
-			row.TotalBytes += b
+			addTierStats(row, id, c, b)
 		}
 
 		return row
@@ -121,6 +124,16 @@ func TestIndexFilesMatchGolden(t *testing.T) {
 		{
 			name: "tiers=1", declared: []tiers.ID{tiers.Outposts}, ids: []tiers.ID{tiers.Outposts}, p: 0.7,
 			digest: "b0507befa9ff8e57a30d7891921ef94e62cee8b5ddb659f725b31593bc9d52ad",
+		},
+		{
+			name: "noncurrent/multi", declared: goldenVersioned, ids: goldenVersioned, p: 0.15,
+			files:  []string{format.TierMultiFile, format.TierMultiOffsetsFile, format.TierMultiRowsFile},
+			digest: "36d3e5ab2daef0f3cc7c54df743f4f88f98362041f3f1f66dc10230dacc91e68",
+		},
+		{
+			name: "noncurrent/dense", declared: goldenVersioned, ids: goldenVersioned, p: 0.95,
+			files:  []string{format.TierDenseFile},
+			digest: "1106228725bbc0bb36b8487ac84dc06ea9d9e061329cc8043fa9bc3422893760",
 		},
 	}
 	// The rows replay on one goroutine, and in chunks of 64 rows on four.

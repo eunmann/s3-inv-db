@@ -74,7 +74,7 @@ type Aggregator struct {
 	// keys and tier blocks: EstimatedMemoryUsage adds the node table and
 	// the walk's scratch.
 	bytes    int64
-	tierMask uint32
+	tierMask uint64
 }
 
 // aggNode is a prefix's statistics and where its key is. Count and bytes
@@ -94,8 +94,8 @@ type aggNode struct {
 	tier   tiers.ID
 }
 
-// tierMask's 32 bits hold a bit per tier.
-const _ uint8 = 32 - uint8(tiers.NumTiers)
+// tierMask's 64 bits hold a bit per tier, current and noncurrent.
+const _ uint8 = 64 - uint8(tiers.NumSlots)
 
 const (
 	noNode   = math.MaxUint32
@@ -156,9 +156,10 @@ func NewAggregator(initialCapacity, maxDepth int) *Aggregator {
 
 // AddObject adds an object's statistics to all its prefix ancestors.
 // The key should be the full S3 object key (e.g., "data/2024/01/file.csv").
-// The caller must spill once Full reports true.
+// TierID is the object's class, or for a noncurrent version of one
+// tiers.Noncurrent of it. The caller must spill once Full reports true.
 func (a *Aggregator) AddObject(key string, size uint64, tierID tiers.ID) {
-	a.tierMask |= uint32(1) << tierID
+	a.tierMask |= uint64(1) << tierID
 	last := unsafe.String(unsafe.SliceData(a.lastKey), len(a.lastKey))
 	shared := sharedPrefixLen(key, last)
 	ordered := a.inOrder()
@@ -223,8 +224,12 @@ func (a *Aggregator) addTier(n *aggNode, t tiers.ID, count, size uint64) {
 		a.promote(n)
 	}
 	b := a.block(n.tiers)
-	b.counts[t] += count
-	b.bytes[t] += size
+	if t.IsNoncurrent() {
+		b = a.oldBlock(b)
+		t = t.Class()
+	}
+	b.Counts[t] += count
+	b.Bytes[t] += size
 	n.count += count
 	n.bytes += size
 }
@@ -232,6 +237,19 @@ func (a *Aggregator) addTier(n *aggNode, t tiers.ID, count, size uint64) {
 // promote gives node n a tier block holding its totals in its one tier,
 // so they stay the block's sums.
 func (a *Aggregator) promote(n *aggNode) {
+	ref, b := a.newBlock()
+	n.tiers = ref
+	t := n.tier
+	if t.IsNoncurrent() {
+		b = a.oldBlock(b)
+		t = t.Class()
+	}
+	b.Counts[t], b.Bytes[t] = n.count, n.bytes
+}
+
+// newBlock returns the next tier block, empty, and the reference that
+// names it.
+func (a *Aggregator) newBlock() (uint32, *tierBlock) {
 	slab, i := a.blocksUsed/tierBlockSlabLen, a.blocksUsed%tierBlockSlabLen
 	if slab == len(a.blocks) {
 		a.blocks = append(a.blocks, make([]tierBlock, tierBlockSlabLen))
@@ -240,8 +258,18 @@ func (a *Aggregator) promote(n *aggNode) {
 	a.bytes += tierBlockBytes
 	b := &a.blocks[slab][i]
 	*b = tierBlock{}
-	b.counts[n.tier], b.bytes[n.tier] = n.count, n.bytes
-	n.tiers = uint32(a.blocksUsed)
+
+	return uint32(a.blocksUsed), b
+}
+
+// oldBlock returns the block of b's noncurrent versions, giving it one
+// on first use.
+func (a *Aggregator) oldBlock(b *tierBlock) *tierBlock {
+	if b.old == 0 {
+		b.old, _ = a.newBlock()
+	}
+
+	return a.block(b.old)
 }
 
 // mergeNode adds src's objects to dst.
@@ -252,9 +280,17 @@ func (a *Aggregator) mergeNode(dst, src *aggNode) {
 		return
 	}
 	b := a.block(src.tiers)
+	a.addStats(dst, 0, &b.Stats)
+	if b.old != 0 {
+		a.addStats(dst, tiers.NumTiers, &a.block(b.old).Stats)
+	}
+}
+
+// addStats adds the objects of s, whose tiers' IDs start at base, to dst.
+func (a *Aggregator) addStats(dst *aggNode, base tiers.ID, s *tiers.Stats) {
 	for t := range MaxTiers {
-		if b.counts[t]|b.bytes[t] != 0 {
-			a.addTier(dst, tiers.ID(t), b.counts[t], b.bytes[t])
+		if s.Counts[t]|s.Bytes[t] != 0 {
+			a.addTier(dst, base+tiers.ID(t), s.Counts[t], s.Bytes[t])
 		}
 	}
 }
@@ -277,6 +313,16 @@ func (a *Aggregator) nodeBlock(n *aggNode) *tierBlock {
 	}
 
 	return a.block(n.tiers)
+}
+
+// oldStats returns the noncurrent stats of a node's block, or nil when
+// it has none.
+func (a *Aggregator) oldStats(b *tierBlock) *tiers.Stats {
+	if b == nil || b.old == 0 {
+		return nil
+	}
+
+	return &a.block(b.old).Stats
 }
 
 // rootEntry returns the root's path entry: the main tree's, created on
@@ -473,16 +519,16 @@ func (a *Aggregator) mapSegment() {
 // data for. Bit i is set when an object in tier i was added. It is
 // accumulated across flushes (Drain does not reset it) so a worker's
 // mask reflects its whole lifetime.
-func (a *Aggregator) TierMask() uint32 { return a.tierMask }
+func (a *Aggregator) TierMask() uint64 { return a.tierMask }
 
 // PresentTiers returns the tier IDs this aggregator has seen, ascending.
 func (a *Aggregator) PresentTiers() []tiers.ID { return tierIDsFromMask(a.tierMask) }
 
 // tierIDsFromMask expands a tier bitmask to an ascending slice of IDs.
-func tierIDsFromMask(mask uint32) []tiers.ID {
-	ids := make([]tiers.ID, 0, tiers.NumTiers)
-	for id := range tiers.NumTiers {
-		if mask&(uint32(1)<<id) != 0 {
+func tierIDsFromMask(mask uint64) []tiers.ID {
+	ids := make([]tiers.ID, 0, tiers.NumSlots)
+	for id := range tiers.NumSlots {
+		if mask&(uint64(1)<<id) != 0 {
 			ids = append(ids, id)
 		}
 	}
@@ -694,7 +740,9 @@ func (a *Aggregator) encodeNode(e *runEncoder, i uint32) error {
 	n := a.node(i)
 	shared := a.prefix.next(n.depth, a.segment(n))
 
-	return e.writeNode(shared, a.prefix.cur[shared:], n.depth, n.count, n.bytes, n.tier, a.nodeBlock(n))
+	b := a.nodeBlock(n)
+
+	return e.writeNode(shared, a.prefix.cur[shared:], n.depth, n.count, n.bytes, n.tier, b, a.oldStats(b))
 }
 
 // mergeRuns merges the runs into rows, adding up a prefix in several,
@@ -969,7 +1017,14 @@ func (c *aggCursor) readNext(row *PrefixRow) (int, error) {
 	}
 	*row = PrefixRow{Prefix: prefix, Count: n.count, TotalBytes: n.bytes, Depth: n.depth}
 	if b := c.a.nodeBlock(n); b != nil {
-		row.TierCounts, row.TierBytes = b.counts, b.bytes
+		row.TierCounts, row.TierBytes = b.Counts, b.Bytes
+		if old := c.a.oldStats(b); old != nil {
+			row.Old = c.arena.stats()
+			*row.Old = *old
+		}
+	} else if n.tier.IsNoncurrent() {
+		row.Old = c.arena.stats()
+		row.Old.Counts[n.tier.Class()], row.Old.Bytes[n.tier.Class()] = n.count, n.bytes
 	} else {
 		row.TierCounts[n.tier], row.TierBytes[n.tier] = n.count, n.bytes
 	}

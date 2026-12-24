@@ -137,12 +137,12 @@ func (e *runEncoder) writeEncoded(shared int, suffix string, row *PrefixRow) err
 // with totals count and bytes in tier or in block (see appendNodeStats).
 // Suffix is copied. A later write front-codes against no prefix, which
 // reads back the same.
-func (e *runEncoder) writeNode(shared int, suffix []byte, depth uint16, count, bytes uint64, tier tiers.ID, block *tierBlock) error {
+func (e *runEncoder) writeNode(shared int, suffix []byte, depth uint16, count, bytes uint64, tier tiers.ID, block *tierBlock, old *tiers.Stats) error {
 	start := len(e.buf)
 	e.buf = binary.AppendUvarint(e.buf, uint64(shared))
 	e.buf = binary.AppendUvarint(e.buf, uint64(len(suffix)))
 	e.buf = append(e.buf, suffix...)
-	e.buf = appendNodeStats(e.buf, depth, count, bytes, tier, block)
+	e.buf = appendNodeStats(e.buf, depth, count, bytes, tier, block, old)
 	e.prev = ""
 
 	return e.wrote(start)

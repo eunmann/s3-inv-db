@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
 // mergeTestTokens are the bytes keys are built from: both ends of the
@@ -26,9 +28,7 @@ var mergeTestStems = []string{"", "", "bucket/", "bucket/logs/2024/", "xxxxxxxxx
 // alone, as in a real run, and its stats on seed.
 func mergeTestRow(prefix string, seed uint64) PrefixRow {
 	row := PrefixRow{Prefix: prefix, Depth: uint16(len(prefix) % 9)}
-	t := int(seed % uint64(MaxTiers))
-	row.TierCounts[t], row.TierBytes[t] = seed%1000+1, seed*4099
-	row.Count, row.TotalBytes = row.TierCounts[t], row.TierBytes[t]
+	addTierStats(&row, tiers.ID(seed%uint64(tiers.NumSlots)), seed%1000+1, seed*4099)
 
 	return row
 }
@@ -293,7 +293,7 @@ var mergeDrains = []struct {
 func checkMerge(t *testing.T, runs [][]PrefixRow, rng *rand.Rand) {
 	t.Helper()
 	want := scanMerge(runs)
-	if got := heapMerge(runs); !slices.Equal(got, want) {
+	if got := heapMerge(runs); !slices.EqualFunc(got, want, sameRow) {
 		t.Fatalf("heap merge differs from the scan: %s", firstRowDiff(got, want))
 	}
 	for _, src := range []struct {
@@ -309,7 +309,7 @@ func checkMerge(t *testing.T, runs [][]PrefixRow, rng *rand.Rand) {
 			if err != nil {
 				t.Fatalf("%s/%s: merge: %v", src.name, m.name, err)
 			}
-			if !slices.Equal(got, want) {
+			if !slices.EqualFunc(got, want, sameRow) {
 				t.Fatalf("%s/%s: merge differs from the scan and the heap merge: %s", src.name, m.name, firstRowDiff(got, want))
 			}
 		}
@@ -319,7 +319,7 @@ func checkMerge(t *testing.T, runs [][]PrefixRow, rng *rand.Rand) {
 // firstRowDiff describes where got and want first differ.
 func firstRowDiff(got, want []PrefixRow) string {
 	for i := range min(len(got), len(want)) {
-		if got[i] != want[i] {
+		if !sameRow(got[i], want[i]) {
 			return fmt.Sprintf("row %d: got %q %+v, want %q %+v", i, got[i].Prefix, got[i], want[i].Prefix, want[i])
 		}
 	}
@@ -358,7 +358,7 @@ func TestMergeIteratorExhaustive(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: keys %q, combination %#x: %v", m.name, c.keys, combo, err)
 				}
-				if !slices.Equal(got, want) {
+				if !slices.EqualFunc(got, want, sameRow) {
 					t.Fatalf("%s: keys %q, combination %#x: %s", m.name, c.keys, combo, firstRowDiff(got, want))
 				}
 			}

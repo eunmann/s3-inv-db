@@ -40,12 +40,18 @@ type RowIterator interface {
 // PrefixRow is the primary unit passed through the external sort.
 // Field order is tuned for alignment (Depth at the end avoids 6 bytes
 // of inter-field padding at billion-row scale). Tier index i ↔ tiers.ID(i).
+//
+// Old is the noncurrent versions by class, nil for none; TierCounts and
+// TierBytes are then the current objects', and the totals cover both.
+// Whoever hands a row on no longer changes its Old, so a copy of the row
+// may share it.
 type PrefixRow struct {
 	Prefix     string
 	Count      uint64
 	TotalBytes uint64
 	TierCounts [MaxTiers]uint64
 	TierBytes  [MaxTiers]uint64
+	Old        *tiers.Stats
 	Depth      uint16
 }
 
@@ -66,6 +72,18 @@ func (r *PrefixRow) Merge(other *PrefixRow) {
 	for i := range r.TierBytes {
 		r.TierBytes[i] += other.TierBytes[i]
 	}
+	if other.Old == nil {
+		return
+	}
+	// A new block: another row may share either's.
+	sum := *other.Old
+	if r.Old != nil {
+		for i := range sum.Counts {
+			sum.Counts[i] += r.Old.Counts[i]
+			sum.Bytes[i] += r.Old.Bytes[i]
+		}
+	}
+	r.Old = &sum
 }
 
 // A run record is the row in varints, its prefix front-coded against the
@@ -76,7 +94,8 @@ func (r *PrefixRow) Merge(other *PrefixRow) {
 //	suffix    suffixLen bytes
 //	depth     uvarint
 //	tierMask  uvarint  bit t set for each tier with a count or bytes;
-//	                   runRecordTotals set if the totals follow
+//	                   runRecordTotals set if the totals follow; above
+//	                   it, a bit for each tier with noncurrent versions
 //	per set tier, ascending: count uvarint, bytes uvarint
 //	[count uvarint, bytes uvarint]  only with runRecordTotals
 //
@@ -88,6 +107,13 @@ func (r *PrefixRow) Merge(other *PrefixRow) {
 // runRecordTotals is the tier-mask flag of a record that stores its
 // totals: the bit above the tier bits.
 const runRecordTotals = 1 << MaxTiers
+
+// runRecordOldShift is the tier-mask bit of tier 0's noncurrent
+// versions, so a record without any is as long as if there were none.
+const runRecordOldShift = MaxTiers + 1
+
+// runRecordTierBits are the mask's tier bits, current and noncurrent.
+const runRecordTierBits = (1<<MaxTiers - 1) | (1<<MaxTiers-1)<<runRecordOldShift
 
 // errRunRecordCorrupt means a run record cannot be decoded.
 var errRunRecordCorrupt = errors.New("corrupt run record")
@@ -122,6 +148,13 @@ func appendRunRecordStats(dst []byte, row *PrefixRow) []byte {
 			mask |= 1 << t
 		}
 	}
+	if row.Old != nil {
+		for t := range MaxTiers {
+			count += row.Old.Counts[t]
+			bytes += row.Old.Bytes[t]
+		}
+		mask |= oldMask(row.Old)
+	}
 	explicit := count != row.Count || bytes != row.TotalBytes
 	if explicit {
 		mask |= runRecordTotals
@@ -134,6 +167,9 @@ func appendRunRecordStats(dst []byte, row *PrefixRow) []byte {
 			dst = binary.AppendUvarint(dst, row.TierBytes[t])
 		}
 	}
+	if row.Old != nil {
+		dst = appendOldStats(dst, row.Old)
+	}
 	if explicit {
 		dst = binary.AppendUvarint(dst, row.Count)
 		dst = binary.AppendUvarint(dst, row.TotalBytes)
@@ -142,37 +178,78 @@ func appendRunRecordStats(dst []byte, row *PrefixRow) []byte {
 	return dst
 }
 
+// oldMask is the tier-mask bits of noncurrent versions.
+func oldMask(old *tiers.Stats) uint64 {
+	var mask uint64
+	for t := range MaxTiers {
+		if old.Counts[t]|old.Bytes[t] != 0 {
+			mask |= 1 << (runRecordOldShift + t)
+		}
+	}
+
+	return mask
+}
+
+// appendOldStats appends the stats oldMask has bits for.
+func appendOldStats(dst []byte, old *tiers.Stats) []byte {
+	for t := range MaxTiers {
+		if old.Counts[t]|old.Bytes[t] != 0 {
+			dst = binary.AppendUvarint(dst, old.Counts[t])
+			dst = binary.AppendUvarint(dst, old.Bytes[t])
+		}
+	}
+
+	return dst
+}
+
 // tierBlock is an aggregator node's count and bytes by tier, kept only
-// for a node with objects in more than one tier.
+// for a node with objects in more than one tier or both current and
+// noncurrent.
 type tierBlock struct {
-	counts, bytes [MaxTiers]uint64
+	tiers.Stats
+
+	// old is the block holding the noncurrent versions, as aggNode.tiers
+	// names it: 0 for none.
+	old uint32
 }
 
 // appendNodeStats appends what appendRunRecordStats appends for a row at
 // depth whose totals are count and bytes and are its tiers' sums: all in
-// tier when block is nil, otherwise spread as block holds them.
-func appendNodeStats(dst []byte, depth uint16, count, bytes uint64, tier tiers.ID, block *tierBlock) []byte {
+// tier when block is nil, otherwise spread as block, and old for the
+// noncurrent versions, hold them.
+func appendNodeStats(dst []byte, depth uint16, count, bytes uint64, tier tiers.ID, block *tierBlock, old *tiers.Stats) []byte {
 	dst = binary.AppendUvarint(dst, uint64(depth))
 	if block == nil {
 		if count|bytes == 0 {
 			return binary.AppendUvarint(dst, 0)
 		}
-		dst = binary.AppendUvarint(dst, uint64(1)<<tier)
+		bit := int(tier.Class())
+		if tier.IsNoncurrent() {
+			bit += runRecordOldShift
+		}
+		dst = binary.AppendUvarint(dst, uint64(1)<<bit)
 		dst = binary.AppendUvarint(dst, count)
 
 		return binary.AppendUvarint(dst, bytes)
 	}
 	var mask uint64
 	for t := range MaxTiers {
-		if block.counts[t]|block.bytes[t] != 0 {
+		if block.Counts[t]|block.Bytes[t] != 0 {
 			mask |= 1 << t
 		}
 	}
+	current := mask
+	if old != nil {
+		mask |= oldMask(old)
+	}
 	dst = binary.AppendUvarint(dst, mask)
-	for m := mask; m != 0; m &= m - 1 {
+	for m := current; m != 0; m &= m - 1 {
 		t := bits.TrailingZeros64(m)
-		dst = binary.AppendUvarint(dst, block.counts[t])
-		dst = binary.AppendUvarint(dst, block.bytes[t])
+		dst = binary.AppendUvarint(dst, block.Counts[t])
+		dst = binary.AppendUvarint(dst, block.Bytes[t])
+	}
+	if old != nil {
+		dst = appendOldStats(dst, old)
 	}
 
 	return dst
@@ -307,7 +384,7 @@ func decodeRunRecord(b []byte, prev string, arena *prefixArena, row *PrefixRow) 
 		return decodedRecord{}, fmt.Errorf("%w: depth %d", errRunRecordCorrupt, depth)
 	}
 	row.Depth = uint16(depth)
-	if mask&^(1<<MaxTiers-1|runRecordTotals) != 0 {
+	if mask&^(runRecordTierBits|runRecordTotals) != 0 {
 		return decodedRecord{}, fmt.Errorf("%w: tier mask %#x", errRunRecordCorrupt, mask)
 	}
 	for m := mask & (1<<MaxTiers - 1); m != 0; m &= m - 1 {
@@ -315,6 +392,15 @@ func decodeRunRecord(b []byte, prev string, arena *prefixArena, row *PrefixRow) 
 		row.TierCounts[t], row.TierBytes[t] = c.uvarint(), c.uvarint()
 		row.Count += row.TierCounts[t]
 		row.TotalBytes += row.TierBytes[t]
+	}
+	if m := mask >> runRecordOldShift; m != 0 {
+		row.Old = arena.stats()
+		for ; m != 0; m &= m - 1 {
+			t := bits.TrailingZeros64(m)
+			row.Old.Counts[t], row.Old.Bytes[t] = c.uvarint(), c.uvarint()
+			row.Count += row.Old.Counts[t]
+			row.TotalBytes += row.Old.Bytes[t]
+		}
 	}
 	if mask&runRecordTotals != 0 {
 		row.Count, row.TotalBytes = c.uvarint(), c.uvarint()
@@ -370,9 +456,26 @@ func (c *recordCursor) check(what string) error {
 // prefixArena carves prefix strings from shared chunks, one allocation
 // per chunk instead of one per row. Bytes handed out are never written
 // again, and a chunk lives while any string in it does: the merge and
-// the index builder hold a few rows at a time, so a few chunks.
+// the index builder hold a few rows at a time, so a few chunks. It
+// hands out the rows' noncurrent stats the same way.
 type prefixArena struct {
 	free []byte
+	old  []tiers.Stats
+}
+
+// oldStatsChunk is how many rows' noncurrent stats share an allocation
+// (about 10 KiB).
+const oldStatsChunk = 32
+
+// stats returns a zero stats block no one else holds.
+func (a *prefixArena) stats() *tiers.Stats {
+	if len(a.old) == 0 {
+		a.old = make([]tiers.Stats, oldStatsChunk)
+	}
+	s := &a.old[0]
+	a.old = a.old[1:]
+
+	return s
 }
 
 // prefixArenaChunk is an arena chunk's size; a prefix longer than an
@@ -414,10 +517,19 @@ type keyedRow struct {
 	row    *PrefixRow
 }
 
-// add accumulates one object into the row.
+// add accumulates one object into the row, which owns its Old.
 func (r *PrefixRow) add(size uint64, tierID tiers.ID) {
 	r.Count++
 	r.TotalBytes += size
+	if tierID.IsNoncurrent() {
+		if r.Old == nil {
+			r.Old = new(tiers.Stats)
+		}
+		r.Old.Counts[tierID.Class()]++
+		r.Old.Bytes[tierID.Class()] += size
+
+		return
+	}
 	r.TierCounts[tierID]++
 	r.TierBytes[tierID] += size
 }

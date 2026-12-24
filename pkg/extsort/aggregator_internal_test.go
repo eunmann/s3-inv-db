@@ -2,7 +2,6 @@ package extsort
 
 import (
 	"fmt"
-	"maps"
 	"math"
 	"math/rand/v2"
 	"reflect"
@@ -274,7 +273,7 @@ func TestAggregatorDrainAcrossSlabs(t *testing.T) {
 	}
 	got := map[string]PrefixRow{}
 	mergeRows(got, rows)
-	if want := referenceAggregate(all, 0); !maps.Equal(want, got) {
+	if want := referenceAggregate(all, 0); !sameRows(want, got) {
 		t.Fatalf("drain differs from a direct count:\n%s", gocmp.Diff(want, got))
 	}
 }

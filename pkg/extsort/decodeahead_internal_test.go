@@ -95,7 +95,7 @@ func TestAheadMergeSurfacesReadError(t *testing.T) {
 			if !errors.Is(err, errInjected) {
 				t.Fatalf("err = %v, want errInjected", err)
 			}
-			if !slices.Equal(got, want) {
+			if !slices.EqualFunc(got, want, sameRow) {
 				t.Fatalf("rows before the error: %s", firstRowDiff(got, want))
 			}
 			checkNoGoroutineLeak(t, before)

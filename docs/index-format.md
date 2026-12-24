@@ -431,6 +431,16 @@ ID). The pipeline declares the present tiers (those with data anywhere
 in the inventory) before the first row, so tiers with no data get no
 slot. A builder that declares none records all 19 tiers.
 
+An all-versions inventory with an `IsLatest` column has two slots per
+tier: one for the current objects and, after every tier's, one for the
+noncurrent versions, marked `"noncurrent": true` in `tiers.json`. Each
+gets a slot only when it has data, so an index without noncurrent
+versions stores nothing for them. A reader adds a tier's two slots up
+and reports the noncurrent part beside the sum. In an index of an
+inventory with `IsLatest` but no `StorageClass`, `tiers.json` has
+`"classes_unknown": true` and two slots, current and noncurrent, that
+name no real tier.
+
 Every prefix's per-tier counts and bytes sum exactly to its
 `object_count` and `total_bytes`; the builder checks this for every row
 and fails the build otherwise. So the files store only what the core
@@ -498,7 +508,7 @@ width 0 and reads 1 for a prefix with data.
 
 Only prefixes with two or more tiers store anything. With up to 8
 tiers the core `tier_mask` is the mask (1 byte). Past 8 the mask would
-take 2 or 3 bytes in every row, so `tier_mask` is a 1-byte code instead: 0
+take 2 to 5 bytes in every row, so `tier_mask` is a 1-byte code instead: 0
 for no data, *slot* + 1 for a prefix with one tier, `0xFF` for two or
 more, whose mask is in `tier_multi.mask`:
 
@@ -507,7 +517,7 @@ more, whose mask is in `tier_multi.mask`:
 | `tier_multi.bin` | Header (`Count` = stored slots, `Width` = slot width), slot-width descriptor, then for each such prefix in position order the slots of every tier in its mask except the highest, in slot order |
 | `tier_multi.rows` | Header (`Count` = prefixes), a bit vector with bit *pos* set for each such prefix (little-endian `uint64` words), then a rank directory: for every 8 words, the set bits before them |
 | `tier_multi.off.u64` | A variable-width array (see above): for the *k*-th such prefix, the index of its first slot in `tier_multi.bin`, plus a trailing sentinel |
-| `tier_multi.mask` | Past 8 tiers only: a 2-byte (3-byte past 16 tiers) array of the *k*-th such prefix's mask |
+| `tier_multi.mask` | Past 8 tiers only: a 2-byte array (a byte more per 8 slots past 16) of the *k*-th such prefix's mask |
 
 To read prefix *pos*: `rank(pos)` (a directory entry plus at most eight
 popcounts) gives *k*; its slots start at `off[k]`, and past 8 tiers its
@@ -537,17 +547,32 @@ the pieces of every file in parallel on every core.
     "tier_stats/tier_multi.bin": {"checksum": "…", "size": 2567019},
     "...": {"checksum": "…", "size": 0}
   },
-  "version": 3,
+  "source": {
+    "bucket": "my-bucket",
+    "scanned_at": "2026-01-01T00:00:00Z",
+    "all_versions": true,
+    "is_latest": true,
+    "storage_class": true,
+    "access_tier": false
+  },
+  "version": 4,
   "node_count": 2374251,
   "max_depth": 7
 }
 ```
 
+`source` is what the index was built from: the inventoried bucket, when
+S3 made the inventory (its manifest's `creationTimestamp`; absent when
+that doesn't say), whether it lists every version, and which optional
+columns every one of its files has. It is what says that a prefix's
+noncurrent part is zero rather than unknown.
+
 `version` is the manifest's own version (`ManifestVersion`), separate
 from the file-header format version.
 
 `tiers.json` lists the tiers that have a slot in the tier-stats rows
-(`id`, `name` and `file` for each), in slot order.
+(`id`, `name` and `file` for each, and `noncurrent` for a slot of
+noncurrent versions), in slot order.
 
 ## Versioning
 

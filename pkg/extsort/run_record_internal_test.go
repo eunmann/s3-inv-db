@@ -44,20 +44,22 @@ func randomSortedRows(rng *rand.Rand, n int) []PrefixRow {
 	for i, p := range prefixes {
 		r := &rows[i]
 		r.Prefix, r.Depth = p, uint16(strings.Count(p, "/"))
-		for t := range MaxTiers {
+		slots := tiers.NumTiers // half the rows have noncurrent versions
+		if rng.IntN(2) == 0 {
+			slots = tiers.NumSlots
+		}
+		for t := range slots {
 			if rng.IntN(3) != 0 {
 				continue
 			}
 			switch rng.IntN(4) {
 			case 0:
-				r.TierCounts[t], r.TierBytes[t] = 1, 0 // zero-byte objects
+				addTierStats(r, t, 1, 0) // zero-byte objects
 			case 1:
-				r.TierCounts[t], r.TierBytes[t] = math.MaxUint64/32, math.MaxUint64/32
+				addTierStats(r, t, math.MaxUint64/64, math.MaxUint64/64)
 			default:
-				r.TierCounts[t], r.TierBytes[t] = rng.Uint64N(1000)+1, rng.Uint64N(1<<40)
+				addTierStats(r, t, rng.Uint64N(1000)+1, rng.Uint64N(1<<40))
 			}
-			r.Count += r.TierCounts[t]
-			r.TotalBytes += r.TierBytes[t]
 		}
 	}
 
@@ -267,7 +269,7 @@ func encodeRunRecords(rows []PrefixRow) runRecordStream {
 // diffRows is cmp.Diff for long row lists, computed only when they
 // differ.
 func diffRows(want, got []PrefixRow) string {
-	if slices.Equal(want, got) {
+	if slices.EqualFunc(want, got, sameRow) {
 		return ""
 	}
 
@@ -440,33 +442,43 @@ func TestRunRecordsTruncated(t *testing.T) {
 // same counts does.
 func FuzzAppendNodeStats(f *testing.F) {
 	f.Add(uint16(0), uint8(0), uint64(1), uint64(0), []byte(nil))
-	f.Add(uint16(3), uint8(MaxTiers-1), uint64(math.MaxUint64), uint64(math.MaxUint64), []byte(nil))
+	f.Add(uint16(3), uint8(tiers.NumSlots-1), uint64(math.MaxUint64), uint64(math.MaxUint64), []byte(nil))
 	f.Add(uint16(1), uint8(2), uint64(0), uint64(0), []byte(nil))
 	f.Add(uint16(2), uint8(0), uint64(9), uint64(4), []byte{0, 1, 5, 1, 0, 0, 7, 3, 200, 15, 255, 255})
+	f.Add(uint16(1), uint8(MaxTiers), uint64(4), uint64(6), []byte(nil))
+	f.Add(uint16(2), uint8(0), uint64(9), uint64(4), []byte{0, 1, 5, byte(tiers.NumTiers), 2, 7, byte(tiers.NumTiers + 3), 3, 200})
 	f.Add(uint16(70), uint8(0), uint64(math.MaxUint64), uint64(63), []byte{3, 0, 0, 3, 1, 0, 3, 255, 255})
 	f.Fuzz(func(t *testing.T, depth uint16, tier uint8, count, size uint64, spread []byte) {
 		row := PrefixRow{Depth: depth}
 		var block *tierBlock
+		var old *tiers.Stats
 		if len(spread) == 0 {
-			tier %= uint8(MaxTiers)
-			row.Count, row.TotalBytes = count, size
-			row.TierCounts[tier], row.TierBytes[tier] = count, size
+			tier %= uint8(tiers.NumSlots)
+			addTierStats(&row, tiers.ID(tier), count, size)
 		} else {
 			// Each triple sets a tier's count and bytes.
 			block = &tierBlock{}
 			for i := 0; i+2 < len(spread); i += 3 {
-				tr := int(spread[i]) % MaxTiers
-				block.counts[tr] = uint64(spread[i+1]) * count
-				block.bytes[tr] = uint64(spread[i+2]) << (size % 57)
+				tr := tiers.ID(spread[i]) % tiers.NumSlots
+				into := &block.Stats
+				if tr.IsNoncurrent() {
+					if old == nil {
+						old = &tiers.Stats{}
+					}
+					into = old
+				}
+				into.Counts[tr.Class()] = uint64(spread[i+1]) * count
+				into.Bytes[tr.Class()] = uint64(spread[i+2]) << (size % 57)
 			}
-			for tr := range MaxTiers {
-				row.TierCounts[tr], row.TierBytes[tr] = block.counts[tr], block.bytes[tr]
-				row.Count += block.counts[tr]
-				row.TotalBytes += block.bytes[tr]
+			for tr := range tiers.NumTiers {
+				addTierStats(&row, tr, block.Counts[tr], block.Bytes[tr])
+				if old != nil {
+					addTierStats(&row, tiers.Noncurrent(tr), old.Counts[tr], old.Bytes[tr])
+				}
 			}
 		}
 		want := appendRunRecordStats(nil, &row)
-		got := appendNodeStats(nil, depth, row.Count, row.TotalBytes, tiers.ID(tier), block)
+		got := appendNodeStats(nil, depth, row.Count, row.TotalBytes, tiers.ID(tier), block, old)
 		if !bytes.Equal(got, want) {
 			t.Fatalf("node stats %x, row stats %x for %+v", got, want, row)
 		}
