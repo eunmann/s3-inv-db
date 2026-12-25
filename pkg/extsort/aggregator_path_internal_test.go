@@ -445,10 +445,13 @@ func checkAggregatorAccounting(t *testing.T, agg *Aggregator) {
 // propertyTestKeys draws keys from segments that stress prefix order:
 // empty ones ("//"), bytes below '/' ('-', '.', ' ', 0x00), a segment
 // that is a byte prefix of its siblings ("a" beside "a-b" and "ab"),
-// multi-byte UTF-8, invalid UTF-8, keys without a slash and the empty
+// siblings that differ only after more than 8 bytes, multi-byte UTF-8, invalid UTF-8, keys without a slash and the empty
 // key.
 func propertyTestKeys(rng *rand.Rand, n int) []string {
-	segs := []string{"", "a", "a-b", "a.b", "ab", "a b", "a\x00", "\x00", "-", "é", "日本", "z\xff", "a/b"}
+	segs := []string{
+		"", "a", "a-b", "a.b", "ab", "a b", "a\x00", "\x00", "-", "é", "日本", "z\xff", "a/b",
+		"part=2026-01-01", "part=2026-01-01-b", "part=2026-01-01\x00", "part=2026-12-01", "part=2026-1",
+	}
 	keys := make([]string, 0, n)
 	for range n {
 		var sb strings.Builder

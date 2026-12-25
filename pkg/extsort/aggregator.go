@@ -1,6 +1,7 @@
 package extsort
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -154,9 +155,10 @@ type aggSegment struct {
 	mapped bool
 }
 
-// aggSibling is a node and its segment, for sorting a node's children.
+// aggSibling is a node and the start of its segment, for sorting a
+// node's children.
 type aggSibling struct {
-	seg string
+	key uint64
 	idx uint32
 }
 
@@ -597,7 +599,7 @@ func (a *Aggregator) EstimatedMemoryUsage() int64 {
 // scratchBytes returns the spill scratch's share of EstimatedMemoryUsage:
 // the walk's counting sort (also mapSegment's graft), its stack and
 // sibling sort, and the prefix it builds. The stack and the sort grow
-// with the most children a node has, up to 28 bytes a node for a flat
+// with the most children a node has, up to 20 bytes a node for a flat
 // bucket, which only a spill finds out: they count from then on.
 func (a *Aggregator) scratchBytes() int64 {
 	const idx = int64(unsafe.Sizeof(uint32(0)))
@@ -974,19 +976,42 @@ func (a *Aggregator) parentRange(lo, hi int) []uint32 {
 	return a.parents[lo/rowSlabLen][off:min(rowSlabLen, off+hi-lo)]
 }
 
-// sortChildren sorts sibling nodes by segment, comparing copies of the
-// segments rather than loading each node per comparison.
+// sortChildren sorts sibling nodes by segment: by the 8 bytes after
+// what all of them start with, and only those that tie by the whole
+// segment, which takes loading both nodes.
 func (a *Aggregator) sortChildren(children []uint32) {
+	first := a.segment(a.node(children[0]))
+	skip := len(first)
+	for _, c := range children[1:] {
+		skip = sharedPrefixLen(first[:skip], a.segment(a.node(c)))
+	}
 	sib := a.siblings[:0]
 	for _, c := range children {
-		sib = append(sib, aggSibling{seg: a.segment(a.node(c)), idx: c})
+		sib = append(sib, aggSibling{key: sortKey(a.segment(a.node(c))[skip:]), idx: c})
 	}
-	slices.SortFunc(sib, func(x, y aggSibling) int { return strings.Compare(x.seg, y.seg) })
+	slices.SortFunc(sib, func(x, y aggSibling) int {
+		if x.key != y.key {
+			return cmp.Compare(x.key, y.key)
+		}
+
+		return strings.Compare(a.segment(a.node(x.idx)), a.segment(a.node(y.idx)))
+	})
 	for k := range sib {
 		children[k] = sib[k].idx
 	}
-	clear(sib)
 	a.siblings = sib
+}
+
+// sortKey is s's first 8 bytes, zeros past its end, as a number that
+// orders as they do.
+func sortKey(s string) uint64 {
+	if len(s) >= 8 {
+		return bits.ReverseBytes64(load64(s, 0))
+	}
+	var b [8]byte
+	copy(b[:], s)
+
+	return binary.BigEndian.Uint64(b[:])
 }
 
 // prefixBuilder builds each prefix of a run from the segments, for nodes
