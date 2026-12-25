@@ -419,13 +419,45 @@ func (c *Catalog) loadInternal(ctx context.Context, id ID, build BuildFunc, pin 
 
 	c.mu.Lock()
 	w, err := c.finishLoadLocked(ctx, id, idx, buildErr, openErr, bytes, loadStartedAt, pin)
+	var unheld []pendingWrite
+	if err == nil && snapshot.AutoLoadFailureCount > 0 {
+		// What broke this run's loads may have broken others'.
+		unheld = c.endBackoffsLocked()
+	}
 	c.mu.Unlock()
 	if w.seq != 0 {
-		// A fresh ctx: ctx may be cancelled, but the outcome must persist.
-		_ = c.persist(context.WithoutCancel(ctx), w)
+		_ = c.persist(ctx, w)
+	}
+	for _, w := range unheld {
+		_ = c.persist(ctx, w)
 	}
 
 	return err
+}
+
+// EndBackoffs lets every run held back by failed auto-loads try again. A
+// run that fails again waits from about where it left off.
+func (c *Catalog) EndBackoffs(ctx context.Context) {
+	c.mu.Lock()
+	unheld := c.endBackoffsLocked()
+	c.mu.Unlock()
+	for _, w := range unheld {
+		_ = c.persist(ctx, w)
+	}
+}
+
+// endBackoffsLocked returns the changes to persist. Caller holds c.mu.
+func (c *Catalog) endBackoffsLocked() []pendingWrite {
+	now := time.Now()
+	var changed []pendingWrite
+	for _, inv := range c.inventories {
+		if inv.info.AutoLoadBackoffUntil.After(now) {
+			inv.info.AutoLoadBackoffUntil = now
+			changed = append(changed, c.stageLocked(inv.info))
+		}
+	}
+
+	return changed
 }
 
 // waitFreed returns once freed is closed; a nil freed is already free.
