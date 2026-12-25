@@ -212,6 +212,17 @@ func TestTierOldPatch(t *testing.T) {
 				t.Fatalf("%d slots: no patch files in %s", len(present), filepath.Dir(cr.mmap.path))
 			}
 			checkBreakdowns(t, present, rows, tr)
+
+			// Without them a sentinel would read as a value.
+			dir := filepath.Dir(tr.old.patch.table.path)
+			for _, name := range []string{TierOldPatchRowsFile, TierOldPatchFile} {
+				if err := os.Remove(filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := openOld(dir, cr.Count()); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("openOld without %s = %v, want ErrNotExist", name, err)
+				}
+			}
 		}
 	}
 }

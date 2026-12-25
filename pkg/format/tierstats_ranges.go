@@ -87,7 +87,7 @@ func createSlotRanges(path string, count uint64, rowWidth int, width tierSlotWid
 	head := EncodeHeader(Header{Magic: MagicNumber, Version: Version, Count: count, Width: uint32(rowWidth)})
 	size := tierSlotDataOff + int64(count)*int64(rowWidth) + coreStatsReadTailPad
 
-	return createSizedFile(path, append(head, width.count, width.bytes), size, sums)
+	return createSizedFile(path, append(head, patchedWidth(width.count, width.patched), width.bytes), size, sums)
 }
 
 // createArrayRanges creates an array file of count values of width bytes,

@@ -258,6 +258,31 @@ func TestOpenArrayFileTooSmall(t *testing.T) {
 	}
 }
 
+// TestOpenArrayRefusesCutTail: reading the last element loads the pad
+// after it, so a file cut anywhere in it must not open.
+func TestOpenArrayRefusesCutTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cut.bin")
+	const count, width, pad = 3, 2, 8
+	header := format.EncodeHeader(format.Header{Magic: format.MagicNumber, Version: format.Version, Count: count, Width: width})
+	for cut := range pad + 1 {
+		if err := os.WriteFile(path, append(header, make([]byte, count*width+pad-cut)...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := format.OpenArray(path)
+		if cut == 0 {
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Close()
+
+			continue
+		}
+		if !errors.Is(err, format.ErrFileTooSmall) {
+			t.Errorf("%d bytes short: OpenArray = %v, want ErrFileTooSmall", cut, err)
+		}
+	}
+}
+
 func TestMmapEmptyFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "empty.bin")

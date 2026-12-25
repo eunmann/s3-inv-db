@@ -562,7 +562,10 @@ func newSlotFileReader(mmap *MmapFile) (*slotFileReader, error) {
 	if header.Version != Version {
 		return nil, ErrVersionMismatch
 	}
-	w := tierSlotWidths{count: data[HeaderSize], bytes: data[HeaderSize+1]}
+	w := tierSlotWidths{
+		count: data[HeaderSize] &^ descPatched, bytes: data[HeaderSize+1],
+		patched: data[HeaderSize]&descPatched != 0,
+	}
 	if w.count < 1 || w.count > 8 || w.bytes < 1 || w.bytes > 8 {
 		return nil, fmt.Errorf("%w: slot widths %d, %d", errTierStatsLayout, w.count, w.bytes)
 	}

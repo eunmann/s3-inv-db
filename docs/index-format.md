@@ -127,7 +127,7 @@ Layout:
 | Offset | Size | Content |
 |--------|------|---------|
 | 0 | 20 | Header (`Width` = row width in bytes) |
-| 20 | 4 | Stride descriptor: one byte per field, its width in bytes |
+| 20 | 4 | Stride descriptor: one byte per field, its width in bytes; the top bit of the first is set when there are patch files |
 | 24 | `Count × Width` | Rows |
 | end | 8 | Zero tail pad |
 
@@ -515,7 +515,9 @@ The slot widths are [patched](#patched-fields) as the core fields are,
 within the same 0.5% cap: a value that doesn't fit is stored as all
 ones, and `tier_old_patch.bin` (`Width` = 16: count, bytes) holds the
 slot's exact values at the rank of *k* in `tier_old_patch.rows`. Without
-exceptions there are no patch files.
+exceptions there are no patch files. The top bit of the slot-width
+descriptor's first byte says whether there are, and a reader refuses an
+index that lacks the ones it names.
 
 ### Dense (`tier_dense.bin`)
 

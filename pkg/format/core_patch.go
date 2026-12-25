@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
-	"os"
 	"path/filepath"
 )
 
@@ -208,13 +207,9 @@ type patchReader struct {
 }
 
 // openPatch opens the exceptions names in dir of a file of rowCount
-// rows, or returns nil when it has none.
+// rows.
 func openPatch(dir string, names patchFiles, rowCount uint64) (*patchReader, error) {
-	path := filepath.Join(dir, names.table)
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, nil //nolint:nilnil // no patch files: no exceptions
-	}
-	table, err := OpenMmap(path)
+	table, err := OpenMmap(filepath.Join(dir, names.table))
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", names.table, err)
 	}

@@ -107,7 +107,12 @@ var (
 var ErrUndeclaredTierData = errors.New("prefix has data for a tier absent from the declared present set")
 
 // tierSlotWidths is the byte width of a stored slot's count and bytes.
-type tierSlotWidths struct{ count, bytes uint8 }
+type tierSlotWidths struct {
+	count, bytes uint8
+	// patched is set when patch files hold the exact values of slots
+	// with a sentinel.
+	patched bool
+}
 
 func (w tierSlotWidths) slotBytes() int { return int(w.count) + int(w.bytes) }
 
@@ -658,7 +663,7 @@ func createSlotFile(path string, count uint64, rowWidth int, width tierSlotWidth
 	}
 	s := &slotFile{path: path, f: f, bw: bufio.NewWriterSize(f, writeBufSize), width: width}
 	head := EncodeHeader(Header{Magic: MagicNumber, Version: Version, Count: count, Width: uint32(rowWidth)})
-	head = append(head, width.count, width.bytes)
+	head = append(head, patchedWidth(width.count, width.patched), width.bytes)
 	if _, err := s.bw.Write(head); err != nil {
 		return nil, errors.Join(fmt.Errorf("write %s header: %w", filepath.Base(path), err), s.abort())
 	}

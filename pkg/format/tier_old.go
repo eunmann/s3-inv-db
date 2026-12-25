@@ -63,6 +63,7 @@ func (p *oldPlan) widths() (tierSlotWidths, uint64) {
 			}
 			if c := p.rows*uint64(w.slotBytes()) + patch + 8*oldPatchFields*e; c < cost {
 				best, exceptions, cost = w, e, c
+				best.patched = true
 			}
 		}
 	}
@@ -284,8 +285,10 @@ func openOld(dir string, rowCount uint64) (*oldReader, error) {
 		return nil, errors.Join(fmt.Errorf("%w: %s has %d slots of %d bytes for %d marked rows",
 			errTierStatsLayout, TierOldFile, slots.count, slots.rowWidth, marked), r.close())
 	}
-	if r.patch, err = openPatch(dir, oldPatchFiles, slots.count); err != nil {
-		return nil, errors.Join(err, r.close())
+	if slots.width.patched {
+		if r.patch, err = openPatch(dir, oldPatchFiles, slots.count); err != nil {
+			return nil, errors.Join(err, r.close())
+		}
 	}
 
 	return r, nil
