@@ -242,7 +242,7 @@ lifecycle rule does. `two_classes` and `many_classes` spread the objects
 over two storage classes and over every one, so most prefixes hold
 several.
 Unique_dirs (`uploads/<user>/<uuid>/<file>`, a directory per object)
-is outside the gate; it sizes scratch and index disk for prefix-heavy
+is in the gate only with `versions=all`; it sizes scratch and index disk for prefix-heavy
 inventories (docs/operations.md). An A/B across a seeder change
 builds different fixtures on each side, so its pipeline numbers are a
 new baseline, not a regression signal.

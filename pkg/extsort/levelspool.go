@@ -79,7 +79,8 @@ type levelSpool struct {
 }
 
 // spoolBatchRows and spoolBatches size the hand-off to the stages: six
-// batches of 1024 rows, about 2.3 MiB in all. Beside the one being
+// batches of 1024 rows, about 1.3 MiB in all with one class a row and
+// 6 MiB with every class in each. Beside the one being
 // filled and one at each stage, two are queued, so a stage that stalls
 // for a moment does not stall the others.
 const (

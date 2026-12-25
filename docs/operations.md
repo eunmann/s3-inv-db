@@ -123,14 +123,16 @@ the space is still short.
 An index's size is set by prefixes (distinct directories, objects' and
 their parents'), not objects: about 28 bytes per prefix when directory
 names repeat, plus each distinct name's length when they don't (64
-bytes per prefix with a UUID directory per object).
+bytes per prefix with a UUID directory per object). A prefix with
+noncurrent versions takes about 8 bytes more.
 
 The budget counts indexes only. **Size the volume for scratch too**,
 per concurrent build, on top of `max_index_disk`: scratch and index
 peak together while the build finalizes, at about 55 bytes per prefix
 (index included) when directory names repeat and 100 bytes per prefix
 with a UUID directory per object, which is 2.0× and 1.5× their gzipped
-inventory. Run files spilled under memory pressure (10–30 bytes per
+inventory. A prefix with noncurrent versions adds about 15 bytes to
+that peak. Run files spilled under memory pressure (10–30 bytes per
 prefix) are removed before that peak.
 
 Measured with `BenchmarkPipeline` (`peak_disk_B`, with

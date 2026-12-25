@@ -49,12 +49,13 @@ func (p *oldPlan) add(count, bytes uint64) {
 //
 //nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
 func (p *oldPlan) widths() (tierSlotWidths, uint64) {
-	best, exceptions := p.all.widths(), uint64(0)
+	widest := p.all.widths()
+	best, exceptions := widest, uint64(0)
 	cost := p.rows * uint64(best.slotBytes())
 	words := bitWords(p.rows)
 	patch := 2*HeaderSize + 8*words + 8*((words+rankBlockWords-1)/rankBlockWords)
-	for wc := best.count; wc >= 1; wc-- {
-		for wb := best.bytes; wb >= 1; wb-- {
+	for wc := widest.count; wc >= 1; wc-- {
+		for wb := widest.bytes; wb >= 1; wb-- {
 			w := tierSlotWidths{count: wc, bytes: wb}
 			e := countBytesExceptions(&p.hist, wc, wb)
 			if e == 0 || !patchFeasible(e, p.rows) {

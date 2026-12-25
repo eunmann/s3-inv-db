@@ -688,3 +688,59 @@ func TestTierStatsRangesRejectRowsOffPlan(t *testing.T) {
 		assertSameFiles(t, t.TempDir(), filepath.Join(dir, TierStatsDir))
 	})
 }
+
+// TestTierStatsRangesRejectOldRowsOffPlan: a range whose noncurrent
+// rows don't follow the plan or the ranges before it is refused.
+func TestTierStatsRangesRejectOldRowsOffPlan(t *testing.T) {
+	rows := randomTierRows(rand.New(rand.NewPCG(3, 4)), versionedTiers, 400, 0.5, 8, 20)
+	const oldRow = 1 << 3 // the first noncurrent slot alone
+	open := func(t *testing.T) *TierStatsRanges {
+		t.Helper()
+		w, err := NewTierStatsRanges(t.TempDir(), planTierRows(t, versionedTiers, rows, tierLayoutMulti, nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = w.Abort() })
+
+		return w
+	}
+	t.Run("range past the plan", func(t *testing.T) {
+		w := open(t)
+		if err := w.NewRange().Start(0, TierCounts{Old: w.plan.counts.Old + 1}, &TierStatsPart{}); !errors.Is(err, errTierPlanMismatch) {
+			t.Errorf("a range past the planned noncurrent rows: %v", err)
+		}
+	})
+	t.Run("rows past the plan", func(t *testing.T) {
+		w := open(t)
+		rw := w.NewRange()
+		if err := rw.Start(uint64(len(rows))-1, w.plan.counts, &TierStatsPart{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rw.AddSlots(oldRow, []uint64{1, 1}); !errors.Is(err, errTierPlanMismatch) {
+			t.Errorf("a noncurrent row past the planned ones: %v", err)
+		}
+	})
+	t.Run("part after other counts", func(t *testing.T) {
+		w := open(t)
+		var part TierStatsPart
+		if err := w.NewRange().Start(0, TierCounts{Old: 1}, &part); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Merge(&part); !errors.Is(err, errRangeOrder) {
+			t.Errorf("a part merged after fewer noncurrent rows than it follows: %v", err)
+		}
+	})
+	t.Run("close short of the plan", func(t *testing.T) {
+		plan := planTierRows(t, versionedTiers, rows, tierLayoutMulti, nil)
+		w, err := NewTierStatsRanges(t.TempDir(), plan, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = w.Abort() })
+		w.rows, w.counts = plan.rows, plan.counts
+		w.counts.Old--
+		if err := w.Close(); !errors.Is(err, errTierPlanMismatch) {
+			t.Errorf("closed one noncurrent row short: %v", err)
+		}
+	})
+}
