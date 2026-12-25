@@ -29,7 +29,7 @@ func newS3Server(t *testing.T, cfg Config) *Server {
 	cfg.PriceTable = pricing.DefaultUSEast1Prices()
 	cfg.S3Source = "s3://inventory-dest/"
 	cfg.MaxIndexDisk = 1 << 30
-	cfg.AutoLoadRetentionDefault = 1
+	cfg.Policies = inventory.Policies{Default: inventory.Policy{Keep: 1}}
 	srv, err := New(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)

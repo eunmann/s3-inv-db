@@ -23,6 +23,9 @@ type queryOutput struct {
 	// NoStorageClass: the inventory has no StorageClass column, so there
 	// are no tiers or costs to show.
 	NoStorageClass bool `json:"no_storage_class,omitempty"`
+	// Noncurrent is the noncurrent versions among the objects, priced with
+	// --estimate-cost; nil when the inventory doesn't say which they are.
+	Noncurrent *amount `json:"noncurrent,omitempty"`
 }
 
 type queryCostEstimate struct {
@@ -77,7 +80,7 @@ func runQuery(args []string) error {
 
 	pos, ok := idx.Lookup(*prefix)
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrPrefixNotFound, *prefix)
+		return prefixNotFound(*prefix, idx)
 	}
 
 	stats := idx.Stats(pos)
@@ -88,6 +91,9 @@ func runQuery(args []string) error {
 		NoStorageClass: idx.NoStorageClass(),
 	}
 
+	if old, ok := idx.Noncurrent(pos); ok {
+		result.Noncurrent = &amount{ObjectCount: old.ObjectCount, TotalBytes: old.TotalBytes}
+	}
 	if (*showTiers || *estimateCost) && idx.HasTierData() {
 		breakdown := idx.TierBreakdown(pos)
 		if *showTiers {
@@ -98,12 +104,7 @@ func runQuery(args []string) error {
 			if err != nil {
 				return err
 			}
-			cost := pricing.ComputeMonthlyCost(breakdown, pt)
-			result.CostEstimate = &queryCostEstimate{
-				TotalMicrodollars:   cost.TotalMicrodollars,
-				PerTierMicrodollars: cost.PerTierMicrodollars,
-				UnpricedTiers:       cost.Unpriced,
-			}
+			result.price(breakdown, pt)
 		}
 	}
 
@@ -116,10 +117,30 @@ func runQuery(args []string) error {
 	return nil
 }
 
+// price sets r's costs from the prefix's storage classes.
+func (r *queryOutput) price(classes []format.TierBreakdown, pt pricing.PriceTable) {
+	cost := pricing.ComputeMonthlyCost(classes, pt)
+	r.CostEstimate = &queryCostEstimate{
+		TotalMicrodollars:   cost.TotalMicrodollars,
+		PerTierMicrodollars: cost.PerTierMicrodollars,
+		UnpricedTiers:       cost.Unpriced,
+	}
+	if r.Noncurrent != nil {
+		r.Noncurrent.CostMicrodollars = pricing.MonthlyTotalMicrodollars(format.AppendNoncurrent(nil, classes), pt)
+	}
+}
+
 func printQueryText(r queryOutput, showTiers, estimateCost, hasClasses bool) {
 	fmt.Fprintf(os.Stdout, "Prefix: %s\n", r.Prefix)
 	fmt.Fprintf(os.Stdout, "Objects: %d\n", r.ObjectCount)
 	fmt.Fprintf(os.Stdout, "Bytes: %d\n", r.TotalBytes)
+	if old := r.Noncurrent; old != nil {
+		cost := ""
+		if r.CostEstimate != nil {
+			cost = ", " + pricing.FormatCost(old.CostMicrodollars) + "/month"
+		}
+		fmt.Fprintf(os.Stdout, "Noncurrent versions among them: %d objects, %d bytes%s\n", old.ObjectCount, old.TotalBytes, cost)
+	}
 
 	if !showTiers && !estimateCost {
 		return

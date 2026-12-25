@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
@@ -295,7 +296,7 @@ func TestManagerConcurrent_LoadRemoveRace(t *testing.T) {
 }
 
 // TestCatalog_OnChangeSeesEveryPersistedChange: SetOnChange hears about
-// changes made outside a job too (pin, remove), which is how the UI's
+// changes made outside a job too (a failed auto-load, remove), which is how the UI's
 // live stream learns of them.
 func TestCatalog_OnChangeSeesEveryPersistedChange(t *testing.T) {
 	m := inventory.NewCatalog(nil)
@@ -311,7 +312,7 @@ func TestCatalog_OnChangeSeesEveryPersistedChange(t *testing.T) {
 	if err := m.Register(t.Context(), "src/inv/run", "n", "/p"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SetPinned(t.Context(), "src/inv/run", true); err != nil {
+	if err := m.RecordAutoLoadFailure(t.Context(), "src/inv/run", "boom", time.Now(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Remove(t.Context(), "src/inv/run"); err != nil {
@@ -321,7 +322,7 @@ func TestCatalog_OnChangeSeesEveryPersistedChange(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(seen) != 3 {
-		t.Fatalf("onChange saw %v, want register, pin and remove", seen)
+		t.Fatalf("onChange saw %v, want register, failure and remove", seen)
 	}
 	for _, id := range seen {
 		if id != "src/inv/run" {

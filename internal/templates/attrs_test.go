@@ -35,9 +35,10 @@ func TestRowLinksMatchGeneralEncoders(t *testing.T) {
 func checkRowLinks(t *testing.T, id, other, prefix string) {
 	t.Helper()
 	for _, size := range []string{"", "7"} {
-		browse := queryURL("/browse", map[string]string{"inventory_id": id, "prefix": prefix, "page_size": size})
-		if got := templates.BasePath("").BrowseLink(id, prefix, size); got != browse {
-			t.Fatalf("BrowseLink(%q, %q, %q)\n got %q\nwant %q", id, prefix, size, got, browse)
+		browse := queryURL("/browse", map[string]string{"inventory": id, "run": other, "since": prefix, "prefix": prefix, "page_size": size})
+		view := templates.BrowseView{Inventory: id, Run: other, Since: prefix, PageSize: size}
+		if got := templates.BasePath("").BrowseLink(view, prefix); got != browse {
+			t.Fatalf("BrowseLink(%+v, %q)\n got %q\nwant %q", view, prefix, got, browse)
 		}
 		for _, show := range []bool{false, true} {
 			params := map[string]string{"from": id, "to": other, "prefix": prefix, "page_size": size}

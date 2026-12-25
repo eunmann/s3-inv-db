@@ -156,7 +156,7 @@ func TestAggregatorWriteRunMatchesDrain(t *testing.T) {
 							for i, r := range rows {
 								wantRows[i] = *r
 							}
-							if read := readTestRun(t, filepath.Join(dir, "direct.crun")); !slices.Equal(wantRows, read) {
+							if read := readTestRun(t, filepath.Join(dir, "direct.crun")); !slices.EqualFunc(wantRows, read, sameRow) {
 								t.Fatalf("%s: WriteRun's rows read back (-Drain +read):\n%s", where, gocmp.Diff(wantRows, read))
 							}
 						}

@@ -62,6 +62,14 @@ func TestDiscovery_KeepsLoadedRunsGoneFromS3(t *testing.T) {
 	if runs, _ = runsOf(t, d); len(runs) != 1 {
 		t.Errorf("after unloading, runs = %v, want only the listed one", runs)
 	}
+	views, listing, err := d.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := d.Past(views, listing)
+	if len(past) != 1 || past[0].CompositeID() != id || !past[0].Gone || past[0].Totals == nil || past[0].Totals.ObjectCount != 1 {
+		t.Errorf("past runs = %+v, want the unloaded one with its totals", past)
+	}
 }
 
 // With the first listing failed, restored runs are still listed, not
@@ -69,11 +77,18 @@ func TestDiscovery_KeepsLoadedRunsGoneFromS3(t *testing.T) {
 func TestDiscovery_ColdStartFailureListsLoadedRuns(t *testing.T) {
 	id := inventory.ID("src/inv/" + goneRun)
 	disc := &fakeDiscoverer{listErr: errFakeS3Throttled}
-	d := inventory.NewDiscovery(catalogHolding(t, id), inventory.WithBackend(disc, &fakeBuilder{}))
+	mgr := catalogHolding(t, id)
+	d := inventory.NewDiscovery(mgr, inventory.WithBackend(disc, &fakeBuilder{}))
 
 	runs, listing := runsOf(t, d)
 	if got, ok := runs[id]; !ok || got.Gone {
 		t.Errorf("restored run = %+v (listed %v), want it listed and not called gone", got, ok)
+	}
+	if err := mgr.Unload(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if past := d.Past(nil, listing); len(past) != 1 || past[0].Gone {
+		t.Errorf("past runs = %+v, want the unloaded one, not called gone", past)
 	}
 	if listing.Err == nil || !listing.At.IsZero() {
 		t.Errorf("listing = %+v, want the failure and no good listing", listing)
@@ -95,7 +110,8 @@ func TestDiscovery_PartialListingKeepsKnownRuns(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			id := inventory.ID("src/inv/" + goneRun)
 			disc := &fakeDiscoverer{listResp: []inventory.Inventory{listed("src", "inv", keptRun)}}
-			d := inventory.NewDiscovery(catalogHolding(t, id), inventory.WithBackend(disc, &fakeBuilder{}))
+			mgr := catalogHolding(t, id)
+			d := inventory.NewDiscovery(mgr, inventory.WithBackend(disc, &fakeBuilder{}))
 			runsOf(t, d)
 			disc.listResp = []inventory.Inventory{failed}
 			for range 2 {
@@ -112,6 +128,16 @@ func TestDiscovery_PartialListingKeepsKnownRuns(t *testing.T) {
 			}
 			if runs[id].Gone {
 				t.Error("a loaded run is called gone although its listing failed")
+			}
+			if err := mgr.Unload(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			views, listing, err := d.Snapshot(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if past := d.Past(views, listing); len(past) != 1 || past[0].Gone {
+				t.Errorf("past runs = %+v, want the unloaded one, not called gone", past)
 			}
 		})
 	}

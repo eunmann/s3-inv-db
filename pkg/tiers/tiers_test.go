@@ -165,7 +165,7 @@ func TestEncodeReadManifest(t *testing.T) {
 	dir := t.TempDir()
 
 	presentTiers := []tiers.ID{tiers.Standard, tiers.GlacierFR, tiers.ITFrequent}
-	data, err := tiers.EncodeManifest(presentTiers)
+	data, err := tiers.EncodeManifest(presentTiers, false)
 	if err != nil {
 		t.Fatalf("EncodeManifest failed: %v", err)
 	}

@@ -77,18 +77,14 @@ func (c apiCall) serve(t *testing.T) string {
 	return fmt.Sprintf("%s %s\n%d %s\n%s", c.method, c.target, w.Code, w.Header().Get("Content-Type"), stableJSON(w.Body.String()))
 }
 
-// newGoldenAPIHandlers is the overview fixture plus a poll failure and
-// an auto-load failure at fixed times, so every JSON route has
+// newGoldenAPIHandlers is the overview fixture plus an auto-load
+// failure at a fixed time, so every JSON route has
 // something to say.
 func newGoldenAPIHandlers(t *testing.T) *handlers.Handlers {
 	t.Helper()
-	h := newOverviewHandlersAt(t, "", []handlers.Option{handlers.WithAutoLoad(true)})
+	h := newOverviewHandlersAt(t, "", []handlers.Option{handlers.WithAutoLoad(true), handlers.WithPolicies(inventory.Policies{Default: inventory.Policy{AutoLoad: true}})})
 	at := time.Date(2026, 10, 27, 4, 0, 0, 0, time.UTC)
 	if err := h.ManagerForTest().RecordAutoLoadFailure(t.Context(), runID(overviewRuns[3]), "boom", at, at.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	cfg := inventory.Config{Source: "src", Name: "inv", AutoLoad: true, RetentionCount: 2, LastPolledAt: at.Add(time.Minute), LastPollError: "poll boom"}
-	if err := h.ConfigStoreForTest().Upsert(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	unload := jobs.Job{ID: "job-unload", InventoryID: runID(overviewRuns[3]), Kind: jobs.KindUnload, State: jobs.StateFailed}
@@ -108,7 +104,6 @@ func TestAPI_JSONMatchesGolden(t *testing.T) {
 	failed := string(runID(overviewRuns[3]))
 	q := url.QueryEscape
 	plainBody := fmt.Sprintf(`{"id":"plain","name":"Plain","path":%q}`, buildCostIndex(t, []costObj{{"p/x", 1 << 20, tiers.Standard}}))
-	const form = "application/x-www-form-urlencoded"
 
 	calls := []apiCall{
 		{handler: h.ListConfigurationsAPI, method: http.MethodGet, target: "/api/configurations"},
@@ -148,6 +143,17 @@ func TestAPI_JSONMatchesGolden(t *testing.T) {
 		{handler: h.CompareLevelAPI, method: http.MethodGet, target: "/api/compare?from=" + q(older) + "&to=" + q(newer) + "&sort=status&page_size=1"},
 		{handler: h.CompareLevelAPI, method: http.MethodGet, target: "/api/compare?from=" + q(older) + "&to=" + q(newer) + "&prefix=zzz%2F"},
 		{handler: h.CompareLevelAPI, method: http.MethodGet, target: "/api/compare?from=" + q(older)},
+		{handler: h.BrowseLevelAPI, method: http.MethodGet, target: "/api/browse?inventory_id=" + q(newer) + "&compare_with=" + q(older)},
+		{handler: h.BrowseLevelAPI, method: http.MethodGet, target: "/api/browse?inventory_id=" + q(newer) + "&compare_with=other%2Finv%2Fr"},
+		{handler: h.SpaceAPI, method: http.MethodGet, target: "/api/space?inventory_id=" + q(newer)},
+		{handler: h.SpaceAPI, method: http.MethodGet, target: "/api/space?inventory_id=" + q(newer) + "&prefix=zzz%2F"},
+		{handler: h.SpaceAPI, method: http.MethodGet, target: "/api/space?inventory_id=" + q(newer) + "&limit=0"},
+		{handler: h.SpaceAPI, method: http.MethodGet, target: "/api/space"},
+		{handler: h.ChangesAPI, method: http.MethodGet, target: "/api/changes?from=" + q(older) + "&to=" + q(newer)},
+		{handler: h.ChangesAPI, method: http.MethodGet, target: "/api/changes?from=" + q(older) + "&to=" + q(newer) + "&prefix=zzz%2F"},
+		{handler: h.ChangesAPI, method: http.MethodGet, target: "/api/changes?from=" + q(older) + "&to=" + q(failed)},
+		{handler: h.ChangesAPI, method: http.MethodGet, target: "/api/changes?from=" + q(older) + "&to=other%2Finv%2Fr"},
+		{handler: h.ChangesAPI, method: http.MethodGet, target: "/api/changes?from=" + q(older)},
 		{handler: h.DiskBudgetAPI, method: http.MethodGet, target: "/api/disk-budget"},
 		{handler: h.NotificationsAPI, method: http.MethodGet, target: "/api/notifications"},
 		{handler: h.RegisterInventoryAPI, method: http.MethodPost, target: "/api/inventories", contentType: "application/json", body: plainBody},
@@ -155,20 +161,10 @@ func TestAPI_JSONMatchesGolden(t *testing.T) {
 		{handler: h.RegisterInventoryAPI, method: http.MethodPost, target: "/api/inventories", contentType: "application/json", body: `{"id":"x"}`},
 		{handler: h.LoadInventoryAPI, method: http.MethodPost, target: "/api/inventories/plain/load", params: []string{"id", "plain"}},
 		{handler: h.LoadInventoryAPI, method: http.MethodPost, target: "/api/inventories/plain/load", params: []string{"id", "plain"}},
-		{handler: h.SetPinAPI, method: http.MethodPost, target: "/api/inventories/plain/pin", params: []string{"id", "plain"}, contentType: form, body: "pinned=true"},
-		{handler: h.SetPinAPI, method: http.MethodPost, target: "/api/inventories/nope/pin", params: []string{"id", "nope"}, contentType: form, body: "pinned=true"},
 		{handler: h.GetInventoryAPI, method: http.MethodGet, target: "/api/inventories/plain", params: []string{"id", "plain"}},
 		{handler: h.UnloadInventoryAPI, method: http.MethodPost, target: "/api/inventories/plain/unload", params: []string{"id", "plain"}},
 		{handler: h.DeleteInventoryAPI, method: http.MethodDelete, target: "/api/inventories/plain", params: []string{"id", "plain"}},
 		{handler: h.DeleteInventoryAPI, method: http.MethodDelete, target: "/api/inventories/plain", params: []string{"id", "plain"}},
-		{
-			handler: h.SetAutoLoadConfigAPI, method: http.MethodPost, target: "/api/configurations/src/inv/auto-load", params: []string{"src", "src", "name", "inv"},
-			contentType: form, body: "auto_load=on&retention=3",
-		},
-		{
-			handler: h.SetAutoLoadConfigAPI, method: http.MethodPost, target: "/api/configurations/src/inv/auto-load", params: []string{"src", "src", "name", "inv"},
-			contentType: form, body: "retention=0",
-		},
 		{handler: h.CancelJob, method: http.MethodPost, target: "/api/jobs/no-such-job/cancel", params: []string{"id", "no-such-job"}},
 		{handler: h.RetryJob, method: http.MethodPost, target: "/api/jobs/no-such-job/retry", params: []string{"id", "no-such-job"}},
 		{handler: h.RetryJob, method: http.MethodPost, target: "/api/jobs/job-unload/retry", params: []string{"id", "job-unload"}},

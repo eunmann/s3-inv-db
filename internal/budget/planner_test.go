@@ -1,7 +1,6 @@
 package budget_test
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -11,10 +10,14 @@ import (
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 )
 
-type fakeConfig map[string]uint32
+// keep is the policies of configurations that keep that many runs.
+func keep(runs map[string]uint32) inventory.Policies {
+	p := inventory.Policies{ByConfig: map[string]inventory.Policy{}}
+	for config, n := range runs {
+		p.ByConfig[config] = inventory.Policy{AutoLoad: true, Keep: n}
+	}
 
-func (f fakeConfig) Retention(_ context.Context, source, name string) uint32 {
-	return f[source+"/"+name]
+	return p
 }
 
 func loaded(id string, bytes uint64, loadedAt, accessedAt time.Time, pinned bool) inventory.Info {
@@ -30,13 +33,13 @@ func loaded(id string, bytes uint64, loadedAt, accessedAt time.Time, pinned bool
 
 func TestPlanner_FitsWithoutEviction(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(100))
-	p := budget.NewPlanner(tr, nil)
+	p := budget.NewPlanner(tr, inventory.Policies{})
 	in := budget.Input{
 		Target:        "src/inv/runC",
 		EstimateBytes: 200,
 		All:           []inventory.Info{loaded("src/inv/runA", 100, time.Unix(1, 0), time.Unix(1, 0), false)},
 	}
-	plan, err := p.Plan(t.Context(), in)
+	plan, err := p.Plan(in)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
@@ -50,8 +53,8 @@ func TestPlanner_FitsWithoutEviction(t *testing.T) {
 
 func TestPlanner_EvictsWithinConfigToRespectRetention(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(200))
-	cfg := fakeConfig{"src/inv": 2}
-	p := budget.NewPlanner(tr, cfg.Retention)
+	cfg := keep(map[string]uint32{"src/inv": 2})
+	p := budget.NewPlanner(tr, cfg)
 	in := budget.Input{
 		Target:        "src/inv/runC",
 		EstimateBytes: 100,
@@ -60,7 +63,7 @@ func TestPlanner_EvictsWithinConfigToRespectRetention(t *testing.T) {
 			loaded("src/inv/runB", 100, time.Unix(2, 0), time.Unix(2, 0), false),
 		},
 	}
-	plan, err := p.Plan(t.Context(), in)
+	plan, err := p.Plan(in)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
@@ -75,8 +78,8 @@ func TestPlanner_EvictsWithinConfigToRespectRetention(t *testing.T) {
 
 func TestPlanner_GlobalLRUWhenStillOverBudget(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(800))
-	cfg := fakeConfig{"alpha/inv": 5, "beta/inv": 5} // retention won't force eviction
-	p := budget.NewPlanner(tr, cfg.Retention)
+	cfg := keep(map[string]uint32{"alpha/inv": 5, "beta/inv": 5}) // retention won't force eviction
+	p := budget.NewPlanner(tr, cfg)
 	in := budget.Input{
 		Target:        "gamma/inv/run1",
 		EstimateBytes: 400,
@@ -85,7 +88,7 @@ func TestPlanner_GlobalLRUWhenStillOverBudget(t *testing.T) {
 			loaded("beta/inv/run1", 400, time.Unix(2, 0), time.Unix(5, 0), false),
 		},
 	}
-	plan, err := p.Plan(t.Context(), in)
+	plan, err := p.Plan(in)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
@@ -100,13 +103,13 @@ func TestPlanner_GlobalLRUWhenStillOverBudget(t *testing.T) {
 
 func TestPlanner_RefusesWhenAllPinned(t *testing.T) {
 	tr := budget.New(500, 0, fixedUsed(400))
-	p := budget.NewPlanner(tr, nil)
+	p := budget.NewPlanner(tr, inventory.Policies{})
 	in := budget.Input{
 		Target:        "src/inv/runNew",
 		EstimateBytes: 200,
 		All:           []inventory.Info{loaded("src/inv/runOld", 400, time.Unix(1, 0), time.Unix(1, 0), true)},
 	}
-	plan, err := p.Plan(t.Context(), in)
+	plan, err := p.Plan(in)
 	var refused *budget.PlannerRefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("expected PlannerRefusedError, got %v", err)
@@ -121,12 +124,12 @@ func TestPlanner_RefusesWhenAllPinned(t *testing.T) {
 
 func TestPlanner_RefusesWhenEstimateExceedsCap(t *testing.T) {
 	tr := budget.New(500, 0, fixedUsed(0))
-	p := budget.NewPlanner(tr, nil)
+	p := budget.NewPlanner(tr, inventory.Policies{})
 	in := budget.Input{
 		Target:        "src/inv/run1",
 		EstimateBytes: 600,
 	}
-	plan, err := p.Plan(t.Context(), in)
+	plan, err := p.Plan(in)
 	if _, ok := errors.AsType[*budget.PlannerRefusedError](err); !ok {
 		t.Fatalf("expected PlannerRefusedError, got %v", err)
 	}
@@ -141,8 +144,8 @@ func TestPlanner_ZeroCapPassesThrough(t *testing.T) {
 	// hasn't opted into the budget (the regression that prompted this
 	// test).
 	tr := budget.New(0, 0, fixedUsed(0))
-	p := budget.NewPlanner(tr, nil)
-	plan, _ := p.Plan(t.Context(), budget.Input{Target: "a/b/c", EstimateBytes: 1})
+	p := budget.NewPlanner(tr, inventory.Policies{})
+	plan, _ := p.Plan(budget.Input{Target: "a/b/c", EstimateBytes: 1})
 	if !plan.Fits() {
 		t.Errorf("zero-cap planner should pass through, got refusal: %s", plan.Refusal)
 	}
@@ -150,7 +153,7 @@ func TestPlanner_ZeroCapPassesThrough(t *testing.T) {
 
 func TestPlanner_SkipsRunsWithoutKnownSize(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(400)) // accounted for elsewhere
-	p := budget.NewPlanner(tr, nil)
+	p := budget.NewPlanner(tr, inventory.Policies{})
 	in := budget.Input{
 		Target:        "src/inv/run2",
 		EstimateBytes: 700,
@@ -158,7 +161,7 @@ func TestPlanner_SkipsRunsWithoutKnownSize(t *testing.T) {
 			loaded("src/inv/run1", 0, time.Unix(1, 0), time.Unix(1, 0), false), // unknown bytes, skip
 		},
 	}
-	plan, err := p.Plan(t.Context(), in)
+	plan, err := p.Plan(in)
 	if _, ok := errors.AsType[*budget.PlannerRefusedError](err); !ok {
 		t.Fatalf("expected PlannerRefusedError, got %v", err)
 	}
@@ -172,7 +175,7 @@ func TestPlanner_SkipsRunsWithoutKnownSize(t *testing.T) {
 // on its next tick — an evict/rebuild loop.
 func TestPlanner_RetentionEvictsOldestRunNotOldestLoad(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(200))
-	p := budget.NewPlanner(tr, fakeConfig{"src/inv": 2}.Retention)
+	p := budget.NewPlanner(tr, keep(map[string]uint32{"src/inv": 2}))
 	in := budget.Input{
 		Target:        "src/inv/2026-01-03T00-00Z",
 		EstimateBytes: 100,
@@ -181,7 +184,7 @@ func TestPlanner_RetentionEvictsOldestRunNotOldestLoad(t *testing.T) {
 			loaded("src/inv/2026-01-02T00-00Z", 100, time.Unix(1, 0), time.Unix(1, 0), false),
 		},
 	}
-	plan, err := p.Plan(t.Context(), in)
+	plan, err := p.Plan(in)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
@@ -194,7 +197,7 @@ func TestPlanner_RetentionEvictsOldestRunNotOldestLoad(t *testing.T) {
 // it leaves anyway, so no other configuration's run is evicted for it.
 func TestPlanner_RetentionVictimCoversDiskNeedFirst(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(950))
-	p := budget.NewPlanner(tr, fakeConfig{"src/inv": 2}.Retention)
+	p := budget.NewPlanner(tr, keep(map[string]uint32{"src/inv": 2}))
 	in := budget.Input{
 		Target:        "src/inv/2026-01-03T00-00Z",
 		EstimateBytes: 100,
@@ -204,7 +207,7 @@ func TestPlanner_RetentionVictimCoversDiskNeedFirst(t *testing.T) {
 			loaded("src/inv/2026-01-02T00-00Z", 100, time.Unix(6, 0), time.Unix(6, 0), false),
 		},
 	}
-	plan, err := p.Plan(t.Context(), in)
+	plan, err := p.Plan(in)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
@@ -218,7 +221,7 @@ func TestPlanner_RetentionVictimCoversDiskNeedFirst(t *testing.T) {
 // auto-loader rebuild it.
 func TestPlanner_PinnedLoadDoesNotRetire(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(200))
-	p := budget.NewPlanner(tr, fakeConfig{"src/inv": 2}.Retention)
+	p := budget.NewPlanner(tr, keep(map[string]uint32{"src/inv": 2}))
 	in := budget.Input{
 		Target:        "src/inv/2025-12-31T00-00Z",
 		EstimateBytes: 100,
@@ -228,7 +231,7 @@ func TestPlanner_PinnedLoadDoesNotRetire(t *testing.T) {
 			loaded("src/inv/2026-01-02T00-00Z", 100, time.Unix(6, 0), time.Unix(6, 0), false),
 		},
 	}
-	plan, err := p.Plan(t.Context(), in)
+	plan, err := p.Plan(in)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
@@ -242,7 +245,7 @@ func TestPlanner_PinnedLoadDoesNotRetire(t *testing.T) {
 // its place.
 func TestPlanner_RetiringRunsGoBeforeLRU(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(1000))
-	p := budget.NewPlanner(tr, nil)
+	p := budget.NewPlanner(tr, inventory.Policies{})
 	in := budget.Input{
 		Target:        "y/inv/2026-01-01T00-00Z",
 		EstimateBytes: 100,
@@ -253,7 +256,7 @@ func TestPlanner_RetiringRunsGoBeforeLRU(t *testing.T) {
 		},
 		Retiring: map[inventory.ID]bool{"x/inv/2026-01-01T00-00Z": true},
 	}
-	plan, err := p.Plan(t.Context(), in)
+	plan, err := p.Plan(in)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
@@ -284,7 +287,7 @@ func TestPlanner_AutoLoadKeepsOthersNewest(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			size := uint64(100 * len(tt.all))
 			tr := budget.New(size, 0, func() uint64 { return size })
-			plan, err := budget.NewPlanner(tr, nil).Plan(t.Context(), budget.Input{Target: tt.target, All: tt.all, EstimateBytes: 100, Auto: !tt.manual, Pinned: tt.manual})
+			plan, err := budget.NewPlanner(tr, inventory.Policies{}).Plan(budget.Input{Target: tt.target, All: tt.all, EstimateBytes: 100, Auto: !tt.manual, Pinned: tt.manual})
 			if tt.evict == "" {
 				if _, refused := errors.AsType[*budget.PlannerRefusedError](err); !refused || !strings.Contains(plan.Refusal, budget.KeptRunsReason) {
 					t.Errorf("err = %v, refusal %q; want a refusal saying why", err, plan.Refusal)

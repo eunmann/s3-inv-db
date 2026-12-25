@@ -1,0 +1,39 @@
+{{template "layout" .}}
+
+{{define "content"}}
+<article class="p prose">
+    <h1>About these numbers</h1>
+    <p>AWS writes an S3 Inventory report every day or week: a list of every object in a bucket with its size and storage class. This site adds each report up by prefix. Sizes and object counts are exact as of the scan; costs are estimates.</p>
+
+    <h2 id="counted">What is counted</h2>
+    <ul>
+        <li>Every object the report lists. If the inventory covers all versions, old versions count too, and Browse says how much of a prefix they are when the inventory has the IsLatest column. Delete markers hold no bytes and are left out.</li>
+        <li>Not incomplete multipart uploads: S3 bills them, but inventories don't list them.</li>
+        <li>Nothing written or deleted after the scan. The run's date is when S3 made the report.</li>
+        <li>The Overview's total counts a bucket with several inventories once, by the one with most objects.</li>
+        <li>"Where the space is" and "What changed" list a few prefixes at any depth. Each counts only what the others listed don't, so the rows add up. When nothing stands out they say so instead.</li>
+    </ul>
+
+    <h2 id="costs">How costs are estimated</h2>
+    <p>Storage only, per month, at {{with .Prices}}{{.}}{{else}}the server's price table{{end}}. For comparing prefixes, classes and runs, not for matching the bill.</p>
+    <ul>
+        <li>Size times the storage class's price per GB-month.</li>
+        <li>Standard-IA, One Zone-IA and Glacier Instant Retrieval bill each object as at least 128 KiB.</li>
+        <li>Glacier Flexible Retrieval and Deep Archive add 32 KiB an object at their own price and 8 KiB at the Standard price.</li>
+        <li>Intelligent-Tiering adds a monitoring fee per object. Objects under 128 KiB aren't monitored: they cost the Frequent price without the fee.</li>
+        <li>Outposts and Snow are billed by capacity, so they have no price here and are named where they are left out.</li>
+        <li>Requests, retrievals and data transfer aren't included.</li>
+        <li>Without a StorageClass column in the inventory, classes and costs are unknown.</li>
+    </ul>
+
+    <h2 id="words">Words</h2>
+    <dl>
+        <dt>Inventory</dt><dd>A report S3 is set up to write for a bucket, daily or weekly. A bucket can have several.</dd>
+        <dt>Run</dt><dd>One report, named by its date.</dd>
+        <dt>Loaded</dt><dd>The run's index is on this server, so it can be browsed. Unloading deletes the index and keeps the run's totals.</dd>
+        <dt>Prefix</dt><dd>What a folder is in S3: the part of a key up to a slash.</dd>
+        <dt>Storage class</dt><dd>How S3 stores an object, which sets its price: Standard, Glacier and others.</dd>
+        <dt>Old version</dt><dd>A version of an object that a newer one replaced or a delete hid, in a bucket that keeps versions. S3 calls it noncurrent and bills it like any other.</dd>
+    </dl>
+</article>
+{{end}}

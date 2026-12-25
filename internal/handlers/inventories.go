@@ -11,13 +11,11 @@ import (
 
 	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
-	"github.com/eunmann/s3-inv-db/internal/jobs"
-	"github.com/eunmann/s3-inv-db/internal/templates"
 	"github.com/rs/zerolog"
 )
 
 // inventoryJSON is info as the API sends it.
-func inventoryJSON(info *inventory.Info) client.Inventory {
+func (h *Handlers) inventoryJSON(info *inventory.Info) client.Inventory {
 	return client.Inventory{
 		LoadedAt:             info.LoadedAt,
 		LastAccessedAt:       info.LastAccessedAt,
@@ -36,6 +34,7 @@ func inventoryJSON(info *inventory.Info) client.Inventory {
 		LoadDuration:         info.LoadDuration,
 		Pinned:               info.Pinned,
 		HasTierData:          info.HasTierData,
+		Totals:               h.runTotalsJSON(info.Totals),
 	}
 }
 
@@ -67,16 +66,16 @@ func discoveredJSON(v *inventory.MergedInventory) client.DiscoveredInventory {
 func (h *Handlers) ListConfigurationsAPI(w http.ResponseWriter, r *http.Request) {
 	resp := client.ConfigurationsResponse{DiscoveryEnabled: h.discovery.Enabled()}
 	if h.discovery.Enabled() {
-		views, err := h.listedRuns(r.Context())
+		views, listing, err := h.listedRuns(r.Context())
 		if err != nil {
 			zerolog.Ctx(r.Context()).Error().Err(err).Msg("api configurations discovery")
 			WriteJSONError(w, http.StatusBadGateway, "failed to list discovered inventories")
 
 			return
 		}
-		resp.Configurations = h.groupDiscoveredForAPI(r, views)
+		resp.Configurations = h.groupDiscoveredForAPI(r, append(views, h.discovery.Past(views, listing)...))
 	} else {
-		resp.Configurations = groupManagerForAPI(h.manager.List())
+		resp.Configurations = h.groupManagerForAPI(h.manager.List())
 	}
 	WriteJSON(w, http.StatusOK, resp)
 }
@@ -115,6 +114,7 @@ func (h *Handlers) groupDiscoveredForAPI(_ *http.Request, views []inventory.Merg
 			ManifestKey:    v.ManifestKey,
 			DiscoveryError: v.Inventory.Error,
 			Gone:           v.Gone,
+			Totals:         h.runTotalsJSON(v.Totals),
 		}
 		if info, ok := h.manager.Get(v.CompositeID()); ok {
 			if !info.LoadedAt.IsZero() {
@@ -131,7 +131,7 @@ func (h *Handlers) groupDiscoveredForAPI(_ *http.Request, views []inventory.Merg
 // groupManagerForAPI groups by parsing the composite ID. Used when
 // discovery is disabled (no S3 source configured) — the Manager is
 // the only source of truth.
-func groupManagerForAPI(all []inventory.Info) []client.Configuration {
+func (h *Handlers) groupManagerForAPI(all []inventory.Info) []client.Configuration {
 	groups := map[string]int{}
 	out := []client.Configuration{}
 	for i := range all {
@@ -157,6 +157,7 @@ func groupManagerForAPI(all []inventory.Info) []client.Configuration {
 			Error:       info.Error,
 			NodeCount:   info.NodeCount,
 			HasTierData: info.HasTierData,
+			Totals:      h.runTotalsJSON(info.Totals),
 		}
 		if !info.LoadedAt.IsZero() {
 			view.LoadedAt = info.LoadedAt.UTC().Format(time.RFC3339)
@@ -235,7 +236,7 @@ func (h *Handlers) RegisterInventoryAPI(w http.ResponseWriter, r *http.Request) 
 
 		return
 	}
-	WriteJSON(w, http.StatusCreated, inventoryJSON(&info))
+	WriteJSON(w, http.StatusCreated, h.inventoryJSON(&info))
 }
 
 // GetInventoryAPI returns a single inventory by ID.
@@ -249,7 +250,7 @@ func (h *Handlers) GetInventoryAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, inventoryJSON(&info))
+	WriteJSON(w, http.StatusOK, h.inventoryJSON(&info))
 }
 
 // LoadInventoryAPI loads an inventory index. Build runs under
@@ -295,7 +296,7 @@ func (h *Handlers) runInventoryOp(w http.ResponseWriter, r *http.Request, id inv
 
 		return
 	}
-	WriteJSON(w, http.StatusOK, inventoryJSON(&info))
+	WriteJSON(w, http.StatusOK, h.inventoryJSON(&info))
 }
 
 // DeleteInventoryAPI removes an inventory from the manager.
@@ -319,281 +320,31 @@ func (h *Handlers) DeleteInventoryAPI(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, client.DeleteResponse{Status: "deleted"})
 }
 
-// InventoriesData is the typed page data for inventories.html.
-type InventoriesData struct {
-	Title        string
-	S3Source     string
-	Notice       *ListingNotice
-	Groups       []InventoryGroup
-	HasDiscovery bool
-	// AutoLoadRunning: the server runs the auto-load poller, so the
-	// per-configuration toggle has an effect.
-	AutoLoadRunning bool
-}
-
-// ListingNotice says what the runs shown lack: the last listing failed,
-// is still under way, or left some source buckets out.
-type ListingNotice struct {
-	FailedAt string
-	// ListedAt is when the runs shown were listed; empty when none were.
-	ListedAt string
-	Reason   string
-	Sources  []string
-	Pending  bool
-}
-
-// listingNotice is nil when the last listing was complete.
-func listingNotice(listing inventory.Listing, sources []string) *ListingNotice {
-	n := &ListingNotice{Pending: listing.Pending(), Sources: sources}
-	if !listing.At.IsZero() {
-		n.ListedAt = templates.Timestamp(listing.At)
-	}
-	if listing.Err != nil {
-		n.FailedAt = templates.Timestamp(listing.FailedAt)
-		n.Reason = summarizeListingError(listing.Err.Error())
-	}
-	if !n.Pending && n.FailedAt == "" && len(sources) == 0 {
-		return nil
-	}
-
-	return n
-}
-
-// InventoryGroup is one inventory configuration and its runs.
-type InventoryGroup struct {
-	// Loaded is the newest loaded run, which the header summarizes.
-	Loaded       *DiscoveredRowView
-	SourceBucket string
-	Name         string
-	// ListError is why S3 couldn't list the configuration's runs.
-	ListError string
-	// PollError is why the last auto-load poll failed, PollRetryAt when
-	// the next is; empty while auto-load is off.
-	PollError   string
-	PollRetryAt string
-	// Runs are shown, newest first: the latest run, every run that is
-	// loaded, building or failed, and with ShowOlder the Older others.
-	Runs      []DiscoveredRowView
-	Older     int
-	Retention uint32
-	AutoLoad  bool
-	ShowOlder bool
-	// Partial: rendered alone, so the header's summary goes with it.
-	Partial bool
-	// AutoLoadManaged and RetentionManaged mark settings the config file
-	// sets: shown, but not editable here.
-	AutoLoadManaged  bool
-	RetentionManaged bool
-}
-
-// ConfigID is the "<source>/<name>" its runs share.
-func (g InventoryGroup) ConfigID() string { return g.SourceBucket + "/" + g.Name }
-
-// DomID is ConfigID made safe for HTML ids.
-func (g InventoryGroup) DomID() string { return domID(g.ConfigID()) }
-
-// TotalRuns counts every run of the configuration that was listed.
-func (g InventoryGroup) TotalRuns() int {
-	n := len(g.Runs)
-	if !g.ShowOlder {
-		n += g.Older
-	}
-
-	return n
-}
-
-// InventoriesPage renders the runs S3 lists and the loaded ones, by
-// configuration. ?older=<source>/<name> (repeatable) shows all of that
-// configuration's runs.
-func (h *Handlers) InventoriesPage(w http.ResponseWriter, r *http.Request) {
-	data := InventoriesData{
-		Title:           "Inventories",
-		S3Source:        h.s3SourceURI,
-		HasDiscovery:    h.discovery.Enabled(),
-		AutoLoadRunning: h.autoLoadRunning,
-	}
-	if data.HasDiscovery {
-		views, listing, err := h.discovery.Snapshot(r.Context())
-		if err != nil {
-			zerolog.Ctx(r.Context()).Error().Err(err).Msg("discover for inventories page")
-			listing.Err, listing.FailedAt = err, time.Now()
-		}
-		older := map[string]bool{}
-		for _, cfg := range r.URL.Query()["older"] {
-			older[cfg] = true
-		}
-		var failed []string
-		data.Groups, failed = h.buildInventoryGroups(r.Context(), views, older)
-		data.Notice = listingNotice(listing, failed)
-	}
-
-	h.renderHTML(w, r, "inventories.html", "failed to render inventories page", data)
-}
-
-// configRuns is one configuration's runs, newest first; none when S3
-// lists no completed run or, with ListError, couldn't list them.
-type configRuns struct {
-	SourceBucket, Name string
-	ListError          string
-	Runs               []DiscoveredRowView
-}
-
-// groupRuns builds every run's row and groups them by configuration, in
-// discovery order, linked (Latest, Compare with previous). It also
-// returns the source buckets whose configurations S3 couldn't list.
-//
-//nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
-func (h *Handlers) groupRuns(ctx context.Context, views []inventory.MergedInventory) ([]configRuns, []string) {
-	// One query for every run's latest job, not one per run.
-	latest, err := h.latestJobs(ctx)
-	if err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("look up latest jobs")
-	}
-	groupIdx := map[string]int{}
-	var groups []configRuns
-	var failed []string
-	for i := range views {
-		v := &views[i]
-		if v.Name == "" {
-			failed = append(failed, v.SourceBucket)
-
-			continue
-		}
-		idx, ok := groupIdx[v.ConfigID()]
-		if !ok {
-			idx = len(groups)
-			groupIdx[v.ConfigID()] = idx
-			groups = append(groups, configRuns{SourceBucket: v.SourceBucket, Name: v.Name})
-		}
-		if v.Run == "" {
-			groups[idx].ListError = summarizeListingError(v.Inventory.Error)
-
-			continue
-		}
-		var job *jobs.Job
-		if j, ok := latest[v.CompositeID()]; ok {
-			job = &j
-		}
-		groups[idx].Runs = append(groups[idx].Runs, h.rowView(*v, job))
-	}
-	for i := range groups {
-		sortRunsNewestFirst(groups[i].Runs)
-		linkRuns(groups[i].Runs)
-	}
-
-	return groups, failed
-}
-
-// buildInventoryGroups composes the Inventories page's groups, showing
-// all the runs of the configurations in older, and the source buckets S3
-// couldn't list.
-//
-//nolint:gocritic // as groupRuns
-func (h *Handlers) buildInventoryGroups(ctx context.Context, views []inventory.MergedInventory, older map[string]bool) ([]InventoryGroup, []string) {
-	configs, failed := h.groupRuns(ctx, views)
-	groups := make([]InventoryGroup, 0, len(configs))
-	for _, c := range configs {
-		g := InventoryGroup{SourceBucket: c.SourceBucket, Name: c.Name, ListError: c.ListError, ShowOlder: older[c.SourceBucket+"/"+c.Name]}
-		for i := range c.Runs {
-			run := &c.Runs[i]
-			if !run.prominent() {
-				g.Older++
-				if !g.ShowOlder {
-					continue
-				}
-			}
-			h.addStats(ctx, run)
-			if g.Loaded == nil && run.Stats != nil {
-				g.Loaded = run
-			}
-			g.Runs = append(g.Runs, *run)
-		}
-		groups = append(groups, g)
-	}
-	h.annotateGroupsFromConfig(ctx, groups)
-
-	return groups, failed
-}
-
-func (h *Handlers) annotateGroupsFromConfig(ctx context.Context, groups []InventoryGroup) {
-	// One query for every configuration, not one per group.
-	cfgs, err := h.configStore.List(ctx)
-	if err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("list configurations for inventories page")
-	}
-	byID := make(map[string]*inventory.Config, len(cfgs))
-	for i := range cfgs {
-		byID[cfgs[i].ConfigID()] = &cfgs[i]
-	}
-	for i := range groups {
-		g := &groups[i]
-		m := h.managed[g.ConfigID()]
-		g.AutoLoadManaged, g.RetentionManaged = m.AutoLoad, m.Retention
-		if cfg, ok := byID[g.ConfigID()]; ok {
-			g.AutoLoad, g.Retention = cfg.AutoLoad, cfg.RetentionCount
-			if h.autoLoads(cfg) {
-				g.PollError = summarizePollError(cfg.LastPollError)
-				if cfg.PollBackoffUntil.After(time.Now()) {
-					g.PollRetryAt = templates.Timestamp(cfg.PollBackoffUntil)
-				}
-			}
-		}
-		if g.Retention == 0 {
-			g.Retention = h.configStore.DefaultRetention()
-		}
-		if !g.AutoLoad || !h.autoLoadRunning {
-			for j := range g.Runs {
-				g.Runs[j].AutoLoadFailureCount = 0
-			}
-		}
-	}
-}
-
-// autoLoads: the server auto-loads cfg's runs, so its poll and load
-// failures are current.
-func (h *Handlers) autoLoads(cfg *inventory.Config) bool { return h.autoLoadRunning && cfg.AutoLoad }
-
-// autoLoadConfigs is every configuration the server auto-loads, by id.
-func (h *Handlers) autoLoadConfigs(ctx context.Context) map[string]inventory.Config {
-	configs, err := h.configStore.List(ctx)
-	if err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("list configurations")
-	}
-	out := make(map[string]inventory.Config, len(configs))
-	for i := range configs {
-		if h.autoLoads(&configs[i]) {
-			out[configs[i].ConfigID()] = configs[i]
-		}
-	}
-
-	return out
-}
-
 // errNotListed: S3 hasn't been listed yet.
 var errNotListed = errors.New("the inventory source hasn't been listed yet")
 
 // listedRuns is the snapshot's runs for the JSON API, which has no
 // place for a notice: until there is a good listing it is an error, not
 // a short list.
-func (h *Handlers) listedRuns(ctx context.Context) ([]inventory.MergedInventory, error) {
+func (h *Handlers) listedRuns(ctx context.Context) ([]inventory.MergedInventory, inventory.Listing, error) {
 	views, listing, err := h.discovery.Snapshot(ctx)
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("discovery snapshot: %w", err)
+		return nil, listing, fmt.Errorf("discovery snapshot: %w", err)
 	case !listing.At.IsZero():
-		return views, nil
+		return views, listing, nil
 	case listing.Err != nil:
-		return nil, listing.Err
+		return nil, listing, listing.Err
 	}
 
-	return nil, errNotListed
+	return nil, listing, errNotListed
 }
 
 // ListDiscoveredAPI lists inventories under the configured S3 source,
 // merging in any current load state. Returns 503 when discovery is not
 // configured (server started without --s3-source or --index-source).
 func (h *Handlers) ListDiscoveredAPI(w http.ResponseWriter, r *http.Request) {
-	views, err := h.listedRuns(r.Context())
+	views, _, err := h.listedRuns(r.Context())
 	if err != nil {
 		if errors.Is(err, inventory.ErrDiscoveryDisabled) {
 			WriteJSONError(w, http.StatusServiceUnavailable, "discovery not configured (start the server with --s3-source or --index-source)")

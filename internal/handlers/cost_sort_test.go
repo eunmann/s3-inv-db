@@ -11,6 +11,7 @@ import (
 	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/pkg/extsort"
+	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
@@ -54,8 +55,8 @@ func buildCostIndex(t *testing.T, objs []costObj) string {
 }
 
 // buildTestIndex is buildCostIndex; without classes, of an inventory
-// that has no StorageClass column.
-func buildTestIndex(t *testing.T, objs []costObj, classes bool) string {
+// that has no StorageClass column; with a source, one that records it.
+func buildTestIndex(t *testing.T, objs []costObj, classes bool, source ...format.Source) string {
 	t.Helper()
 	agg := extsort.NewAggregator(len(objs)*4, 0)
 	for _, o := range objs {
@@ -73,6 +74,9 @@ func buildTestIndex(t *testing.T, objs []costObj, classes bool) string {
 	}
 	if !classes {
 		builder.OmitTiers()
+	}
+	for _, s := range source {
+		builder.SetSource(s)
 	}
 	for _, r := range rows {
 		if err := builder.Add(r); err != nil {

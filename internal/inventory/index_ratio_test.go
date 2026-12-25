@@ -67,9 +67,9 @@ func TestEstimateIndexBytes_ClampsLearned(t *testing.T) {
 
 // A configuration's ratio is kept per configuration, replaced by its
 // latest run, and absent before any.
-func TestConfigStore_IndexRatio(t *testing.T) {
+func TestRatioStore_IndexRatio(t *testing.T) {
 	ctx := t.Context()
-	store := inventory.NewConfigStore(dbtest.OpenMemDB(t))
+	store := inventory.NewRatioStore(dbtest.OpenMemDB(t))
 	if got, err := store.IndexRatio(ctx, "src", "inv"); err != nil || got != (inventory.IndexRatio{}) {
 		t.Fatalf("IndexRatio before any run = %+v, %v; want none", got, err)
 	}
@@ -84,9 +84,6 @@ func TestConfigStore_IndexRatio(t *testing.T) {
 	if got, err := store.IndexRatio(ctx, "src", "other"); err != nil || got != (inventory.IndexRatio{}) {
 		t.Errorf("another configuration's IndexRatio = %+v, %v; want none", got, err)
 	}
-	if _, err := store.Get(ctx, "src", "inv"); err == nil {
-		t.Error("recording a ratio created a configuration row")
-	}
 }
 
 // learning is a Discovery whose gate loads every run, as the real gate
@@ -99,7 +96,7 @@ type learning struct {
 
 // learningDiscovery returns a learning Discovery whose builds return
 // dir and which learns index ratios in store.
-func learningDiscovery(t *testing.T, store *inventory.ConfigStore, dir string) *learning {
+func learningDiscovery(t *testing.T, store *inventory.RatioStore, dir string) *learning {
 	t.Helper()
 	mgr := inventory.NewCatalog(nil)
 	t.Cleanup(func() { _ = mgr.Close() })
@@ -130,7 +127,7 @@ func TestDiscovery_LoadEstimatesFromPreviousRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := inventory.NewConfigStore(dbtest.OpenMemDB(t))
+	store := inventory.NewRatioStore(dbtest.OpenMemDB(t))
 	d := learningDiscovery(t, store, dir)
 
 	published := inventory.Inventory{SourceBucket: "b", Name: "idx", Run: "2026-01-01T00-00Z", ManifestKey: "p", FileFormat: inventory.IndexFileFormat, TotalBytes: int64(indexBytes)}
@@ -161,12 +158,12 @@ func TestDiscovery_LearnedRatioSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := dbtest.OpenMemDB(t)
-	before := learningDiscovery(t, inventory.NewConfigStore(db), dir)
+	before := learningDiscovery(t, inventory.NewRatioStore(db), dir)
 	if err := before.Load(t.Context(), csvRun("i", "2026-01-01T00-00Z", 2*indexBytes)); err != nil {
 		t.Fatal(err)
 	}
 
-	after := learningDiscovery(t, inventory.NewConfigStore(db), dir)
+	after := learningDiscovery(t, inventory.NewRatioStore(db), dir)
 	next := inventory.Inventory{SourceBucket: "b", Name: "i", Run: "2026-01-02T00-00Z", ManifestKey: "k", FileFormat: "Parquet", TotalBytes: int64(2 * indexBytes)}
 	if err := after.Load(t.Context(), next); err != nil {
 		t.Fatal(err)
@@ -190,7 +187,7 @@ func TestDiscovery_TinyRunDoesNotInflateNextEstimate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := learningDiscovery(t, inventory.NewConfigStore(dbtest.OpenMemDB(t)), dir)
+	d := learningDiscovery(t, inventory.NewRatioStore(dbtest.OpenMemDB(t)), dir)
 	tiny := max(indexBytes/10, 1)
 	large := 1000 * indexBytes
 	for _, disc := range []inventory.Inventory{
@@ -203,5 +200,41 @@ func TestDiscovery_TinyRunDoesNotInflateNextEstimate(t *testing.T) {
 	}
 	if conservative := inventory.EstimateIndexBytes("CSV", large, inventory.IndexRatio{}); d.estimates[1] > conservative {
 		t.Errorf("estimate after a tiny run = %d, above the conservative %d", d.estimates[1], conservative)
+	}
+}
+
+// TestDiscovery_Fit: what the budget would say to a run comes from its
+// listed size and the ratio its inventory learned; with too little known
+// the run counts as fitting.
+func TestDiscovery_Fit(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	t.Cleanup(func() { _ = mgr.Close() })
+	ratios := inventory.NewRatioStore(dbtest.OpenMemDB(t))
+	if err := ratios.RecordIndexRatio(t.Context(), "b", "learned", inventory.IndexRatio{FileFormat: "CSV", Ratio: 0.5}); err != nil {
+		t.Fatal(err)
+	}
+	fail := false
+	disc := inventory.NewDiscovery(mgr, inventory.WithIndexRatios(ratios), inventory.WithFit(func(_ inventory.ID, estimate uint64) (inventory.LoadFit, error) {
+		if fail {
+			return inventory.LoadFit{}, errFakeS3Throttled
+		}
+
+		return inventory.LoadFit{NeedBytes: estimate, Fits: estimate < 2_000}, nil
+	}))
+	const run = "2026-01-01T00-00Z"
+	learned, unknown := disc.Fit(t.Context(), csvRun("learned", run, 1_000)), disc.Fit(t.Context(), csvRun("new", run, 1_000))
+	if !learned.Fits || learned.NeedBytes != inventory.EstimateIndexBytes("CSV", 1_000, inventory.IndexRatio{FileFormat: "CSV", Ratio: 0.5}) {
+		t.Errorf("learned ratio: %+v", learned)
+	}
+	if unknown.Fits || unknown.NeedBytes <= learned.NeedBytes {
+		t.Errorf("no history: %+v, want the conservative estimate refused", unknown)
+	}
+	unsized := csvRun("new", run, 0)
+	if fit := disc.Fit(t.Context(), unsized); !fit.Fits {
+		t.Errorf("unknown size: %+v", fit)
+	}
+	fail = true
+	if fit := disc.Fit(t.Context(), csvRun("new", run, 1_000)); !fit.Fits {
+		t.Errorf("planner failed: %+v", fit)
 	}
 }

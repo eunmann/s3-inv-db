@@ -1,0 +1,67 @@
+{{- /* One inventory's runs. Takes a handlers.RunsData; the block
+       refreshes itself when one of them changes. */ -}}
+<div id="runs" data-run-group="{{.Config}}" data-background-refresh hx-get="{{.SelfURL}}" hx-trigger="live-refresh" hx-sync="this:queue last" hx-swap="outerHTML" hx-disinherit="*">
+{{template "listing_notice" .Notice}}
+{{with .ListError}}<div class="note warn"><strong>{{template "icon_warn"}}The runs of this inventory couldn't be listed.</strong> {{.}}</div>{{end}}
+<section class="p" aria-labelledby="runs-title">
+<div class="h"><h1 id="runs-title">{{.Title}}</h1><span class="s m">{{.Terms}}</span></div>
+{{if .Rows}}
+<table class="stack" role="table" aria-labelledby="runs-title">
+    <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Run</th><th scope="col" role="columnheader">Est. $/mo</th><th scope="col" role="columnheader">Change</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">Change</th><th scope="col" role="columnheader">Objects</th><th scope="col" role="columnheader">On this server</th><th scope="col" role="columnheader"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody role="rowgroup">
+    {{range .Rows}}
+    <tr role="row" id="{{.DomID}}">
+        <td class="n" role="cell">
+            {{- if .State.IsLoaded}}<a id="{{.DomID}}-browse" href="{{.BrowseHref}}" title="{{.RunLabel}}">{{.LongDate}}</a>{{else}}<span title="{{.RunLabel}}">{{.LongDate}}</span>{{end}}
+            {{- if .Gone}} <span class="tag warn">No longer in S3</span>{{end}}
+            {{- if .Busy}}<div class="s m">{{template "run_progress" .RunView}}</div>
+            {{- else if .Failed}}<div class="s"><span class="tag bad">{{template "icon_bad"}}Load failed</span> {{.ErrorSummary}}</div>
+            {{- else if .Cancelled}}<div class="s m">Loading was cancelled</div>
+            {{- else if and .UserUnloaded (not .State.IsLoaded)}}<div class="s m">Unloaded by hand; it doesn't load by itself again</div>{{end}}
+            {{- with .ManifestError}}<div class="s">{{.}}</div>{{end}}
+            {{- if and .AutoLoadFailureCount (not .Busy) (not .State.IsLoaded)}}<div class="s m">{{plural .AutoLoadFailures "automatic load" "automatic loads"}} failed{{with .AutoLoadBackoffUntil}}; next try after {{.}}{{end}}</div>{{end}}
+        </td>
+        {{- $id := .DomID}}{{$c := .Change}}{{$first := .First}}
+        {{- with .Figures}}
+        <td role="cell" data-u="/mo">{{.CostH.HTML}}</td>
+        <td role="cell">{{if $first}}<span class="m">first</span>{{else}}{{with $c}}{{.Cost.HTML}}{{end}}{{end}}</td>
+        <td role="cell">{{.SizeH.HTML}}</td>
+        <td role="cell">{{if $first}}<span class="m">first</span>{{else}}{{with $c}}{{.Size.HTML}}{{end}}{{end}}</td>
+        <td role="cell" data-u="objects">{{.ObjectsH.HTML}}</td>
+        {{- else}}
+        <td role="cell" class="why m" colspan="5">{{if .NoRoom}}{{.NoRoom}}{{else if not (or .Busy .Failed)}}Never loaded{{end}}</td>
+        {{- end}}
+        <td role="cell">{{if .State.IsLoaded}}{{.OnDisk}}{{if .ByHand}}<div class="s m">stays until unloaded</div>{{end}}{{else}}<span class="m">not loaded</span>{{end}}</td>
+        <td role="cell"><span class="acts">
+            {{- with .CompareHref}}<a id="{{$id}}-compare" href="{{.}}">Compare</a>{{end}}
+            {{- template "run_unload" .RunView}}{{template "run_load" .RunView}}
+            <a id="{{.DomID}}-log" href="{{.LogToggle}}" hx-get="{{.LogToggle}}" hx-target="#runs" hx-swap="outerHTML" hx-replace-url="true" hx-sync="closest [data-run-group]:replace" aria-expanded="{{if .Log}}true{{else}}false{{end}}" aria-label="Log of {{.LongDate}}">Log</a>
+        </span></td>
+    </tr>
+    {{- if .Log}}
+    <tr class="log" role="row" id="{{.DomID}}-log-row" data-live-inv="{{.CompositeID}}" {{template "job_attrs" .Log.Job}}{{with .Log.Job}} data-live-stage="{{.Stage}}"{{end}}>
+        <td colspan="8" role="cell">{{template "build_log" .Log}}</td>
+    </tr>
+    {{- end}}
+    {{end}}
+    </tbody>
+</table>
+{{else}}<div class="foot m">No completed run yet.</div>{{end}}
+{{if .Hidden}}<div class="foot"><a id="runs-all" href="{{.ToggleURL}}" hx-get="{{.ToggleURL}}" hx-target="#runs" hx-swap="outerHTML" hx-replace-url="true" hx-sync="closest [data-run-group]:replace">Show {{plural .Hidden "older run" "older runs"}}</a></div>{{end}}
+</section>
+<p class="s m">{{.Disk}}</p>
+</div>
+
+{{- /* A run's build, step by step. Takes a *handlers.BuildLog. */}}
+{{define "build_log"}}
+{{- if .Job}}
+    {{with .Error}}<pre>{{.}}</pre>{{end}}
+    <p>
+        {{- if .Job.State.IsLive}}{{if .Job.StartedAt.IsZero}}Queued.{{else}}Running for <span data-elapsed-since="{{rfc3339 .Job.StartedAt}}">{{clock .Job.StartedAt}}</span>{{with .Deadline}}{{if not .IsZero}}, <span data-deadline="{{rfc3339 .}}">~{{$.Left}} left</span>{{end}}{{end}}.{{end}}{{with .Baseline}} This inventory's last build took {{.}}.{{end}}
+        {{- else}}{{if .Job.FinishedAt.IsZero}}{{else}}Ended {{timestamp .Job.FinishedAt}}{{with .Took}}, after {{.}}{{end}}.{{end}}{{end -}}
+    </p>
+    {{if .Steps}}<ol>{{range .Steps}}<li>{{.Label}}{{if .Running}}, <span data-elapsed-since="{{rfc3339 .StartedAt}}">{{clock .StartedAt}}</span>{{end}}{{with .Detail}}{{", "}}{{.}}{{end}}{{if .Failed}} <strong>failed</strong>{{end}}</li>{{end}}</ol>{{end}}
+    {{range .Attempts}}<p class="m">{{.}}</p>{{end}}
+{{- else}}<p>{{with .Took}}Loaded in {{.}}.{{else}}No build on record.{{end}}</p>{{end}}
+{{with .Source}}<div class="m">{{range .}}<p>{{.}}</p>{{end}}</div>{{end}}
+{{end}}

@@ -13,13 +13,43 @@ import (
 )
 
 type tierTestRow struct {
-	counts, bytes [tiers.NumTiers]uint64
+	counts, bytes [tiers.NumSlots]uint64
+}
+
+// addTo adds the row to plan, without noncurrent stats when it has none.
+//
+//nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
+func (r *tierTestRow) addTo(plan *TierStatsPlan, count, bytes uint64, slots []uint64) (uint64, []uint64, error) {
+	var old *tiers.Stats
+	if [tiers.NumTiers]uint64(r.counts[tiers.NumTiers:]) != [tiers.NumTiers]uint64{} ||
+		[tiers.NumTiers]uint64(r.bytes[tiers.NumTiers:]) != [tiers.NumTiers]uint64{} {
+		old = &tiers.Stats{Counts: [tiers.NumTiers]uint64(r.counts[tiers.NumTiers:]), Bytes: [tiers.NumTiers]uint64(r.bytes[tiers.NumTiers:])}
+	}
+
+	return plan.Add((*[tiers.NumTiers]uint64)(r.counts[:]), (*[tiers.NumTiers]uint64)(r.bytes[:]), old, count, bytes, slots)
+}
+
+// versionedTiers has a class with noncurrent versions, one without and
+// one with nothing else.
+var versionedTiers = []tiers.ID{
+	tiers.Standard, tiers.StandardIA, tiers.GlacierIR,
+	tiers.Noncurrent(tiers.Standard), tiers.Noncurrent(tiers.DeepArchive),
+}
+
+// allTierSlots is every slot an index can have.
+func allTierSlots() []tiers.ID {
+	ids := make([]tiers.ID, tiers.NumSlots)
+	for i := range ids {
+		ids[i] = tiers.ID(i)
+	}
+
+	return ids
 }
 
 //nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
 func (r *tierTestRow) totals() (uint64, uint64) {
 	var c, b uint64
-	for id := range tiers.NumTiers {
+	for id := range tiers.NumSlots {
 		c += r.counts[id]
 		b += r.bytes[id]
 	}
@@ -46,7 +76,7 @@ func planTierRows(t *testing.T, present []tiers.ID, rows []tierTestRow, force ti
 	for _, i := range order {
 		c, b := rows[i].totals()
 		var err error
-		if _, slots, err = plan.Add(&rows[i].counts, &rows[i].bytes, c, b, slots[:0]); err != nil {
+		if _, slots, err = rows[i].addTo(plan, c, b, slots[:0]); err != nil {
 			t.Fatalf("plan row %d: %v", i, err)
 		}
 	}
@@ -58,8 +88,8 @@ func planTierRows(t *testing.T, present []tiers.ID, rows []tierTestRow, force ti
 // each slot's count and bytes, the slots in tier-ID order.
 //
 //nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
-func rowSlots(present []tiers.ID, row *tierTestRow) (uint32, []uint64) {
-	var mask uint32
+func rowSlots(present []tiers.ID, row *tierTestRow) (uint64, []uint64) {
+	var mask uint64
 	var slots []uint64
 	for slot, id := range slices.Sorted(slices.Values(present)) {
 		if row.counts[id] != 0 || row.bytes[id] != 0 {
@@ -73,13 +103,13 @@ func rowSlots(present []tiers.ID, row *tierTestRow) (uint32, []uint64) {
 
 // writeTierRows writes rows, in order, by plan into dir and returns
 // their masks.
-func writeTierRows(t *testing.T, dir string, plan *TierStatsPlan, present []tiers.ID, rows []tierTestRow) []uint32 {
+func writeTierRows(t *testing.T, dir string, plan *TierStatsPlan, present []tiers.ID, rows []tierTestRow) []uint64 {
 	t.Helper()
 	tw, err := NewTierStatsWriter(dir, plan, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	masks := make([]uint32, len(rows))
+	masks := make([]uint64, len(rows))
 	for i := range rows {
 		var slots []uint64
 		masks[i], slots = rowSlots(present, &rows[i])
@@ -108,7 +138,7 @@ func buildTierIndex(t *testing.T, present []tiers.ID, rows []tierTestRow, force 
 		coreRows[i] = coreTestRow{count: c, bytes: b, child: uint64(len(rows)), mask: masks[i]}
 	}
 	writeCoreFiles(t, dir, coreRows, plan.MaskEncoding())
-	data, err := tiers.EncodeManifest(present)
+	data, err := tiers.EncodeManifest(present, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,21 +183,39 @@ func checkBreakdowns(t *testing.T, present []tiers.ID, rows []tierTestRow, tr *T
 	t.Helper()
 	sentinel := TierBreakdown{TierName: "sentinel", Bytes: 1, ObjectCount: 1}
 	var buf []TierBreakdown
+	var classes []tiers.ID
+	for _, id := range present {
+		classes = append(classes, id.Class())
+	}
+	slices.Sort(classes)
+	classes = slices.Compact(classes)
 	for pos := range rows {
 		all := tr.BreakdownAll(uint64(pos))
-		if len(all) != len(present) {
-			t.Fatalf("row %d: BreakdownAll has %d tiers, want %d", pos, len(all), len(present))
+		if len(all) != len(classes) {
+			t.Fatalf("row %d: BreakdownAll has %d tiers, want %d", pos, len(all), len(classes))
 		}
 		nonZero := 0
-		for i, id := range present {
+		var oldCount, oldBytes uint64
+		for i, id := range classes {
 			tb := all[i]
-			if tb.TierID != id || tb.ObjectCount != rows[pos].counts[id] || tb.Bytes != rows[pos].bytes[id] {
-				t.Fatalf("row %d tier %d: got (%d, %d), want (%d, %d)",
-					pos, id, tb.ObjectCount, tb.Bytes, rows[pos].counts[id], rows[pos].bytes[id])
+			old := tiers.Noncurrent(id)
+			row := &rows[pos]
+			want := TierBreakdown{
+				TierID: id, TierName: tiers.AllTiers()[id].Name,
+				ObjectCount: row.counts[id] + row.counts[old], Bytes: row.bytes[id] + row.bytes[old],
+				NoncurrentCount: row.counts[old], NoncurrentBytes: row.bytes[old],
 			}
+			if tb != want {
+				t.Fatalf("row %d tier %d: got %+v, want %+v", pos, id, tb, want)
+			}
+			oldCount += tb.NoncurrentCount
+			oldBytes += tb.NoncurrentBytes
 			if tb.ObjectCount != 0 || tb.Bytes != 0 {
 				nonZero++
 			}
+		}
+		if c, b := tr.Noncurrent(uint64(pos)); c != oldCount || b != oldBytes {
+			t.Fatalf("row %d: Noncurrent = (%d, %d), want (%d, %d)", pos, c, b, oldCount, oldBytes)
 		}
 		want := tr.Breakdown(uint64(pos))
 		if got := len(want); got != nonZero {
@@ -243,6 +291,10 @@ func TestTierStatsLayoutsRoundTrip(t *testing.T) {
 		{"all_sparse", all, 0.1, 20, 40},
 		{"all_dense", all, 1, 20, 40},
 		{"wide_values", three, 0.6, 40, 60},
+		{"noncurrent_sparse", versionedTiers, 0.2, 20, 40},
+		{"noncurrent_dense", versionedTiers, 0.9, 20, 40},
+		{"every_slot_sparse", allTierSlots(), 0.05, 20, 40},
+		{"every_slot_dense", allTierSlots(), 1, 20, 40},
 	} {
 		for _, layout := range []struct {
 			name  string
@@ -274,7 +326,7 @@ func TestTierStatsLayoutsRoundTrip(t *testing.T) {
 // that auto picks the smaller, with the plain mask and past 8 tiers.
 func TestTierStatsChoosesSmallerLayout(t *testing.T) {
 	four := []tiers.ID{tiers.Standard, tiers.StandardIA, tiers.GlacierIR, tiers.DeepArchive}
-	for _, present := range [][]tiers.ID{four, tiers.AllTierIDs()} {
+	for _, present := range [][]tiers.ID{four, tiers.AllTierIDs(), versionedTiers, allTierSlots()} {
 		for _, p := range []float64{0.05, 0.3, 0.95} {
 			r := rand.New(rand.NewPCG(7, uint64(p*100)))
 			rows := randomTierRows(r, present, 2000, p, 10, 30)
@@ -330,7 +382,7 @@ func TestTierStatsPlanRejectsInconsistentRows(t *testing.T) {
 	// A refused row appends nothing to what the slots already held.
 	held := []uint64{7}
 	add := func(row *tierTestRow, totalCount, totalBytes uint64) error {
-		mask, slots, err := plan.Add(&row.counts, &row.bytes, totalCount, totalBytes, held)
+		mask, slots, err := row.addTo(plan, totalCount, totalBytes, held)
 		if err != nil && (mask != 0 || !slices.Equal(slots, held)) {
 			t.Errorf("refused row: mask %b, slots %v; want 0 and %v", mask, slots, held)
 		}
@@ -377,17 +429,19 @@ func TestTierStatsPlanAddGivesSlots(t *testing.T) {
 		tiers.AllTierIDs(),
 		{tiers.GlacierIR, tiers.ExpressOneZone, tiers.Snow},
 		{tiers.Outposts},
+		versionedTiers,
+		allTierSlots(),
 	} {
 		for _, p := range []float64{0.05, 0.3, 1} {
 			plan, err := NewTierStatsPlan(present)
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows := randomTierRows(rand.New(rand.NewPCG(uint64(len(present)), uint64(p*100))), present, 2000, p, 30, 60)
+			rows := randomTierRows(rand.New(rand.NewPCG(uint64(len(present)), uint64(p*100))), present, 2000, p, 30, 58)
 			held := []uint64{1, 2, 3}
 			for i := range rows {
 				c, b := rows[i].totals()
-				mask, slots, err := plan.Add(&rows[i].counts, &rows[i].bytes, c, b, held)
+				mask, slots, err := rows[i].addTo(plan, c, b, held)
 				if err != nil {
 					t.Fatalf("%d tiers, row %d: %v", len(present), i, err)
 				}
@@ -416,7 +470,7 @@ func TestTierStatsWriterRejectsMalformedSlots(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
 			slots []uint64
-			mask  uint32
+			mask  uint64
 		}{
 			{"a mask past the slots", []uint64{1, 1}, 1 << 3},
 			{"too few values", []uint64{1, 1}, 0b011},
@@ -440,19 +494,19 @@ func TestTierStatsWriterRejectsMalformedSlots(t *testing.T) {
 // decodes each row's mask to the slots holding data.
 func TestTierStatsMaskMatchesData(t *testing.T) {
 	three := []tiers.ID{tiers.Standard, tiers.StandardIA, tiers.GlacierIR}
-	for _, present := range [][]tiers.ID{three, tiers.AllTierIDs()} {
+	for _, present := range [][]tiers.ID{three, tiers.AllTierIDs(), versionedTiers, allTierSlots()} {
 		for _, force := range []tierLayout{tierLayoutDense, tierLayoutMulti} {
 			rows := randomTierRows(rand.New(rand.NewPCG(9, 9)), present, 500, 0.3, 8, 20)
 			_, tr := buildTierIndex(t, present, rows, force)
 			for pos := range rows {
-				var want uint32
+				var want uint64
 				for slot, id := range present {
 					if rows[pos].counts[id] != 0 || rows[pos].bytes[id] != 0 {
 						want |= 1 << slot
 					}
 				}
 				var counts, bytesArr [maxTierSlots]uint64
-				if got := tr.fill(uint64(pos), &counts, &bytesArr); got != want {
+				if got := tr.fill(uint64(pos), counts[:], bytesArr[:]); got != want {
 					t.Fatalf("%d tiers, layout %d, row %d: mask %b, want %b", len(present), force, pos, got, want)
 				}
 			}
@@ -538,7 +592,7 @@ func TestTierStatsWriterRejectsRowsOffPlan(t *testing.T) {
 // written are byte for byte the same.
 func TestTierStatsPlanIgnoresRowOrder(t *testing.T) {
 	three := []tiers.ID{tiers.Standard, tiers.GlacierIR, tiers.DeepArchive}
-	for _, present := range [][]tiers.ID{{tiers.GlacierIR}, three, tiers.AllTierIDs()} {
+	for _, present := range [][]tiers.ID{{tiers.GlacierIR}, three, tiers.AllTierIDs(), versionedTiers, allTierSlots()} {
 		for _, p := range []float64{0.05, 0.4, 1} {
 			for _, force := range []tierLayout{tierLayoutAuto, tierLayoutDense, tierLayoutMulti} {
 				r := rand.New(rand.NewPCG(uint64(len(present)), uint64(p*100)+uint64(force)))
@@ -665,6 +719,54 @@ func TestSlotBitsWidthsAreWidestValues(t *testing.T) {
 		widest = max(widest, byteWidthOf(v))
 		if got := b.widths().count; got != widest {
 			t.Fatalf("after %d values: count width %d, want %d", i+1, got, widest)
+		}
+	}
+}
+
+// TestTierStatsClassesUnknown: an index of an inventory without a
+// StorageClass column tells its noncurrent versions apart, but no class.
+func TestTierStatsClassesUnknown(t *testing.T) {
+	present := []tiers.ID{tiers.Standard, tiers.Noncurrent(tiers.Standard)}
+	rows := randomTierRows(rand.New(rand.NewPCG(1, 1)), present, 200, 0.6, 8, 30)
+	cr, _ := buildTierIndex(t, present, rows, tierLayoutAuto)
+	dir := filepath.Dir(cr.mmap.path)
+	data, err := tiers.EncodeManifest(present, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, tiers.ManifestFile), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := OpenTierStats(dir, cr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	if tr.HasTierData() {
+		t.Error("HasTierData with unknown classes")
+	}
+	old := tiers.Noncurrent(tiers.Standard)
+	for i := range rows {
+		if got := tr.Breakdown(uint64(i)); len(got) != 0 {
+			t.Fatalf("row %d: breakdown %+v without classes", i, got)
+		}
+		if c, b := tr.Noncurrent(uint64(i)); c != rows[i].counts[old] || b != rows[i].bytes[old] {
+			t.Fatalf("row %d: Noncurrent = (%d, %d), want (%d, %d)", i, c, b, rows[i].counts[old], rows[i].bytes[old])
+		}
+	}
+}
+
+// TestOpenTierStatsRejectsBadManifest: slots out of order, repeated or
+// of no known class are refused, not read as another class.
+func TestOpenTierStatsRejectsBadManifest(t *testing.T) {
+	for name, slots := range map[string][]tiers.Info{
+		"out of order":  {{ID: 3, Name: "a"}, {ID: 1, Name: "b"}},
+		"repeated":      {{ID: 3, Name: "a"}, {ID: 3, Name: "a"}},
+		"old first":     {{ID: 1, Name: "a", Noncurrent: true}, {ID: 2, Name: "b"}},
+		"unknown class": {{ID: tiers.NumTiers, Name: "a"}},
+	} {
+		if got, err := tierClasses(slots); !errors.Is(err, errTierStatsLayout) {
+			t.Errorf("%s: %+v, %v; want errTierStatsLayout", name, got, err)
 		}
 	}
 }

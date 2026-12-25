@@ -48,9 +48,23 @@ func TestSortLinks_IndicatorsAndToggles(t *testing.T) {
 		"objects": {Sort: "objects", Dir: "asc", Indicator: "↓"},
 		"size":    {Sort: "size", Dir: "desc", Indicator: ""},
 		"cost":    {Sort: "cost", Dir: "desc", Indicator: ""},
+
+		"size_change": {Sort: "size_change", Dir: "desc"},
+		"cost_change": {Sort: "cost_change", Dir: "desc"},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("inventory.SortLinks (-want +got):\n%s", diff)
+	}
+}
+
+// The page sorts by change; the API doesn't, as it lists one run's
+// children.
+func TestNormalizePageSort(t *testing.T) {
+	for in, want := range map[string][2]string{"size_change": {"size_change", "size"}, "cost_change": {"cost_change", "size"}, "cost": {"cost", "cost"}, "nope": {"size", "size"}} {
+		page, api := inventory.NormalizePageSort(in, ""), inventory.NormalizeSort(in, "")
+		if got := [2]string{page.Col, api.Col}; got != want || page.Dir != "desc" {
+			t.Errorf("%s: page %+v, API %+v, want %v", in, page, api, want)
+		}
 	}
 }
 

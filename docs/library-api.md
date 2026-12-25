@@ -49,7 +49,16 @@ fmt.Printf("%d objects, %d bytes\n", stats.ObjectCount, stats.TotalBytes)
 - **Top-N**: `TopByBytes`, `TopByCount`, `TopFiltered`, and
   `RankDescendants` (either direction: largest or smallest first). They
   read the depth-block bounds and then about k blocks of stats.
+- **Splits**: `SplitSpace` (where a prefix's bytes are) and
+  `SplitChanges` (what changed between two indexes): a few prefixes at
+  any depth that, with what is left, add up exactly. Their cost follows
+  the smallest share listed and the depth, not the index's size.
+- **Search**: `MatchPrefix` (the children an unknown prefix may be the
+  start of, by binary search).
 - **Per-tier**: `HasTierData`, `TierBreakdown`, `TierBreakdownMap`.
+- **Coverage**: `Source` (the bucket, the scan date, the columns the
+  inventory had) and `Noncurrent` (the noncurrent versions under a
+  prefix; false when the inventory doesn't say which they are).
 
 ## Non-obvious invariants
 

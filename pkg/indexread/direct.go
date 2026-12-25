@@ -1,10 +1,6 @@
 package indexread
 
-import (
-	"fmt"
-
-	"github.com/eunmann/s3-inv-db/pkg/tiers"
-)
+import "fmt"
 
 // Direct is the objects directly under a prefix: in none of its child
 // prefixes. Tiers is empty when there are none or the index has no tier
@@ -36,37 +32,24 @@ func (idx *Index) DirectObjects(pos uint64) (Direct, error) {
 // the children's stats. It reads their tiers only when the prefix has
 // direct objects.
 func (idx *Index) DirectObjectsBeside(pos uint64, children Stats) (Direct, error) {
-	total := idx.Stats(pos)
-	if children.ObjectCount > total.ObjectCount || children.TotalBytes > total.TotalBytes {
-		return Direct{}, fmt.Errorf("%w: row %d holds %+v, its children %+v", ErrIndexInconsistent, pos, total, children)
-	}
-	d := Direct{ObjectCount: total.ObjectCount - children.ObjectCount, TotalBytes: total.TotalBytes - children.TotalBytes}
-	if d.ObjectCount == 0 || !idx.HasTierData() {
-		return d, nil
-	}
-	span, err := idx.DescendantSpan(pos, 1)
-	if err != nil {
-		return Direct{}, err
-	}
-	var buf []TierBreakdown
-	var counts, bytes [tiers.NumTiers]uint64
-	for p := span.Lo; p < span.Hi; p++ {
-		buf = idx.AppendTierBreakdown(buf[:0], p)
-		for _, tb := range buf {
-			counts[tb.TierID] += tb.ObjectCount
-			bytes[tb.TierID] += tb.Bytes
+	var t ownTally
+	t.hold(idx.Stats(pos), nil)
+	t.cede(children, nil)
+	if t.valid() && t.stats().ObjectCount > 0 && idx.HasTierData() {
+		t.hold(idx.Stats(pos), idx.TierBreakdown(pos))
+		span, err := idx.DescendantSpan(pos, 1)
+		if err != nil {
+			return Direct{}, err
+		}
+		var buf []TierBreakdown
+		for p := span.Lo; p < span.Hi; p++ {
+			buf = idx.AppendTierBreakdown(buf[:0], p)
+			t.cede(Stats{}, buf)
 		}
 	}
-	for _, tb := range idx.TierBreakdown(pos) {
-		if counts[tb.TierID] > tb.ObjectCount || bytes[tb.TierID] > tb.Bytes {
-			return Direct{}, fmt.Errorf("%w: row %d's children hold more %s than it does", ErrIndexInconsistent, pos, tb.TierName)
-		}
-		tb.ObjectCount -= counts[tb.TierID]
-		tb.Bytes -= bytes[tb.TierID]
-		if tb.ObjectCount > 0 {
-			d.Tiers = append(d.Tiers, tb)
-		}
+	if !t.valid() {
+		return Direct{}, fmt.Errorf("%w: row %d holds less than its children", ErrIndexInconsistent, pos)
 	}
 
-	return d, nil
+	return Direct{Stats: t.stats(), Tiers: t.tiers()}, nil
 }

@@ -61,6 +61,10 @@ type Config struct {
 	// this is the best case for in-order paths; the default random order
 	// is the realistic one.
 	SortedKeys bool
+	// OldVersions has UploadMultiChunkInventory list every version: each
+	// object of the preset once more as an older version. Objects counts
+	// both. CSV only.
+	OldVersions bool
 	// Format is the S3 target's data file format; empty is FormatCSV.
 	Format Format
 }

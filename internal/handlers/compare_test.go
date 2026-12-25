@@ -3,7 +3,6 @@ package handlers_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/internal/handlers"
@@ -11,22 +10,16 @@ import (
 )
 
 func TestComparePage_FirstVisitShowsPicker(t *testing.T) {
-	f := newTestFixture(t)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/compare", http.NoBody)
 	w := httptest.NewRecorder()
-	f.h.ComparePage(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-	}
-	body := w.Body.String()
-	for _, want := range []string{"Compare runs", `id="from"`, `id="to"`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("body missing %q", want)
+	compareViewHandlers(t).ComparePage(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/compare", http.NoBody))
+	doc := parseHTML(t, w.Body.String())
+	for _, sel := range []string{"#compare-form select#from", "#compare-form select#to", `#compare-form input#prefix[name="prefix"]`} {
+		if doc.Find(sel).Length() != 1 {
+			t.Errorf("no %s", sel)
 		}
 	}
-	// No comparison should render when from/to are absent.
-	if strings.Contains(body, "Show unchanged") {
-		t.Error("level table rendered without from/to selected")
+	if doc.Find("#level-title").Length() != 0 {
+		t.Error("level rendered without from/to selected")
 	}
 }
 
@@ -81,23 +74,6 @@ func TestBuildComparePicker_OnlyLoadedAndThreePart(t *testing.T) {
 	// Newest-first: 2026-05-13 before 2026-05-12.
 	if got.Groups[0].Options[0].ID != inventory.ID(cfgOne+"/2026-05-13T03-00Z") {
 		t.Errorf("newest run should be first: got %q", got.Groups[0].Options[0].ID)
-	}
-}
-
-func TestComparePage_PrefixInputPresentOnFirstVisit(t *testing.T) {
-	f := newTestFixture(t)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/compare", http.NoBody)
-	w := httptest.NewRecorder()
-	f.h.ComparePage(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
-	}
-	body := w.Body.String()
-	if !strings.Contains(body, `id="prefix"`) {
-		t.Errorf("body missing prefix input")
-	}
-	if !strings.Contains(body, `name="prefix"`) {
-		t.Errorf("body missing prefix name=")
 	}
 }
 

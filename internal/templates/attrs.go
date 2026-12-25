@@ -4,13 +4,19 @@ import (
 	"net/url"
 )
 
-// BrowseLink returns the URL of a drill-down link to prefix in
-// inventory inventoryID at page size pageSize: what url.Values of the
-// three encodes, empty values left out. Handlers set it per row as the
-// link's href and hx-get, so a table row costs no template func calls
+// BrowseView is what every link of a Browse page keeps: the inventory and,
+// unless they are the default ones, its run, the run it is compared with
+// and the page size.
+type BrowseView struct {
+	Inventory, Run, Since, PageSize string
+}
+
+// BrowseLink returns the URL of prefix in v: what url.Values of its
+// parameters encodes, empty values left out. Handlers set it per row as
+// the link's href and hx-get, so a table row costs no template func calls
 // for its link.
-func (b BasePath) BrowseLink(inventoryID, prefix, pageSize string) string {
-	return linkURL(b, "/browse", [][2]string{{"inventory_id", inventoryID}, {"page_size", pageSize}, {"prefix", prefix}})
+func (b BasePath) BrowseLink(v BrowseView, prefix string) string {
+	return linkURL(b, "/browse", [][2]string{{"inventory", v.Inventory}, {"page_size", v.PageSize}, {"prefix", prefix}, {"run", v.Run}, {"since", v.Since}})
 }
 
 // CompareLink returns the URL of a compare drill-down link: what a

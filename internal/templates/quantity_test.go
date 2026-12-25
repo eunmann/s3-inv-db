@@ -44,13 +44,13 @@ func TestPlural(t *testing.T) {
 }
 
 func TestKeyHTML(t *testing.T) {
-	const mark = `<span class="rounded bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200" title="A character that can't be shown as itself">`
+	const mark = `<span class="esc" title="A character that can't be shown as itself">`
 	for key, want := range map[string]string{
-		"a  b": `<bdi class="whitespace-pre-wrap">a  b</bdi>`,
-		"<b>&": `<bdi class="whitespace-pre-wrap">&lt;b&gt;&amp;</bdi>`,
-		"x\n":  `<bdi class="whitespace-pre-wrap">x` + mark + `\n</span></bdi>`,
-		"\xff": `<bdi class="whitespace-pre-wrap">` + mark + `\xff</span></bdi>`,
-		"":     `<span class="italic font-sans">(empty name)</span>`,
+		"a  b": `<bdi class="key">a  b</bdi>`,
+		"<b>&": `<bdi class="key">&lt;b&gt;&amp;</bdi>`,
+		"x\n":  `<bdi class="key">x` + mark + `\n</span></bdi>`,
+		"\xff": `<bdi class="key">` + mark + `\xff</span></bdi>`,
+		"":     `<span class="italic">(empty name)</span>`,
 	} {
 		if got := string(templates.KeyHTML(key)); got != want {
 			t.Errorf("KeyHTML(%q)\n got %s\nwant %s", key, got, want)

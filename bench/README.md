@@ -192,6 +192,8 @@ case for the build's in-order paths. `shape=realistic/format=parquet`
 is the realistic objects as Snappy-compressed Parquet in AWS's column
 layout (raw keys, the same ETags and dates; about 66 MiB for 1M), so
 a build from each format can be compared on the same objects.
+`shape=realistic/versions=all` lists each of those objects twice, the
+latest version and an older one, so every prefix holds both.
 Unique_dirs (`uploads/<user>/<uuid>/<file>`, a directory per object)
 is outside the gate; it sizes scratch and index disk for prefix-heavy
 inventories (docs/operations.md). An A/B across a seeder change

@@ -42,6 +42,25 @@ const (
 	NumTiers // Sentinel value for array sizing
 )
 
+// NumSlots is the IDs a build and an index tell apart: each storage
+// class's current objects, then each one's noncurrent versions.
+const NumSlots = 2 * NumTiers
+
+// Noncurrent returns the ID of class id's noncurrent versions, which
+// only tier slots use: a TierBreakdown is by class.
+func Noncurrent(id ID) ID { return id + NumTiers }
+
+// IsNoncurrent reports whether id is a class's noncurrent versions.
+func (id ID) IsNoncurrent() bool { return id >= NumTiers }
+
+// Class returns the storage class of id, current or noncurrent.
+func (id ID) Class() ID { return id % NumTiers }
+
+// Stats is objects and bytes by storage class.
+type Stats struct {
+	Counts, Bytes [NumTiers]uint64
+}
+
 // SmallObjectThresholdBytes is the size below which AWS bills an object
 // differently: Intelligent-Tiering neither monitors nor moves it, and
 // STANDARD_IA, ONEZONE_IA and GLACIER_IR bill it as this size.
@@ -57,6 +76,8 @@ type Info struct {
 	Name       string `json:"name"`
 	FilePrefix string `json:"file"`
 	ID         ID     `json:"id"`
+	// Noncurrent: the slot holds the class's noncurrent versions.
+	Noncurrent bool `json:"noncurrent,omitempty"`
 }
 
 // allTiers is the canonical tier-ID-ordered list. Kept private so
@@ -287,20 +308,25 @@ const ManifestFile = "tiers.json"
 // Manifest is written to tiers.json in the index directory.
 type Manifest struct {
 	Tiers []Info `json:"tiers"`
+	// ClassesUnknown: the inventory has no StorageClass column, so the
+	// slots tell only current objects from noncurrent versions.
+	ClassesUnknown bool `json:"classes_unknown,omitempty"`
 }
 
-// EncodeManifest returns the contents of tiers.json listing only the
-// tiers that have data.
-func EncodeManifest(presentTiers []ID) ([]byte, error) {
+// EncodeManifest returns the contents of tiers.json listing the slots
+// that have data.
+func EncodeManifest(present []ID, classesUnknown bool) ([]byte, error) {
 	mapping := NewMapping()
 	manifest := Manifest{
-		Tiers: make([]Info, 0, len(presentTiers)),
+		Tiers:          make([]Info, 0, len(present)),
+		ClassesUnknown: classesUnknown,
 	}
-	for _, id := range presentTiers {
-		info, ok := mapping.ByID(id)
-		if !ok {
+	for _, id := range present {
+		info, ok := mapping.ByID(id.Class())
+		if !ok || id >= NumSlots {
 			return nil, fmt.Errorf("%w: %d", ErrUnknownTierID, id)
 		}
+		info.Noncurrent = id.IsNoncurrent()
 		manifest.Tiers = append(manifest.Tiers, info)
 	}
 

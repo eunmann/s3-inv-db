@@ -7,10 +7,10 @@ const (
 	// MagicNumber identifies s3-inv-db files.
 	MagicNumber uint32 = 0x53334944 // "S3ID"
 	// Version is the current format version. Readers accept only this
-	// version; an index written by another version is rebuilt. 16:
-	// small STANDARD_IA, ONEZONE_IA and GLACIER_IR objects have tiers of
-	// their own, and a tier mask takes up to 3 bytes.
-	Version uint32 = 16
+	// version; an index written by another version is rebuilt. 17:
+	// levels of bounds above the depth blocks, and tier slots for old
+	// versions.
+	Version uint32 = 17
 )
 
 // Header is the common header for all columnar files.

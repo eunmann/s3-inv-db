@@ -38,6 +38,11 @@ func EncodeCSVGz(srcBucket string, seed int64, objects []benchutil.FakeObject) (
 	return encodeCSVGz(srcBucket, seed, objects)
 }
 
+// EncodeVersionedCSVGz exposes encodeVersionedCSVGz for tests.
+func EncodeVersionedCSVGz(srcBucket string, seed int64, objects []benchutil.FakeObject) (DataPayload, error) {
+	return encodeVersionedCSVGz(srcBucket, seed, objects)
+}
+
 // EncodeParquet exposes encodeParquet for tests.
 func EncodeParquet(srcBucket string, seed int64, objects []benchutil.FakeObject) (DataPayload, error) {
 	return encodeParquet(srcBucket, seed, objects)

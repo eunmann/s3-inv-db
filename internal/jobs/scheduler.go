@@ -130,7 +130,7 @@ type SubmitOption func(*Job)
 
 // WithFollowOn links a new job to the terminal prev it retries: it
 // carries prev's ID as PrevJobID and increments AttemptCount so the
-// drawer's attempt badge + previous-attempt chain populate.
+// build log's earlier attempts populate.
 func WithFollowOn(prev Job) SubmitOption {
 	return func(j *Job) {
 		j.PrevJobID = prev.ID
@@ -364,7 +364,7 @@ func (s *Scheduler) run(ctx context.Context, cancel context.CancelCauseFunc, job
 
 // closeOpenStages stamps EndedAt/Duration on every in-progress stage
 // when the job hits a terminal state. Failed/cancelled/aborted stages
-// also get an Err so the drawer's per-stage rows surface the cause
+// also get an Err so the build log's steps surface the cause
 // instead of looking like an unfinished spinner. Clones the slice
 // before mutating so already-published snapshots stay immutable across
 // the SSE marshal.
