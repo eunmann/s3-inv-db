@@ -477,7 +477,8 @@ func (a *Aggregator) PrefixCount() int {
 
 // Node indexes, block indexes and key references are 32 bits. Full
 // reports the aggregator full this far short of either limit, more than
-// one key can take: aggNodeLimit nodes, blockLimit block entries or
+// one key can take, with the blocks the path may still need when it
+// settles: aggNodeLimit nodes, blockLimit block entries or
 // arenaChunkLimit key chunks.
 const (
 	aggNodeLimit    = deadNode - 1<<20
@@ -591,6 +592,9 @@ func tierIDsFromMask(mask uint64) []tiers.ID {
 // the next spill will take if that is more. A spill keeps the table and
 // the scratch.
 func (a *Aggregator) EstimatedMemoryUsage() int64 {
+	// What the path holds may give its nodes blocks they don't have yet.
+	a.settlePath()
+
 	return a.bytes + a.children.heapBytes() + a.scratchBytes()
 }
 

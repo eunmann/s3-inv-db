@@ -282,6 +282,100 @@ func TestAggregatorAdversarialOrdersAreExact(t *testing.T) {
 	}
 }
 
+// cursorRows is agg's rows read through its run cursors, as a merge
+// reads them.
+func cursorRows(t *testing.T, agg *Aggregator) []*PrefixRow {
+	t.Helper()
+	merged, err := drainMerge(agg.runSources())
+	if err != nil {
+		t.Fatal(err)
+	}
+	agg.reset()
+	rows := make([]*PrefixRow, len(merged))
+	for i := range merged {
+		rows[i] = &merged[i]
+	}
+
+	return rows
+}
+
+// TestAggregatorEstimateAfterEveryRow: the estimate counts the blocks the
+// objects on the path still call for.
+func TestAggregatorEstimateAfterEveryRow(t *testing.T) {
+	keys := pathTestKeys(rand.New(rand.NewPCG(5, 4)), 200)
+	agg := NewAggregator(0, 0)
+	for i, k := range keys {
+		agg.AddObject(k, 1, tiers.ID(i%int(tiers.NumSlots)))
+		estimate := agg.EstimatedMemoryUsage()
+		checkAggregatorAccounting(t, agg)
+		if settled := agg.EstimatedMemoryUsage(); estimate != settled {
+			t.Fatalf("after row %d: estimate %d, %d once settled", i, estimate, settled)
+		}
+	}
+}
+
+// TestAggregatorSpillAfterEveryRow: a spill after any row, however it
+// reads the nodes and whatever the path still holds, gives a direct
+// count of the rows so far, and the rest of the rows one of theirs.
+func TestAggregatorSpillAfterEveryRow(t *testing.T) {
+	// A key and its older versions follow one another.
+	distinct := pathTestKeys(rand.New(rand.NewPCG(21, 4)), 12)
+	random := make([]string, 0, 3*len(distinct)+6)
+	for _, k := range distinct {
+		random = append(random, k, k, k)
+	}
+	random = append(random, "a/b/c/d/e/x", "a/b/c/d/e/x", "a/b/c/d/y", "a/b/c/d/y", "a/b/", "a/z")
+	sorted := slices.Clone(random)
+	slices.Sort(sorted)
+	reversed := slices.Clone(sorted)
+	slices.Reverse(reversed)
+	// Runs of one class, and versions beside current objects.
+	tierOf := func(i int) tiers.ID {
+		class := tiers.ID(i/7%3) * 4
+		if i%3 > 0 {
+			return tiers.Noncurrent(class)
+		}
+
+		return class
+	}
+	readers := map[string]func(*testing.T, *Aggregator) []*PrefixRow{
+		"drain":      func(_ *testing.T, agg *Aggregator) []*PrefixRow { return agg.Drain() },
+		"memory run": memRunRows,
+		"cursors":    cursorRows,
+	}
+	for order, keys := range map[string][]string{"random": random, "sorted": sorted, "reversed": reversed} {
+		whole := referenceAggregateTiers(keys, 0, tierOf)
+		for reader, read := range readers {
+			for _, segmentEvery := range []int{0, len(keys), 7} {
+				for cut := range keys {
+					where := fmt.Sprintf("%s, %s, segments of %d, spill after row %d", order, reader, segmentEvery, cut)
+					agg := NewAggregator(0, 0)
+					got := map[string]PrefixRow{}
+					for i, k := range keys {
+						if segmentEvery > 0 && i%segmentEvery == 0 {
+							agg.StartSegment()
+						}
+						agg.AddObject(k, uint64(len(k)+i), tierOf(i))
+						if i != cut {
+							continue
+						}
+						mergeRows(got, read(t, agg))
+						if want := referenceAggregateTiers(keys[:cut+1], 0, tierOf); !sameRows(want, got) {
+							t.Fatalf("%s: first spill (-reference +aggregator):\n%s", where, gocmp.Diff(want, got))
+						}
+					}
+					if agg.PrefixCount() > 0 {
+						mergeRows(got, read(t, agg))
+					}
+					if !sameRows(whole, got) {
+						t.Fatalf("%s: both spills (-reference +aggregator):\n%s", where, gocmp.Diff(whole, got))
+					}
+				}
+			}
+		}
+	}
+}
+
 // checkAggregatorAccounting recomputes from the nodes what the
 // aggregator has counted: the estimate (every node, its key and the class
 // blocks, the node table's slots, the spill's scratch). It checks that
