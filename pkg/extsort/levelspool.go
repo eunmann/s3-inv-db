@@ -305,9 +305,9 @@ type spoolRecord struct {
 	count, bytes uint64
 	childLocal   uint64 // the prefix's first child, within depth+1
 	parentLocal  uint64 // the parent, within depth-1; 0 for the root
-	// tiers holds the values of the tier slots in tierMask, as
-	// format.TierStatsPlan.Add gives them, in a buffer the record's
-	// filler owns.
+	// tiers holds the values of the tier slots in tierMask, which add up
+	// to count and bytes, as format.TierStatsPlan.Add gives them, in a
+	// buffer the record's filler owns.
 	tiers    []uint64
 	segID    uint32
 	tierMask uint64
@@ -339,7 +339,8 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 		return err
 	}
 	// A record is its length, then its fields, so the reader can decode
-	// it from one slice of its buffer.
+	// it from one slice of its buffer. The last tier slot is left out: it
+	// is the totals less the others.
 	s.rec = s.rec[:0]
 	buf := binary.AppendUvarint(s.rec, r.count)
 	buf = binary.AppendUvarint(buf, r.bytes)
@@ -347,7 +348,7 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 	buf = binary.AppendUvarint(buf, r.parentLocal)
 	buf = binary.AppendUvarint(buf, uint64(r.segID))
 	buf = binary.AppendUvarint(buf, r.tierMask)
-	for _, v := range r.tiers {
+	for _, v := range r.tiers[:max(len(r.tiers)-2, 0)] {
 		buf = binary.AppendUvarint(buf, v)
 	}
 	s.rec = buf
@@ -533,8 +534,15 @@ func decodeSpoolRecord(buf []byte, r *spoolRecord, vals []uint64) ([]uint64, err
 	}
 	r.tierMask = mask
 	start := len(vals)
-	for range 2 * bits.OnesCount64(r.tierMask) {
-		vals = append(vals, next())
+	if mask != 0 {
+		count, size := r.count, r.bytes
+		for range bits.OnesCount64(mask) - 1 {
+			c, b := next(), next()
+			count -= c
+			size -= b
+			vals = append(vals, c, b)
+		}
+		vals = append(vals, count, size)
 	}
 	if buf == nil || len(buf) != 0 {
 		return vals[:start], errSpoolTruncated

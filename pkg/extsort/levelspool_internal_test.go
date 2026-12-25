@@ -38,8 +38,23 @@ func spoolTestRecord(i int) spoolRecord {
 	for j := range bits.OnesCount64(r.tierMask) {
 		r.tiers = append(r.tiers, uint64(i+j), uint64(i)<<20|uint64(j))
 	}
+	fitLastSlot(&r)
 
 	return r
+}
+
+// fitLastSlot makes r's last tier slot what the others leave of its
+// totals, modulo 1<<64.
+func fitLastSlot(r *spoolRecord) {
+	n := len(r.tiers)
+	if n == 0 {
+		return
+	}
+	r.tiers[n-2], r.tiers[n-1] = r.count, r.bytes
+	for k := 0; k < n-2; k += 2 {
+		r.tiers[n-2] -= r.tiers[k]
+		r.tiers[n-1] -= r.tiers[k+1]
+	}
 }
 
 // TestLevelSpoolWritesEveryRecordInOrder: records handed over across
@@ -448,6 +463,7 @@ func TestSpoolReaderFillsTheBuffer(t *testing.T) {
 	for range 2 * tiers.NumSlots {
 		big.tiers = append(big.tiers, math.MaxUint64)
 	}
+	fitLastSlot(&big)
 	size := len(spoolStream(t, []spoolRecord{big}))
 	want := []spoolRecord{spoolTestRecord(0), big, spoolTestRecord(2)}
 	data := spoolStream(t, want)

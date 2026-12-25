@@ -69,7 +69,7 @@ output, never in `/tmp` (which may be RAM). It holds at most two
 downloaded Parquet files per worker (CSV files never touch it), the
 run files (deleted as merged, the
 last ones before the index finalizes), the
-level spool (~19 B per prefix) and the hash builder's spill files (24 B
+level spool (~15 B per prefix) and the hash builder's spill files (24 B
 per prefix, each deleted once its partition is built). Every scratch
 file is written in sequence and read in long sequential runs (the level
 spool by every core at once, 16Ki rows a run), so a build whose scratch
