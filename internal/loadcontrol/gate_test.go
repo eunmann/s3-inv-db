@@ -1086,3 +1086,38 @@ func TestGate_Load_ManualLoadCountsHeadroomInUse(t *testing.T) {
 		t.Errorf("%s state = %s, want loaded: nothing is evicted for a refused load", a1, got.State)
 	}
 }
+
+// Pages ask Fit for every run they show, so it doesn't wait for an
+// eviction held up by a reader.
+func TestGate_Fit_DoesNotWaitForAnEviction(t *testing.T) {
+	ctx := t.Context()
+	mgr := inventory.NewCatalog(nil)
+	defer mgr.Close()
+	dir := buildIndexDir(t)
+	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+	a1, c1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("c/inv/2026-01-01T00-00Z")
+	gate, _, size := budgetedRuns(t, mgr, ok, 0, []inventory.ID{a1}, c1)
+	release := holdReaders(t, mgr, a1)
+	loadErr := make(chan error, 1)
+	go func() {
+		loadErr <- gate.Load(ctx, c1, ok, inventory.GatedLoadOptions{EstimateBytes: size, Pin: true})
+	}()
+	awaitFirstUnloaded(t, mgr, a1)
+	fitErr := make(chan error, 1)
+	go func() {
+		_, err := gate.Fit(c1, size)
+		fitErr <- err
+	}()
+	select {
+	case err := <-fitErr:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("Fit waits for the eviction")
+	}
+	release()
+	if err := <-loadErr; err != nil {
+		t.Errorf("load %s: %v", c1, err)
+	}
+}
