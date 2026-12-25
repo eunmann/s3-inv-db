@@ -162,10 +162,11 @@ tidy: ## go mod tidy + verify, both modules
 	go -C $(CLIENT) mod tidy
 	go mod verify
 
+# Dependabot's tidy adds the released client's checksums; both forms pass.
 tidy-check: ## Fail if either module's go.mod/go.sum is not tidy
 	$(TIDY_ROOT)
 	go -C $(CLIENT) mod tidy
-	git diff --exit-code -- go.mod go.sum $(CLIENT)/go.mod
+	git diff --exit-code -I'^$(CLIENT_MOD) ' -- go.mod go.sum $(CLIENT)/go.mod
 
 # Each module is checked against its own binaries and tests. deadcode's
 # default filter, the root's module path, also matches the client's, so

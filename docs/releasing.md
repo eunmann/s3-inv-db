@@ -36,8 +36,9 @@ replace github.com/eunmann/s3-inv-db/client v0.3.1 => ./client
   `go install …@version` for a module whose `go.mod` has a `replace`,
   which is why v0.3.0 could not be installed that way.
 - `go mod tidy` ignores `go.work` too. `make tidy` runs it with a
-  replace that lasts for that one command, so the root's `go.sum` never
-  lists the client.
+  replace that lasts for that one command, so it leaves the client out of
+  the root's `go.sum`. Dependabot's tidy adds it; `make tidy-check`
+  accepts both.
 - The PR that prepares a release sets the version in both files. The
   workflow refuses a `go.mod` that names another version, and a
   `go.work` still naming the previous one fails every build.
