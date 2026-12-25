@@ -38,10 +38,12 @@ func TestStartWritebackClosesItsDescriptor(t *testing.T) {
 	if _, err := f.Write(data); err != nil {
 		t.Fatal(err)
 	}
-	startWriteback(f)
+	done := make(chan struct{})
+	startWriteback(f, func() { close(done) })
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
+	<-done
 	deadline := time.Now().Add(10 * time.Second)
 	for openDescriptorsOf(t, path) > 0 {
 		if time.Now().After(deadline) {

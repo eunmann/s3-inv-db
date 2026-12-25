@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // Checksums holds the manifest checksums of an index's files, each
@@ -109,6 +110,10 @@ type hashedFile struct {
 	pos  int64 // the sequential offset
 	size int64
 	mu   sync.Mutex
+	// dirty is the bytes written since the last writeback began; one runs
+	// at a time.
+	dirty       atomic.Int64
+	writingBack atomic.Bool
 	// overwritten is set when bytes were written twice or cut off.
 	overwritten bool
 }
@@ -143,6 +148,7 @@ func WriteFile(path string, data []byte, sums *Checksums) error {
 func (f *hashedFile) Write(p []byte) (int, error) {
 	n, err := f.file.Write(p)
 	f.extendRun(p[:n])
+	f.wrote(n)
 	if err != nil {
 		return n, fmt.Errorf("index file: %w", err)
 	}
@@ -154,6 +160,7 @@ func (f *hashedFile) Write(p []byte) (int, error) {
 func (f *hashedFile) WriteAt(p []byte, off int64) (int, error) {
 	n, err := f.file.WriteAt(p, off)
 	f.hash(p[:n], off)
+	f.wrote(n)
 	if err != nil {
 		return n, fmt.Errorf("index file: %w", err)
 	}
@@ -254,8 +261,20 @@ func (f *hashedFile) add(r crcRange) {
 	f.ranges = append(f.ranges, r)
 }
 
+// writebackEvery is how much of a file is written before its writeback
+// starts, so the disk works while the build does, not after it.
+const writebackEvery = 16 << 20
+
+// wrote counts n more bytes written.
+func (f *hashedFile) wrote(n int) {
+	if f.dirty.Add(int64(n)) >= writebackEvery && f.writingBack.CompareAndSwap(false, true) {
+		f.dirty.Store(0)
+		startWriteback(f.file, func() { f.writingBack.Store(false) })
+	}
+}
+
 // startWriteback starts writing the file's dirty pages to disk.
-func (f *hashedFile) startWriteback() { startWriteback(f.file) }
+func (f *hashedFile) startWriteback() { startWriteback(f.file, func() {}) }
 
 // Close records the file's checksum, when every byte was written once,
 // and closes it.

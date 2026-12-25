@@ -6,4 +6,4 @@ import "os"
 
 // startWriteback is a no-op where there is no sync_file_range: the
 // sync before publishing writes the file.
-func startWriteback(*os.File) {}
+func startWriteback(_ *os.File, done func()) { done() }
