@@ -9,6 +9,10 @@ updates:
     groups:
       go-minor-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # v0.6 buffers whole parts in memory: TestDownloadToReader_MemoryIsBounded fails.
+      - dependency-name: github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager
+        versions: [">=0.6.0, <0.7.0"]
 
   # Every action is pinned by commit SHA with a trailing `# vX.Y.Z`
   # comment; Dependabot moves the SHA and the comment together.

@@ -538,7 +538,7 @@ func TestAutoLoader_ConfigsSharingACapDoNotEvictEachOther(t *testing.T) {
 
 			continue
 		}
-		if !strings.Contains(info.Error, budget.KeptRunsReason) || !info.AutoLoadBackoffUntil.After(time.Now()) || info.AutoLoadFailureCount != 1 {
+		if !strings.Contains(info.Error, budget.KeptOtherReason) || !info.AutoLoadBackoffUntil.After(time.Now()) || info.AutoLoadFailureCount != 1 {
 			t.Errorf("refused run: error %q, retry %v, failures %d; want the reason and one backoff", info.Error, info.AutoLoadBackoffUntil, info.AutoLoadFailureCount)
 		}
 	}
@@ -837,5 +837,61 @@ func TestAutoLoader_BuildsOverlapOnceAdmitted(t *testing.T) {
 		if info.State != inventory.StateLoaded {
 			t.Errorf("%s is %s (%s), want loaded: the builds didn't overlap", info.ID, info.State, info.Error)
 		}
+	}
+}
+
+// A newest run whose build always fails never costs the older run its
+// place under a cap that fits one: the older run stays loaded and is
+// built once. Repaired, the newest replaces it.
+func TestAutoLoader_BrokenNewestRunKeepsTheOlderLoaded(t *testing.T) {
+	ctx := t.Context()
+	const newest, older = inventory.ID("a/inv/2026-01-02T00-00Z"), inventory.ID("a/inv/2026-01-01T00-00Z")
+	mgr := newCatalog(t)
+	t.Cleanup(func() { _ = mgr.Close() })
+	mgr.SetIndexRemover(func(inventory.ID) error { return nil })
+	disc := &fakeDiscovery{enabled: true, catalog: mgr, views: []inventory.MergedInventory{view("a", older.Split().Run)}}
+	idx := buildIndex(t)
+	tracker := budget.New(idx.size*3/2, 0, mgr.LoadedBytes)
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, keep(2)))
+	broken := true
+	builds := map[inventory.ID]int{}
+	load := func(ctx context.Context, inv inventory.Inventory, _ events.ProgressFunc, _ *events.Bus, admitted func()) error {
+		return gate.Load(ctx, inv.CompositeID(), func(context.Context, inventory.Info) (string, error) {
+			builds[inv.CompositeID()]++
+			if broken && inv.CompositeID() == newest {
+				return "", errBoom
+			}
+
+			return idx.dir, nil
+		}, inventory.GatedLoadOptions{EstimateBytes: idx.size, Admitted: admitted})
+	}
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: load, Submitter: &inlineSubmitter{}, History: noJobs{}, Manager: mgr}, nil)
+	clk := &clock{}
+	clk.at.Store(time.Now().Unix())
+	a.SetClock(clk.now)
+	state := func(id inventory.ID) inventory.State {
+		info, _ := mgr.Get(id)
+
+		return info.State
+	}
+
+	a.Tick(ctx)
+	disc.views = append(disc.views, view("a", newest.Split().Run))
+	const ticks = 12
+	for tick := range ticks {
+		clk.advance(2 * time.Hour) // past every backoff
+		a.Tick(ctx)
+		if got := state(older); got != inventory.StateLoaded {
+			t.Fatalf("tick %d: the older run is %s, want loaded", tick+1, got)
+		}
+	}
+	if builds[older] != 1 || builds[newest] != ticks {
+		t.Errorf("builds = %v, want the older run once and the newest retried %d times", builds, ticks)
+	}
+	broken = false
+	clk.advance(2 * time.Hour)
+	a.Tick(ctx)
+	if n, o := state(newest), state(older); n != inventory.StateLoaded || o != inventory.StateNotLoaded {
+		t.Errorf("after the repair the newest is %s and the older %s, want loaded and not_loaded", n, o)
 	}
 }

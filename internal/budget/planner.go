@@ -24,23 +24,29 @@ func (e *PlannerRefusedError) Error() string {
 	return "disk-budget planner refused: " + e.Plan.Refusal
 }
 
-// KeptRunsReason is in the refusal of an auto-load that could only fit by
-// unloading runs auto-load keeps.
-const KeptRunsReason = "auto-load does not unload the newest run of another configuration"
+// Why an auto-load that could only fit by unloading runs auto-load keeps
+// is refused: one is in the refusal.
+const (
+	KeptOtherReason = "auto-load does not unload the newest run of another configuration"
+	KeptOwnReason   = "auto-load does not unload a newer run of the same configuration"
+)
 
 // Plan is the eviction plan for a pending load.
 type Plan struct {
 	Refusal string
-	// Evict comes out before the build: the disk the load needs. Runs
-	// past the configuration's retention go first, since they leave
-	// anyway, then the least recently used.
+	// Evict is what must come out for the disk the load needs. Runs past
+	// the configuration's retention go first, since they leave anyway,
+	// then the least recently used.
 	Evict []inventory.ID
 	// AfterLoad is what the load is expected to retire once it succeeds:
 	// runs past the configuration's retention whose disk the build doesn't
 	// need. Planner.Retire picks the actual runs then.
 	AfterLoad []inventory.ID
 	// FreedBytes is what Evict frees.
-	FreedBytes    uint64
+	FreedBytes uint64
+	// FreeBytes is what is free once Evict is out, of the need when
+	// settling.
+	FreeBytes     uint64
 	EstimateBytes uint64
 }
 
@@ -80,6 +86,17 @@ type Input struct {
 	Retiring map[inventory.ID]bool
 	// InFlight marks the runs of other loads not yet settled.
 	InFlight map[inventory.ID]bool
+	// Claimed marks the runs other loads evict once built. They free
+	// nothing for this one.
+	Claimed map[inventory.ID]bool
+	// Settling marks a target whose index is already counted:
+	// EstimateBytes is what must be freed for it.
+	Settling bool
+}
+
+// spokenFor reports whether evicting id would free nothing now.
+func (in *Input) spokenFor(id inventory.ID) bool {
+	return in.InFlight[id] || in.Claimed[id]
 }
 
 // Plan computes the eviction plan for in.
@@ -104,13 +121,17 @@ func (p *Planner) Plan(in Input) (Plan, error) {
 	var retire []inventory.Info
 	if !in.Pinned {
 		retire = pastRetention(in.All, in.Target, retention)
-		retire = slices.DeleteFunc(retire, func(info inventory.Info) bool { return in.InFlight[info.ID] })
+		retire = slices.DeleteFunc(retire, func(info inventory.Info) bool { return in.spokenFor(info.ID) })
 		for i := range retire {
 			candidates = drop(candidates, retire[i].ID)
 		}
 	}
 	plan := Plan{EstimateBytes: in.EstimateBytes}
-	need := requiredBytes(in.EstimateBytes, p.tracker.Available(), 0)
+	need := in.EstimateBytes
+	if !in.Settling {
+		need += p.tracker.Short()
+		need -= min(need, p.tracker.Available())
+	}
 	take := func(c *inventory.Info) {
 		plan.Evict = append(plan.Evict, c.ID)
 		plan.FreedBytes += c.IndexBytes
@@ -137,13 +158,17 @@ func (p *Planner) Plan(in Input) (Plan, error) {
 		}
 	}
 
+	plan.FreeBytes = plan.FreedBytes
+	if !in.Settling {
+		plan.FreeBytes = p.free(plan)
+	}
 	if need > 0 {
 		// Couldn't make enough room out of evictable runs.
 		switch {
-		case pool.kept:
+		case pool.kept != "":
 			plan.Refusal = fmt.Sprintf(
 				"need %d bytes but only %d available, and %s; unload a run or raise --max-index-disk",
-				in.EstimateBytes, p.tracker.Available()+plan.FreedBytes, KeptRunsReason)
+				in.EstimateBytes, plan.FreeBytes, pool.kept)
 		case pool.pinned:
 			plan.Refusal = fmt.Sprintf(
 				"need %d bytes after planned evictions but every remaining run was loaded by hand; unload one or raise --max-index-disk",
@@ -151,7 +176,7 @@ func (p *Planner) Plan(in Input) (Plan, error) {
 		default:
 			plan.Refusal = fmt.Sprintf(
 				"need %d bytes but only %d available even after evicting every auto-loaded run; raise --max-index-disk",
-				in.EstimateBytes, p.tracker.Available()+plan.FreedBytes)
+				in.EstimateBytes, plan.FreeBytes)
 		}
 
 		return plan, &PlannerRefusedError{Plan: plan}
@@ -178,8 +203,8 @@ func (p *Planner) Retire(target inventory.ID, all []inventory.Info) []inventory.
 // planPool is what a load may evict, and why some runs are not in it.
 type planPool struct {
 	eligible []inventory.Info
-	pinned   bool // a pinned run, or one of unknown size, is held back
-	kept     bool // a run an auto-load may not evict is held back
+	pinned   bool   // a pinned run, or one of unknown size, is held back
+	kept     string // why the runs an auto-load may not evict are held back, or ""
 }
 
 func (p *Planner) candidates(in Input) planPool {
@@ -191,9 +216,8 @@ func (p *Planner) candidates(in Input) planPool {
 		if info.ID == in.Target {
 			continue
 		}
-		// A loaded run still in flight has its bytes reserved: evicting it
-		// frees nothing until its load settles.
-		if info.State != inventory.StateLoaded || in.InFlight[info.ID] {
+		cfg := configOf(info.ID)
+		if info.State != inventory.StateLoaded || in.spokenFor(info.ID) {
 			continue
 		}
 		if info.Pinned {
@@ -208,7 +232,13 @@ func (p *Planner) candidates(in Input) planPool {
 			continue
 		}
 		if in.Auto && !autoMayEvict(in.Target, info.ID, isNewest, newest) {
-			pool.kept = true
+			// Held for being newest elsewhere, or for the target not being
+			// its configuration's newest.
+			if cfg == configOf(in.Target) || info.ID.Split().Run != newest[cfg] {
+				pool.kept = KeptOwnReason
+			} else if pool.kept == "" {
+				pool.kept = KeptOtherReason
+			}
 
 			continue
 		}
@@ -324,11 +354,9 @@ func drop(pool []inventory.Info, id inventory.ID) []inventory.Info {
 	return out
 }
 
-func requiredBytes(estimate, available, alreadyFreed uint64) uint64 {
-	have := available + alreadyFreed
-	if estimate <= have {
-		return 0
-	}
+// free is what a load could reserve once plan's runs are out.
+func (p *Planner) free(plan Plan) uint64 {
+	freed := plan.FreedBytes
 
-	return estimate - have
+	return p.tracker.Available() + freed - min(freed, p.tracker.Short())
 }

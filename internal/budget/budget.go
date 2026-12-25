@@ -5,6 +5,7 @@ package budget
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
@@ -22,10 +23,7 @@ var ErrReservationActive = errors.New("reservation already active")
 // the used function, derived from the catalog on every call, so there is
 // no second counter to drift out of step with what is actually loaded.
 type Tracker struct {
-	holds map[string]hold
-	// byRun is what holds reserve per run. Passed to used, so a run
-	// loaded but not yet settled isn't counted twice.
-	byRun    map[inventory.ID]uint64
+	holds    map[string]hold
 	used     UsedFunc
 	capBytes uint64
 	headroom uint64
@@ -33,14 +31,23 @@ type Tracker struct {
 	mu       sync.Mutex
 }
 
-// UsedFunc reports the bytes of every index currently held, less, for
-// each run in reserved, the bytes reserved for it.
-type UsedFunc func(reserved map[inventory.ID]uint64) uint64
+// UsedFunc reports the bytes of every index currently held but those of
+// the runs in except.
+type UsedFunc func(except map[inventory.ID]bool) uint64
 
-// hold is one load's reservation.
+// hold is one load's reservation. Until released, the runs it covers
+// count at its bytes only, even once the load's index is in place or a
+// claimed run is gone.
 type hold struct {
-	run   inventory.ID
-	bytes uint64
+	run    inventory.ID
+	claims []inventory.ID
+	bytes  uint64
+}
+
+// Claim is the runs a load evicts once built, and their size.
+type Claim struct {
+	Runs  []inventory.ID
+	Bytes uint64
 }
 
 // New constructs a Tracker; a nil used means nothing is held. Zero cap
@@ -51,7 +58,7 @@ func New(capBytes, headroomBytes uint64, used UsedFunc) *Tracker {
 		headroomBytes = capBytes
 	}
 	if used == nil {
-		used = func(map[inventory.ID]uint64) uint64 { return 0 }
+		used = func(map[inventory.ID]bool) uint64 { return 0 }
 	}
 
 	return &Tracker{
@@ -59,7 +66,6 @@ func New(capBytes, headroomBytes uint64, used UsedFunc) *Tracker {
 		headroom: headroomBytes,
 		used:     used,
 		holds:    make(map[string]hold),
-		byRun:    make(map[inventory.ID]uint64),
 	}
 }
 
@@ -92,12 +98,33 @@ func (t *Tracker) Available() uint64 {
 }
 
 func (t *Tracker) availableLocked() uint64 {
-	committed := t.used(t.byRun) + t.reserved + t.headroom
-	if committed >= t.capBytes {
-		return 0
+	return t.capBytes - min(t.capBytes, t.committedLocked()+t.headroom)
+}
+
+// committedLocked is the bytes held and reserved. Caller holds t.mu.
+func (t *Tracker) committedLocked() uint64 {
+	covered := make(map[inventory.ID]bool, len(t.holds))
+	for _, h := range t.holds {
+		covered[h.run] = true
+		for _, id := range h.claims {
+			covered[id] = true
+		}
 	}
 
-	return t.capBytes - committed
+	return t.used(covered) + t.reserved
+}
+
+// Short returns how far the held indexes and reservations reach into the
+// headroom or past it. Zero with no cap.
+func (t *Tracker) Short() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.capBytes == 0 {
+		return 0
+	}
+	committed := t.committedLocked() + t.headroom
+
+	return committed - min(committed, t.capBytes)
 }
 
 // Over returns how far the held indexes and reservations exceed the
@@ -106,7 +133,7 @@ func (t *Tracker) availableLocked() uint64 {
 func (t *Tracker) Over() uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	committed := t.used(t.byRun) + t.reserved
+	committed := t.committedLocked()
 	if t.capBytes == 0 || committed <= t.capBytes {
 		return 0
 	}
@@ -114,23 +141,33 @@ func (t *Tracker) Over() uint64 {
 	return committed - t.capBytes
 }
 
-// Reserve holds `bytes` against the cap for a load of run. Must be paired
-// with Release.
-func (t *Tracker) Reserve(token string, run inventory.ID, bytes uint64) error {
+// Reserve holds `bytes` against the cap for a load of run that evicts
+// claim once built: their disk is its to use, and all of it stays held,
+// so the runs still fit if the load fails. Must be paired with Release.
+func (t *Tracker) Reserve(token string, run inventory.ID, bytes uint64, claim Claim) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.capBytes == 0 || bytes == 0 {
+	if t.capBytes == 0 {
 		return nil
 	}
 	if _, exists := t.holds[token]; exists {
 		return fmt.Errorf("%w: %q", ErrReservationActive, token)
 	}
+	h := hold{run: run, claims: claim.Runs, bytes: max(bytes, claim.Bytes)}
+	t.holds[token] = h
 	if bytes > t.availableLocked() {
+		delete(t.holds, token)
+
 		return ErrOverBudget
 	}
-	t.holds[token] = hold{run: run, bytes: bytes}
-	t.reserved += bytes
-	t.byRun[run] += bytes
+	t.reserved += h.bytes
+	// A claimed run loaded anew is this load's: it counts again.
+	for other, o := range t.holds {
+		if other != token && slices.Contains(o.claims, run) {
+			o.claims = slices.DeleteFunc(slices.Clone(o.claims), func(id inventory.ID) bool { return id == run })
+			t.holds[other] = o
+		}
+	}
 
 	return nil
 }
@@ -145,8 +182,4 @@ func (t *Tracker) Release(token string) {
 	}
 	delete(t.holds, token)
 	t.reserved -= h.bytes
-	t.byRun[h.run] -= h.bytes
-	if t.byRun[h.run] == 0 {
-		delete(t.byRun, h.run)
-	}
 }

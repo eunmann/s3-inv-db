@@ -21,8 +21,9 @@ disk and memory, and what to watch. Settings are in
   when the disk can't hold them all it holds the newest. It doesn't
   bring back a run you unloaded or whose build you cancelled. A failed
   auto-load backs off from 1 minute to 1 hour. To make room it unloads
-  older runs, never another inventory's newest loaded one; with no room
-  left it fails and says so. Turn it off for one inventory in
+  older runs, once the new index is built, and never another
+  inventory's newest loaded one; with no room left it fails and says
+  so. Turn it off for one inventory in
   [`inventories[]`](configuration.md#inventories).
 - **Keeps history.** A run's objects, bytes and storage classes stay on
   its inventory's Runs page after the run is unloaded.
@@ -95,6 +96,12 @@ the least recently queried runs. It never evicts a run loaded by hand,
 which stays until it is unloaded (a load by hand that fails, is
 cancelled or is cut off by a restart doesn't count), or one being read:
 eviction waits for in-flight queries before deleting.
+
+A load by hand makes room before it builds. An auto-load unloads
+nothing until its index is built: a run whose build fails, once or
+every time, never costs a loaded run, and it is tried again after its
+backoff. Meanwhile both indexes are on disk, which the scratch space
+below allows for.
 
 Once built, a load counts at its measured size. If that puts the
 loaded indexes over `max_index_disk` (the headroom absorbs smaller

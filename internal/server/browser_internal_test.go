@@ -313,10 +313,18 @@ func (tb *tab) resize(width, height int64) {
 	tb.do(chromedp.EmulateViewport(width, height))
 }
 
+// swapped waits until htmx has wired up the content it last swapped in:
+// it attaches the handlers a moment after the content shows.
+func (tb *tab) swapped() {
+	tb.t.Helper()
+	tb.wait(`!document.querySelector('.htmx-added')`)
+}
+
 // click clicks the first element matching a CSS selector with real
 // mouse events, scrolling it into view first.
 func (tb *tab) click(selector string, opts ...chromedp.MouseOption) {
 	tb.t.Helper()
+	tb.swapped()
 	nodes, err := chromedp.Run(tb.ctx, chromedp.Nodes(chromedp.CSS(selector)))
 	if err != nil {
 		tb.t.Fatalf("find %s: %v", selector, err)
@@ -327,6 +335,7 @@ func (tb *tab) click(selector string, opts ...chromedp.MouseOption) {
 // press sends keys to the focused element; kb names the special ones.
 func (tb *tab) press(keys string) {
 	tb.t.Helper()
+	tb.swapped()
 	tb.do(chromedp.KeyEvent(keys))
 }
 
