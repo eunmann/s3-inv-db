@@ -48,7 +48,7 @@ func deepTierRows(depth int, present []tiers.ID) []*PrefixRow {
 
 // TestBuildManifestChecksumsTakenWhileWriting: across builds that
 // write every optional file (core patches, dense and multi tier layouts,
-// the multi layout's masks) and deep and wide trees, every file's
+// the multi layout's masks, the noncurrent versions' files) and deep and wide trees, every file's
 // manifest checksum was recorded by its writer, none was read back,
 // and each matches the file read afresh.
 func TestBuildManifestChecksumsTakenWhileWriting(t *testing.T) {
@@ -71,6 +71,9 @@ func TestBuildManifestChecksumsTakenWhileWriting(t *testing.T) {
 			}
 
 			return []tiers.ID{ten[i%10]}
+		})},
+		{"noncurrent versions, patched root", goldenVersioned, flatTierRows(5000, func(int) []tiers.ID {
+			return []tiers.ID{tiers.Standard, tiers.Noncurrent(tiers.Standard)}
 		})},
 	}
 	seen := map[string]bool{}
@@ -120,6 +123,8 @@ func TestBuildManifestChecksumsTakenWhileWriting(t *testing.T) {
 		format.PrefixTreeFile, format.CorePatchFile, format.CorePatchRowsFile,
 		tierFile(format.TierDenseFile), tierFile(format.TierMultiFile), tierFile(format.TierMultiRowsFile),
 		tierFile(format.TierMultiOffsetsFile), tierFile(format.TierMultiMaskFile),
+		tierFile(format.TierOldFile), tierFile(format.TierOldRowsFile),
+		tierFile(format.TierOldPatchFile), tierFile(format.TierOldPatchRowsFile),
 	} {
 		if !seen[name] {
 			t.Errorf("no build wrote %s; files written: %v", name, slices.Sorted(maps.Keys(seen)))

@@ -40,12 +40,16 @@ index/
 ├── prefix_dict.off.u64
 ├── prefix_tree.bin
 ├── build.json                     (CLI builds only; not in the manifest)
-└── tier_stats/                    (absent with one present tier)
+└── tier_stats/                    (absent with one storage class and no old versions)
     ├── tier_dense.bin             (dense layout), or
     ├── tier_multi.bin             (multi layout)
     ├── tier_multi.rows
     ├── tier_multi.off.u64
-    └── tier_multi.mask            (multi layout, past 8 tiers)
+    ├── tier_multi.mask            (multi layout, past 8 slots)
+    ├── tier_old.bin               (only with noncurrent versions)
+    ├── tier_old.rows
+    ├── tier_old_patch.bin         (only when patching pays)
+    └── tier_old_patch.rows
 ```
 
 `tiers.json` and the `tier_stats/` files are absent from an index with
@@ -68,6 +72,7 @@ flowchart LR
     SL -->|position| CS["core_stats.bin row<br/>count, bytes, child_start, tier field"]
     CS -. "sentinel value" .-> CP["core_patch.bin<br/>(rank in core_patch.rows)"]
     CS -->|"tier field + position"| TS["tier_stats/<br/>dense row, or multi slots<br/>(rank in tier_multi.rows)"]
+    CS -->|position| TO["tier_stats/tier_old.bin<br/>noncurrent count, bytes<br/>(rank in tier_old.rows)"]
     SL -->|position| PT["prefix_tree.bin row<br/>segment ID + parent distance"]
     PT -->|segment ID| PD["prefix_dict.bin / .off.u64"]
     PT -->|parent| PT
@@ -87,13 +92,13 @@ fields little-endian:
 | Offset | Size | Field | Description |
 |--------|------|-------|-------------|
 | 0 | 4 | Magic | `0x53334944` ("S3ID" in ASCII) |
-| 4 | 4 | Version | Format version (currently `17`) |
+| 4 | 4 | Version | Format version (currently `18`) |
 | 8 | 8 | Count | Number of rows |
 | 16 | 4 | Width | Row stride in bytes |
 
 Data follows as a packed array of fixed-stride rows (`core_stats.bin`,
-`tier_dense.bin` and `tier_multi.bin` put a field-width descriptor
-first; see below).
+`tier_dense.bin`, `tier_multi.bin` and `tier_old.bin` put a field-width
+descriptor first; see below).
 
 ### Variable-width arrays
 
@@ -142,7 +147,7 @@ cache lines measured no faster. `tier_mask` holds the prefix's tier
 mask, in which bit *i* is set when tier slot *i* (the *i*-th tier in
 `tiers.json`) holds data in this prefix, encoded by the tier layout
 (see [Tier Statistics](#tier-statistics)): the mask itself, nothing
-for the dense layout, or past 8 tiers in the multi layout a 1-byte
+for the dense layout, or past 8 slots in the multi layout a 1-byte
 code. Its width is 0 when no prefix has data outside slot 0; the mask
 is then slot 0 for a prefix with data. A prefix's children are the
 positions `[child_start(pos), child_start(pos + 1))`, with
@@ -434,8 +439,7 @@ slot. A builder that declares none records all 19 tiers.
 An all-versions inventory with an `IsLatest` column has two slots per
 tier: one for the current objects and, after every tier's, one for the
 noncurrent versions, marked `"noncurrent": true` in `tiers.json`. Each
-gets a slot only when it has data, so an index without noncurrent
-versions stores nothing for them. A reader adds a tier's two slots up
+gets a slot only when it has data. A reader adds a tier's two slots up
 and reports the noncurrent part beside the sum. In an index of an
 inventory with `IsLatest` but no `StorageClass`, `tiers.json` has
 `"classes_unknown": true` and two slots, current and noncurrent, that
@@ -446,20 +450,24 @@ Every prefix's per-tier counts and bytes sum exactly to its
 and fails the build otherwise. So the files store only what the core
 row doesn't already give:
 
-- a prefix whose tier mask has one bit holds all its objects in that
-  tier: its totals are the tier's stats;
-- in a prefix with several, the highest tier in the mask is the totals
-  minus the other tiers.
+- `tier_old.bin` holds each prefix's noncurrent versions, all tiers
+  together, so its current objects are its totals less those;
+- a prefix with one tier needs nothing more: its current objects and
+  its noncurrent versions are all in that tier;
+- in a prefix with several, the highest current slot in the mask is the
+  current objects minus the other current slots, and the highest
+  noncurrent slot follows the same way from the noncurrent versions.
 
-An index with one present tier writes no tier files at all. Otherwise
+An index with one tier writes neither layout below. Otherwise
 the builder computes the exact size of both layouts below from sums,
 ORs and maxima it gathers as the rows are spooled, each with the core
 `tier_mask` bytes it needs, and writes the smaller (dense on a tie)
 straight to its final files. Each stored slot is a count
 then bytes, little-endian, at the widths the layout's largest stored
 values need (1–8 bytes each), recorded in a 2-byte descriptor (count
-width, bytes width) after the header of `tier_dense.bin` and
-`tier_multi.bin`. Both files end with an 8-byte zero tail pad.
+width, bytes width) after the header of `tier_dense.bin`,
+`tier_multi.bin` and `tier_old.bin`. Each ends with an 8-byte zero tail
+pad.
 
 Tier IDs (0–18) map to S3 storage classes:
 
@@ -494,12 +502,27 @@ IT-Frequent, STANDARD_IA, ONEZONE_IA and GLACIER_IR in their synthetic
 small bucket at ingest time, so cost estimates apply the AWS
 minimum-size rules exactly.
 
+### Noncurrent versions (`tier_old.bin`, `tier_old.rows`)
+
+Only an index with noncurrent versions has these files.
+
+| File | Content |
+|------|---------|
+| `tier_old.rows` | A ranked bit vector (layout as in `tier_multi.rows`) with bit *pos* set for each prefix with noncurrent versions |
+| `tier_old.bin` | Header (`Count` = those prefixes, `Width` = slot width), slot-width descriptor, then for the *k*-th of them a slot with the count and bytes of its noncurrent versions |
+
+The slot widths are [patched](#patched-fields) as the core fields are,
+within the same 0.5% cap: a value that doesn't fit is stored as all
+ones, and `tier_old_patch.bin` (`Width` = 16: count, bytes) holds the
+slot's exact values at the rank of *k* in `tier_old_patch.rows`. Without
+exceptions there are no patch files.
+
 ### Dense (`tier_dense.bin`)
 
-Header (`Count` = prefixes, `Width` = (T − 1) × slot width for T
-present tiers), the slot-width descriptor, then one row per prefix at
-its position holding slots 0 … T − 2, zeros included. Slot
-T − 1 is derived. Readers check the row count and width against the
+Header (`Count` = prefixes, `Width` = stored slots × slot width), the
+slot-width descriptor, then one row per prefix at its position holding
+every slot but the last current and the last noncurrent one, zeros
+included. Those two are derived. Readers check the row count and width against the
 core stats and `tiers.json`. The slots give the mask (a slot holds data
 when its count or bytes is nonzero), so the core rows' `tier_mask` has
 width 0 and reads 1 for a prefix with data.
@@ -507,20 +530,22 @@ width 0 and reads 1 for a prefix with data.
 ### Multi (`tier_multi.bin`, `tier_multi.rows`, `tier_multi.off.u64`, `tier_multi.mask`)
 
 Only prefixes with two or more tiers store anything. With up to 8
-tiers the core `tier_mask` is the mask (1 byte). Past 8 the mask would
+slots the core `tier_mask` is the mask (1 byte). Past 8 the mask would
 take 2 to 5 bytes in every row, so `tier_mask` is a 1-byte code instead: 0
 for no data, *slot* + 1 for a prefix with one tier, `0xFF` for two or
-more, whose mask is in `tier_multi.mask`:
+more, whose mask is in `tier_multi.mask`. Either way a prefix with one
+tier names that tier's first slot, whether it holds current objects,
+noncurrent versions or both; `tier_old.bin` says which.
 
 | File | Content |
 |------|---------|
-| `tier_multi.bin` | Header (`Count` = stored slots, `Width` = slot width), slot-width descriptor, then for each such prefix in position order the slots of every tier in its mask except the highest, in slot order |
+| `tier_multi.bin` | Header (`Count` = stored slots, `Width` = slot width), slot-width descriptor, then for each such prefix in position order the slots in its mask except the highest current and the highest noncurrent one, in slot order |
 | `tier_multi.rows` | Header (`Count` = prefixes), a bit vector with bit *pos* set for each such prefix (little-endian `uint64` words), then a rank directory: for every 8 words, the set bits before them |
 | `tier_multi.off.u64` | A variable-width array (see above): for the *k*-th such prefix, the index of its first slot in `tier_multi.bin`, plus a trailing sentinel |
-| `tier_multi.mask` | Past 8 tiers only: a 2-byte array (a byte more per 8 slots past 16) of the *k*-th such prefix's mask |
+| `tier_multi.mask` | Past 8 slots only: a 2-byte array (a byte more per 8 slots past 16) of the *k*-th such prefix's mask |
 
 To read prefix *pos*: `rank(pos)` (a directory entry plus at most eight
-popcounts) gives *k*; its slots start at `off[k]`, and past 8 tiers its
+popcounts) gives *k*; its slots start at `off[k]`, and past 8 slots its
 mask is `mask[k]`.
 
 ## Manifest
@@ -576,4 +601,4 @@ noncurrent versions), in slot order.
 
 ## Versioning
 
-The format version in file headers lets a reader refuse files it would mis-decode. Version 17 is the current format; readers accept only that version, and an index written by any other version is rebuilt.
+The format version in file headers lets a reader refuse files it would mis-decode. Version 18 is the current format; readers accept only that version, and an index written by any other version is rebuilt.
