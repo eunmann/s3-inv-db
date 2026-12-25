@@ -78,10 +78,10 @@ func fitOld(w tierSlotWidths, patched bool, count, bytes uint64) (uint64, uint64
 		return count, bytes, false
 	}
 	exception := false
-	if fieldNeed(count) > w.count {
+	if count >= widthMask[w.count] && w.count < 8 {
 		count, exception = widthMask[w.count], true
 	}
-	if fieldNeed(bytes) > w.bytes {
+	if bytes >= widthMask[w.bytes] && w.bytes < 8 {
 		bytes, exception = widthMask[w.bytes], true
 	}
 

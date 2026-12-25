@@ -273,7 +273,8 @@ func (a *Aggregator) addClass(n *aggNode, class tiers.ID, v classTotals) {
 	if n.old&bit == 0 {
 		a.insertClass(n, bit, i)
 	}
-	e := &a.block(n)[i]
+	at := int(n.count) + i
+	e := &a.blocks[at/blockSlabLen][at%blockSlabLen]
 	e.bytes += v.bytes
 	e.oldBytes += v.oldBytes
 	e.count += v.count
@@ -288,9 +289,16 @@ func (a *Aggregator) insertClass(n *aggNode, bit uint32, i int) {
 	if k := len(from); k >= minBlockLen && k&(k-1) == 0 {
 		n.count = a.newBlock(min(2*k, int(tiers.NumTiers)))
 	}
+	// Loops, since most blocks are too short to be worth a memmove.
 	to := a.block(n)
-	copy(to[i+1:], from[i:])
-	copy(to[:i], from[:i])
+	for k := len(from); k > i; k-- {
+		to[k] = from[k-1]
+	}
+	if &to[0] != &from[0] {
+		for k := range i {
+			to[k] = from[k]
+		}
+	}
 	to[i] = classTotals{}
 }
 

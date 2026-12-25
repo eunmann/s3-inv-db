@@ -389,7 +389,7 @@ func packCoreRow(dst []byte, desc CoreStatsStride, enc TierMaskEncoding, patched
 		width uint8
 	}{{count, desc.Count}, {bytes, desc.Bytes}, {childStart, desc.ChildStart}} {
 		v := f.v
-		if fieldNeed(v) > f.width {
+		if v >= widthMask[f.width] && f.width < 8 {
 			if !patched && v > widthMask[f.width] {
 				return false, fmt.Errorf("%w: row %d value %d wider than %d bytes", errCorePlan, row, v, f.width)
 			}
