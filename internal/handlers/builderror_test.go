@@ -54,6 +54,11 @@ func TestSummarizeBuildError(t *testing.T) {
 			want: "Not enough room in the index disk budget. Unload a run, or raise --max-index-disk.",
 		},
 		{
+			name: "no room beside the runs it replaces",
+			raw:  "gated load b/i/r: load refused by disk-budget planner: " + budget.BothOnDiskReason + ", which needs about 5 MiB of disk, but the volume has 1 MiB free",
+			want: "Not enough disk for the index beside the runs it replaces, which stay loaded until it is built. Unload a run first, or enlarge the volume.",
+		},
+		{
 			name: "disk budget held by its own newer run",
 			raw:  "gated load b/i/r: load refused by disk-budget planner: need 10 bytes but only 0 available, and " + budget.KeptOwnReason + "; unload a run or raise --max-index-disk",
 			want: "Not enough room in the index disk budget, and auto-load does not unload a newer run of the same configuration. Unload a run, or raise --max-index-disk.",

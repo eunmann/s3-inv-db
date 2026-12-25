@@ -306,6 +306,23 @@ func TestPlanner_AutoLoadKeepsOthersNewest(t *testing.T) {
 	}
 }
 
+// A run another load replaces frees nothing for this one, and the refusal
+// says to wait rather than that every run was loaded by hand.
+func TestPlanner_ClaimedRunRefusalSaysToWait(t *testing.T) {
+	now := time.Now()
+	const claimed inventory.ID = "a/i/2026-01-01T00-00Z"
+	plan, err := budget.NewPlanner(budget.New(100, 0, fixedUsed(100)), inventory.Policies{}).Plan(budget.Input{
+		Target:        "b/i/2026-01-01T00-00Z",
+		All:           []inventory.Info{loaded(string(claimed), 100, now, now, false)},
+		EstimateBytes: 100,
+		Pinned:        true,
+		Claimed:       map[inventory.ID]bool{claimed: true},
+	})
+	if _, refused := errors.AsType[*budget.PlannerRefusedError](err); !refused || !strings.Contains(plan.Refusal, "try again once it ends") {
+		t.Errorf("err = %v, refusal %q; want one that says to wait", err, plan.Refusal)
+	}
+}
+
 // A refusal while settling says how much of the need could be freed.
 func TestPlanner_SettlingRefusalSaysWhatCouldBeFreed(t *testing.T) {
 	now := time.Now()

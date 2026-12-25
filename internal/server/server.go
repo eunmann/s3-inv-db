@@ -141,10 +141,12 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	tracker := budget.New(cfg.MaxIndexDisk, cfg.IndexHeadroomBytes, stores.catalog.LoadedBytes)
 	planner := budget.NewPlanner(tracker, cfg.Policies)
-	gate := loadcontrol.New(stores.catalog, tracker, planner)
+	var gateOpts []loadcontrol.Option
 	if wiring != nil {
+		gateOpts = append(gateOpts, loadcontrol.WithDiskFree(wiring.Loader.DiskFree))
 		stores.catalog.SetIndexRemover(cacheRemover(wiring.Loader))
 	}
+	gate := loadcontrol.New(stores.catalog, tracker, planner, gateOpts...)
 	discovery, bldr := newDiscovery(cfg, stores, gate, wiring)
 
 	h := handlers.New(

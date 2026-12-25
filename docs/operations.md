@@ -97,11 +97,15 @@ which stays until it is unloaded (a load by hand that fails, is
 cancelled or is cut off by a restart doesn't count), or one being read:
 eviction waits for in-flight queries before deleting.
 
-A load by hand makes room before it builds. An auto-load unloads
-nothing until its index is built: a run whose build fails, once or
-every time, never costs a loaded run, and it is tried again after its
-backoff. Meanwhile both indexes are on disk, which the scratch space
-below allows for.
+No load, by hand or automatic, unloads anything until its index is
+built: a run whose build fails or is cancelled never costs a loaded
+one. Meanwhile both are on disk, so for as long as the build runs the
+indexes can exceed `max_index_disk` by the new one; the scratch space
+below allows for it. A load by hand that would replace runs is refused
+before it builds when the volume has less free space than its estimate:
+unload a run first, which frees its disk at once, or enlarge the
+volume. While a load is building, the runs it replaces can't make room
+for another.
 
 Once built, a load counts at its measured size. If that puts the
 loaded indexes over `max_index_disk` (the headroom absorbs smaller
