@@ -1,0 +1,18 @@
+{{- /* What Browse says about an inventory's other runs. Takes a
+       handlers.RunNote; it refreshes itself when one changes. */ -}}
+<div id="run-note" data-run-group="{{.Config}}" data-background-refresh
+     hx-get="{{.SelfURL}}" hx-trigger="live-refresh" hx-sync="this:queue last" hx-swap="outerHTML" hx-disinherit="*">
+{{- if .Unloaded}}
+<div class="note warn"><strong>{{template "icon_warn"}}The run shown was unloaded.</strong> {{with .ShowURL}}<a href="{{.}}">Show the newest loaded run</a>{{else}}<a href="{{path "/runs/"}}{{$.Config}}">Load one</a>{{end}}</div>
+{{- else if .ShowURL}}
+<div class="note"><strong>The {{.Run.Date}} run is loaded.</strong> <a href="{{.ShowURL}}">Show it</a></div>
+{{- else}}{{with .Run}}
+{{- if .Busy}}
+<div class="note">Loading the {{.Date}} run: {{template "run_progress" .}}</div>
+{{- else if .Failed}}
+<div class="note bad"><strong>{{template "icon_bad"}}The {{.Date}} run failed to load.</strong> <span>{{.ErrorSummary}}{{with $.Since}} Changes are since {{.}}.{{end}}</span> {{template "run_load" .}} <a href="{{.LogHref}}">Log</a></div>
+{{- else}}
+<div class="note"><span>The {{.Date}} run isn't loaded.{{with .NoRoom}} {{.}}{{end}}</span> {{template "run_load" .}}</div>
+{{- end}}
+{{- end}}{{end}}
+</div>

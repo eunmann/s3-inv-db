@@ -60,7 +60,7 @@ func NewTierStatsRanges(outDir string, plan *TierStatsPlan, sums *Checksums) (*T
 		return nil, errors.Join(err, w.Abort())
 	}
 	if plan.slots >= tierCodeMinSlots {
-		if w.masks, err = createArrayRanges(filepath.Join(dir, TierMultiMaskFile), plan.multiRows, tierMultiMaskWidth, sums); err != nil {
+		if w.masks, err = createArrayRanges(filepath.Join(dir, TierMultiMaskFile), plan.multiRows, tierMultiMaskWidth(plan.slots), sums); err != nil {
 			return nil, errors.Join(err, w.Abort())
 		}
 	}
@@ -138,7 +138,7 @@ func (r *TierStatsRange) Start(row, multiRows, storedSlots uint64, part *TierSta
 			r.multi.seek(tierSlotDataOff+int64(storedSlots)*int64(w.multiWidth.slotBytes())),
 			r.offsets.seek(HeaderSize+int64(multiRows)*int64(w.offsetWidth)))
 		if w.masks != nil {
-			err = errors.Join(err, r.masks.seek(HeaderSize+int64(multiRows)*tierMultiMaskWidth))
+			err = errors.Join(err, r.masks.seek(HeaderSize+int64(multiRows)*int64(tierMultiMaskWidth(w.plan.slots))))
 		}
 
 		return err
@@ -149,12 +149,12 @@ func (r *TierStatsRange) Start(row, multiRows, storedSlots uint64, part *TierSta
 
 // AddSlots writes the range's next row's tier slots, as the plan's Add
 // returned them, with the checks TierStatsWriter.AddSlots makes.
-func (r *TierStatsRange) AddSlots(mask uint16, slots []uint64) error {
+func (r *TierStatsRange) AddSlots(mask uint64, slots []uint64) error {
 	w, p := r.w, r.part
 	if p.first+p.rows == w.plan.rows {
 		return fmt.Errorf("%w: more than %d rows", errTierPlanMismatch, w.plan.rows)
 	}
-	if mask>>w.plan.slots != 0 || len(slots) != 2*bits.OnesCount16(mask) {
+	if mask>>w.plan.slots != 0 || len(slots) != 2*bits.OnesCount64(mask) {
 		return fmt.Errorf("%w: mask %#x with %d values, of %d slots", errTierPlanMismatch, mask, len(slots), w.plan.slots)
 	}
 	var err error
@@ -171,7 +171,7 @@ func (r *TierStatsRange) AddSlots(mask uint16, slots []uint64) error {
 
 // addDense writes every slot but the last, zeros for those without
 // data.
-func (r *TierStatsRange) addDense(mask uint16, slots []uint64) error {
+func (r *TierStatsRange) addDense(mask uint64, slots []uint64) error {
 	width := r.w.denseWidth
 	dst, err := r.dense.next((r.w.plan.slots - 1) * width.slotBytes())
 	if err != nil {
@@ -192,7 +192,7 @@ func (r *TierStatsRange) addDense(mask uint16, slots []uint64) error {
 
 // addMulti writes a multi-tier row's slots but its highest, its offset
 // and its mask.
-func (r *TierStatsRange) addMulti(mask uint16, slots []uint64) error {
+func (r *TierStatsRange) addMulti(mask uint64, slots []uint64) error {
 	w, p := r.w, r.part
 	multi := len(slots) >= 4
 	p.bits = setBit(p.bits, p.rows, multi)
@@ -207,7 +207,7 @@ func (r *TierStatsRange) addMulti(mask uint16, slots []uint64) error {
 		return err
 	}
 	if w.masks != nil {
-		if err := putNarrow(&r.masks, tierMultiMaskWidth, uint64(mask)); err != nil {
+		if err := putNarrow(&r.masks, tierMultiMaskWidth(w.plan.slots), mask); err != nil {
 			return err
 		}
 	}

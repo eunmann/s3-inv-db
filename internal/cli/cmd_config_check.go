@@ -83,6 +83,9 @@ func describeSetFields(c *appconfig.Config) map[string]any {
 	if len(c.TrustedProxies) > 0 {
 		set["trusted_proxies"] = c.TrustedProxies
 	}
+	if len(c.AllowedHosts) > 0 {
+		set["allowed_hosts"] = c.AllowedHosts
+	}
 
 	return set
 }

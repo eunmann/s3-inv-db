@@ -166,6 +166,10 @@ func buildIndexWithTiers(t *testing.T, outDir string, objects []testObject) erro
 		return fmt.Errorf("create index builder: %w", err)
 	}
 
+	if err := builder.SetPresentTiers(agg.PresentTiers()); err != nil {
+		return fmt.Errorf("set present tiers: %w", err)
+	}
+
 	// Sort rows by prefix for proper preorder
 	extsort.SortPrefixRows(rows)
 

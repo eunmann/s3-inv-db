@@ -3,7 +3,6 @@ package handlers_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/internal/handlers"
@@ -11,36 +10,16 @@ import (
 )
 
 func TestComparePage_FirstVisitShowsPicker(t *testing.T) {
-	f := newTestFixture(t)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/compare", http.NoBody)
 	w := httptest.NewRecorder()
-	f.h.ComparePage(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-	}
-	body := w.Body.String()
-	for _, want := range []string{"Compare runs", `id="from"`, `id="to"`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("body missing %q", want)
+	compareViewHandlers(t).ComparePage(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/compare", http.NoBody))
+	doc := parseHTML(t, w.Body.String())
+	for _, sel := range []string{"#compare-form select#from", "#compare-form select#to", `#compare-form input#prefix[name="prefix"]`} {
+		if doc.Find(sel).Length() != 1 {
+			t.Errorf("no %s", sel)
 		}
 	}
-	// No comparison should render when from/to are absent.
-	if strings.Contains(body, "Show unchanged") {
-		t.Error("level table rendered without from/to selected")
-	}
-}
-
-func TestComparePage_MismatchedConfigsExplains(t *testing.T) {
-	f := newTestFixture(t)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/compare?from=bucket-a/inv-1/run1&to=bucket-b/inv-1/run1", http.NoBody)
-	w := httptest.NewRecorder()
-	f.h.ComparePage(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
-	}
-	body := w.Body.String()
-	if !strings.Contains(body, "same inventory configuration") {
-		t.Errorf("body missing same-config error: %s", body)
+	if doc.Find("#level-title").Length() != 0 {
+		t.Error("level rendered without from/to selected")
 	}
 }
 
@@ -73,49 +52,6 @@ func TestComparePage_PartialBothLoadedRequired(t *testing.T) {
 	}
 }
 
-func TestFilterComparePickerByConfig(t *testing.T) {
-	full := handlers.BuildComparePickerForTest([]inventory.Info{
-		{ID: "srcA/invX/run-A", State: inventory.StateLoaded},
-		{ID: "srcA/invX/run-B", State: inventory.StateLoaded},
-		{ID: "src-a/inv-2/run-C", State: inventory.StateLoaded},
-		{ID: "src-b/inv-1/run-D", State: inventory.StateLoaded},
-	})
-
-	t.Run("empty from returns full picker", func(t *testing.T) {
-		got := handlers.FilterComparePickerByConfigForTest(full, "")
-		if len(got.Groups) != len(full.Groups) {
-			t.Errorf("groups = %d, want %d (full passthrough)", len(got.Groups), len(full.Groups))
-		}
-	})
-
-	t.Run("from narrows to matching config only", func(t *testing.T) {
-		got := handlers.FilterComparePickerByConfigForTest(full, "srcA/invX/run-A")
-		if len(got.Groups) != 1 {
-			t.Fatalf("groups = %d, want 1", len(got.Groups))
-		}
-		if got.Groups[0].ConfigLabel != "srcA/invX" {
-			t.Errorf("label = %q, want srcA/invX", got.Groups[0].ConfigLabel)
-		}
-		if len(got.Groups[0].Options) != 2 {
-			t.Errorf("options = %d, want 2 runs of srcA/invX", len(got.Groups[0].Options))
-		}
-	})
-
-	t.Run("unknown config yields empty picker", func(t *testing.T) {
-		got := handlers.FilterComparePickerByConfigForTest(full, "missing/config/run-X")
-		if len(got.Groups) != 0 {
-			t.Errorf("groups = %d, want 0", len(got.Groups))
-		}
-	})
-
-	t.Run("malformed from falls back to full picker", func(t *testing.T) {
-		got := handlers.FilterComparePickerByConfigForTest(full, "no-slashes")
-		if len(got.Groups) != len(full.Groups) {
-			t.Errorf("groups = %d, want %d", len(got.Groups), len(full.Groups))
-		}
-	})
-}
-
 func TestBuildComparePicker_OnlyLoadedAndThreePart(t *testing.T) {
 	const cfgOne = "src-a/inv-1"
 	in := []inventory.Info{
@@ -138,23 +74,6 @@ func TestBuildComparePicker_OnlyLoadedAndThreePart(t *testing.T) {
 	// Newest-first: 2026-05-13 before 2026-05-12.
 	if got.Groups[0].Options[0].ID != inventory.ID(cfgOne+"/2026-05-13T03-00Z") {
 		t.Errorf("newest run should be first: got %q", got.Groups[0].Options[0].ID)
-	}
-}
-
-func TestComparePage_PrefixInputPresentOnFirstVisit(t *testing.T) {
-	f := newTestFixture(t)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/compare", http.NoBody)
-	w := httptest.NewRecorder()
-	f.h.ComparePage(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
-	}
-	body := w.Body.String()
-	if !strings.Contains(body, `id="prefix"`) {
-		t.Errorf("body missing prefix input")
-	}
-	if !strings.Contains(body, `name="prefix"`) {
-		t.Errorf("body missing prefix name=")
 	}
 }
 

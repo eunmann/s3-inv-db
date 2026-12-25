@@ -9,9 +9,10 @@ report takes minutes to hours per question.
 s3-inv-db reads an inventory report once and builds an index of every
 prefix in the bucket: its object count, bytes and per-storage-class
 totals. After that, any prefix is answered in microseconds, through a
-web UI and JSON API, a CLI, or a Go library. It can also rank the
-largest prefixes, estimate monthly cost by storage class, and compare
-two inventory runs to show what grew, shrank, appeared or disappeared.
+web UI and JSON API, a CLI, or a Go library. It also says where the
+space is and what changed between two runs, at any depth, without you
+walking the tree; and it ranks the largest prefixes and estimates
+monthly cost by storage class.
 
 ```mermaid
 flowchart LR

@@ -1,47 +1,47 @@
 package templates_test
 
 import (
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/internal/templates"
 )
 
-// TestTailwindClasses_FromGoHelpersCompiled: every Tailwind class
-// returned by funcmap helpers must appear in the compiled stylesheet.
-// Regression guard for the chip dark-mode bug — a helper file missing
-// from tailwind.config.js content paths silently drops its variants.
-func TestTailwindClasses_FromGoHelpersCompiled(t *testing.T) {
+// TestClasses_HaveRules: every class a template writes has a rule in the
+// compiled stylesheet, which holds only what was compiled into it.
+func TestClasses_HaveRules(t *testing.T) {
 	css := string(templates.TailwindCSS())
-	if css == "" {
-		t.Fatal("TailwindCSS() returned empty; run `make css`")
+	files, err := filepath.Glob("templates/*.html")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	stateClass, ok := templates.FuncMap()["stateClass"].(func(string) string)
-	if !ok {
-		t.Fatal("funcmap entry stateClass is missing or has the wrong signature")
+	partials, err := filepath.Glob("templates/partials/*.html")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// Literals (not inventory.State constants) to avoid an import cycle.
-	states := []string{"loaded", "not_loaded", "loading", "error"}
-
-	for _, state := range states {
-		classes := strings.FieldsSeq(stateClass(state))
-		for cls := range classes {
-			if !cssHasClass(css, cls) {
-				t.Errorf("compiled CSS is missing a rule for stateClass(%q) class %q — "+
-					"check tailwind.config.js content paths include the Go file that emits it",
-					state, cls)
+	attr := regexp.MustCompile(`class="([^"]*)"`)
+	action := regexp.MustCompile(`\{\{[^}]*\}\}`)
+	seen := map[string]bool{}
+	for _, f := range append(files, append(partials, "key.go")...) {
+		for _, m := range attr.FindAllStringSubmatch(readFile(t, f), -1) {
+			for class := range strings.FieldsSeq(action.ReplaceAllString(m[1], " ")) {
+				seen[class] = true
+				if !cssHasClass(css, class) {
+					t.Errorf("%s: class %q has no rule; run make css", f, class)
+				}
 			}
 		}
 	}
+	if len(seen) < 20 {
+		t.Errorf("found only %d classes", len(seen))
+	}
 }
 
-// cssHasClass reports whether the compiled stylesheet contains a rule
-// selector for the given Tailwind class. `:` and `/` are backslash-
-// escaped in Tailwind selectors (`.dark\:bg-yellow-900\/40`).
+// cssHasClass reports whether css has a selector for class.
 func cssHasClass(css, class string) bool {
-	r := strings.NewReplacer(":", `\:`, "/", `\/`)
+	name := strings.NewReplacer(":", `\:`, "/", `\/`, "[", `\[`, "]", `\]`).Replace(class)
 
-	return strings.Contains(css, "."+r.Replace(class))
+	return regexp.MustCompile(`\.` + regexp.QuoteMeta(name) + `([^a-zA-Z0-9_-]|$)`).MatchString(css)
 }

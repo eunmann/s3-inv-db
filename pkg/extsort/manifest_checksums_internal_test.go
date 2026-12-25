@@ -102,7 +102,7 @@ func TestBuildManifestChecksumsTakenWhileWriting(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			reread, err := format.WriteManifest(dir, b.posCount, b.maxDepth, b.checksums, nil)
+			reread, err := format.WriteManifest(dir, b.posCount, b.maxDepth, b.source, b.checksums, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

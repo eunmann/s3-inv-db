@@ -1,9 +1,11 @@
 package inventory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -41,13 +43,14 @@ func (k CacheKey) Valid() bool {
 // IndexBuilder is the subset of loader.Loader that Discovery uses.
 type IndexBuilder interface {
 	BuildWith(ctx context.Context, key CacheKey, manifestURI string, onProgress events.ProgressFunc, eventBus *events.Bus) (string, error)
-	RemoveCache(key CacheKey) error
-	CacheSizeBytes(key CacheKey) (int64, error)
 }
 
 // MergedInventory is one discovered inventory plus its live load state
 // from the local Catalog. Handlers and templates consume this directly;
 // the join logic doesn't belong at the HTTP layer.
+//
+// Inventory.Error is why discovery couldn't read the run or list its
+// configuration; Error is why its last load failed.
 type MergedInventory struct {
 	Inventory
 
@@ -55,7 +58,32 @@ type MergedInventory struct {
 	Error       string
 	NodeCount   uint64
 	HasTierData bool
+	// Totals is what the run held when last loaded, nil before that.
+	Totals *RunTotals
+	// Gone: the server knows the run, but S3 no longer lists it.
+	Gone bool
 }
+
+func (m *MergedInventory) overlay(info *Info) {
+	m.State = info.State
+	m.Error = info.Error
+	m.NodeCount = info.NodeCount
+	m.HasTierData = info.HasTierData
+	m.Totals = info.Totals
+}
+
+// Listing is how the last S3 listings went.
+type Listing struct {
+	// At is when the last good listing was taken; zero before the first.
+	At time.Time
+	// FailedAt and Err are the newest listing's failure; zero when it
+	// succeeded.
+	FailedAt time.Time
+	Err      error
+}
+
+// Pending: no listing has ended yet, well or badly.
+func (l Listing) Pending() bool { return l.At.IsZero() && l.Err == nil }
 
 // GatedLoadOptions mirrors the fields of internal/loadcontrol.Options.
 // Duplicated here so Discovery doesn't import the gate package
@@ -84,7 +112,7 @@ type ManifestSize struct {
 type ManifestSizeFunc func(ctx context.Context, bucket, key string) (ManifestSize, error)
 
 // IndexRatios keeps each configuration's learned IndexRatio across
-// restarts. ConfigStore implements it.
+// restarts. RatioStore implements it.
 type IndexRatios interface {
 	IndexRatio(ctx context.Context, source, name string) (IndexRatio, error)
 	RecordIndexRatio(ctx context.Context, source, name string, r IndexRatio) error
@@ -100,23 +128,23 @@ type IndexRatios interface {
 // disabled discoverer/builder shims rather than via per-call nil
 // checks.
 type Discovery struct {
-	cacheAt       time.Time
-	discoverer    Discoverer
-	builder       IndexBuilder
-	cacheLastErr  error
-	gate          GatedLoadFunc
-	sizer         ManifestSizeFunc
-	ratios        IndexRatios
-	manager       *Catalog
-	bgStop        chan struct{}
-	bgClock       func() time.Time
-	cacheViews    []MergedInventory
-	refreshSF     singleflight.Group
-	bgWG          sync.WaitGroup
-	cacheMu       sync.RWMutex
-	bgMu          sync.Mutex
-	cachePopulate bool
-	enabled       bool
+	listing    Listing
+	discoverer Discoverer
+	builder    IndexBuilder
+	onListing  func(configs []string)
+	gate       GatedLoadFunc
+	sizer      ManifestSizeFunc
+	ratios     IndexRatios
+	manager    *Catalog
+	bgStop     chan struct{}
+	fit        func(id ID, estimate uint64) (LoadFit, error)
+	bgClock    func() time.Time
+	cacheViews []MergedInventory
+	refreshSF  singleflight.Group
+	bgWG       sync.WaitGroup
+	cacheMu    sync.RWMutex
+	bgMu       sync.Mutex
+	enabled    bool
 }
 
 // disabledDiscoverer is the placeholder Discoverer a Discovery holds
@@ -138,8 +166,6 @@ type disabledBuilder struct{}
 func (disabledBuilder) BuildWith(context.Context, CacheKey, string, events.ProgressFunc, *events.Bus) (string, error) {
 	return "", ErrDiscoveryDisabled
 }
-func (disabledBuilder) RemoveCache(CacheKey) error             { return ErrDiscoveryDisabled }
-func (disabledBuilder) CacheSizeBytes(CacheKey) (int64, error) { return 0, nil }
 
 // refreshKey is the singleflight key for cold-start Refresh dedupe in
 // Snapshot. Constant because Refresh is process-global.
@@ -168,6 +194,20 @@ func WithGate(gate GatedLoadFunc, sizer ManifestSizeFunc) DiscoveryOption {
 	}
 }
 
+// LoadFit says whether the disk budget would admit a load by hand.
+type LoadFit struct {
+	// NeedBytes is the index's estimated size, FreeBytes the most the
+	// load could have after unloading every run it may.
+	NeedBytes uint64
+	FreeBytes uint64
+	Fits      bool
+}
+
+// WithFit lets Fit foresee what the gate attached with WithGate answers.
+func WithFit(fit func(id ID, estimate uint64) (LoadFit, error)) DiscoveryOption {
+	return func(d *Discovery) { d.fit = fit }
+}
+
 // WithIndexRatios has gated loads record each configuration's measured
 // index ratio in ratios and estimate its later runs from it. Without
 // it every inventory load gets its format's conservative estimate.
@@ -175,6 +215,14 @@ func WithIndexRatios(ratios IndexRatios) DiscoveryOption {
 	return func(d *Discovery) {
 		d.ratios = ratios
 	}
+}
+
+// WithOnListing registers fn to be told when a listing changes what
+// Snapshot returns: with the ids of the configurations whose runs
+// changed, or with "" when configurations came or went or listing
+// started or stopped failing.
+func WithOnListing(fn func(configs []string)) DiscoveryOption {
+	return func(d *Discovery) { d.onListing = fn }
 }
 
 // NewDiscovery constructs a Discovery. Without WithBackend, the service
@@ -215,110 +263,221 @@ var ErrNoRun = errors.New("inventory has no run")
 // Enabled reports whether discovery is configured.
 func (d *Discovery) Enabled() bool { return d.enabled }
 
-// List walks the configured S3 source and merges each discovered
-// inventory with its current Catalog state. Returns nil and
-// ErrDiscoveryDisabled when discovery is unconfigured.
+// List lists the S3 source now, updates what Snapshot serves, and
+// returns the runs.
 func (d *Discovery) List(ctx context.Context) ([]MergedInventory, error) {
-	discovered, err := d.discoverer.List(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("discover: %w", err)
+	if err := d.Refresh(ctx); err != nil {
+		return nil, err
 	}
-	out := make([]MergedInventory, 0, len(discovered))
-	for i := range discovered {
-		inv := &discovered[i]
-		m := MergedInventory{Inventory: *inv, State: StateNotLoaded}
-		if info, ok := d.manager.Get(inv.CompositeID()); ok {
-			m.State = info.State
-			m.Error = info.Error
-			m.NodeCount = info.NodeCount
-			m.HasTierData = info.HasTierData
-		}
-		out = append(out, m)
-	}
+	views, _, err := d.Snapshot(ctx)
 
-	return out, nil
+	return views, err
 }
 
-// Snapshot returns the most recently cached merged-inventory view and
-// the time at which it was captured. When no refresh has succeeded yet,
-// Snapshot performs one inline so cold-start callers (e.g. the first
-// dashboard page load after process start) don't see an empty result.
-// Subsequent calls always read the cache, even if a later Refresh
-// failed — the FetchedAt timestamp lets callers age out the result
-// themselves if they need fresher data.
-//
-// The S3 listing (what runs exist) comes from the cache, but the
-// per-run lifecycle state (State / Error / NodeCount / HasTierData)
-// is overlaid from the live Catalog at call time so the page reflects
-// what just happened without waiting for the next discovery refresh.
-// A load that finishes between two refresh ticks would otherwise leave
-// the page rendering "not loaded" and let the user submit a duplicate
-// load that fails with ErrInvalidState.
-func (d *Discovery) Snapshot(ctx context.Context) ([]MergedInventory, time.Time, error) {
+// coldListWait bounds how long a Snapshot waits for the first listing.
+const coldListWait = 5 * time.Second
+
+// Snapshot returns every run S3 listed, and every loaded or loading run
+// it didn't, with the catalog's current state, and how the listing went.
+// The listing comes from the cache; only before the first one ends does
+// Snapshot wait for it, up to coldListWait. A failed listing isn't an
+// error here: the runs of the last good one, if any, are returned with
+// the failure in Listing.
+func (d *Discovery) Snapshot(ctx context.Context) ([]MergedInventory, Listing, error) {
 	if !d.enabled {
-		return nil, time.Time{}, ErrDiscoveryDisabled
+		return nil, Listing{}, ErrDiscoveryDisabled
 	}
 	d.cacheMu.RLock()
-	populated := d.cachePopulate
+	pending := d.listing.Pending()
 	d.cacheMu.RUnlock()
-	if !populated {
-		_, err, _ := d.refreshSF.Do(refreshKey, func() (any, error) {
-			return nil, d.Refresh(ctx)
-		})
-		if err != nil {
-			return nil, time.Time{}, fmt.Errorf("cold refresh: %w", err)
-		}
+	if pending {
+		d.awaitFirstListing(ctx)
 	}
 	d.cacheMu.RLock()
 	out := make([]MergedInventory, len(d.cacheViews))
 	copy(out, d.cacheViews)
-	at := d.cacheAt
+	listing := d.listing
 	d.cacheMu.RUnlock()
-	for i := range out {
-		if info, ok := d.manager.Get(out[i].CompositeID()); ok {
-			out[i].State = info.State
-			out[i].Error = info.Error
-			out[i].NodeCount = info.NodeCount
-			out[i].HasTierData = info.HasTierData
+
+	return d.overlayCatalog(out, listing), listing, nil
+}
+
+func (d *Discovery) awaitFirstListing(ctx context.Context) {
+	// Shared, so it outlives the request that happened to start it.
+	detached := context.WithoutCancel(ctx)
+	done := d.refreshSF.DoChan(refreshKey, func() (any, error) { return nil, d.Refresh(detached) })
+	timeout := time.NewTimer(coldListWait)
+	defer timeout.Stop()
+	select {
+	case <-done:
+	case <-timeout.C:
+	case <-ctx.Done():
+	}
+}
+
+// overlayCatalog puts the catalog's current state on the listed runs and
+// appends the runs it holds that views lacks.
+func (d *Discovery) overlayCatalog(views []MergedInventory, listing Listing) []MergedInventory {
+	infos := d.manager.List()
+	held := make(map[ID]*Info, len(infos))
+	for i := range infos {
+		held[infos[i].ID] = &infos[i]
+	}
+	unlistable := map[string]bool{} // sources and configurations S3 failed to list
+	for i := range views {
+		v := &views[i]
+		id := v.CompositeID()
+		if info, ok := held[id]; ok {
+			v.overlay(info)
+			delete(held, id)
+		}
+		if failedListing(v) {
+			unlistable[v.ConfigID()] = true
 		}
 	}
+	extra := make([]MergedInventory, 0, len(held))
+	for id, info := range held {
+		p := id.Split()
+		if !p.OK || !info.State.IsLoaded() && !info.State.IsLoading() {
+			continue
+		}
+		m := MergedInventory{SourceBucket: p.Source, Name: p.Inventory, Run: p.Run}
+		m.overlay(info)
+		m.Gone = !listing.At.IsZero() && !unlistable[m.ConfigID()] && !unlistable[p.Source+"/"]
+		extra = append(extra, m)
+	}
+	slices.SortFunc(extra, func(a, b MergedInventory) int {
+		return cmp.Compare(a.CompositeID(), b.CompositeID())
+	})
 
-	return out, at, nil
+	return append(views, extra...)
+}
+
+// Past returns the runs a snapshot leaves out: unloaded and not listed,
+// but with the totals of their last load. Those whose configuration a good
+// listing covered are gone, and can't be loaded again.
+func (d *Discovery) Past(snapshot []MergedInventory, listing Listing) []MergedInventory {
+	shown := make(map[ID]bool, len(snapshot))
+	unlistable := map[string]bool{}
+	for i := range snapshot {
+		v := &snapshot[i]
+		shown[v.CompositeID()] = true
+		if failedListing(v) {
+			unlistable[v.ConfigID()] = true
+		}
+	}
+	var out []MergedInventory
+	infos := d.manager.List()
+	for i := range infos {
+		p := infos[i].ID.Split()
+		if !p.OK || infos[i].Totals == nil || shown[infos[i].ID] {
+			continue
+		}
+		m := MergedInventory{SourceBucket: p.Source, Name: p.Inventory, Run: p.Run}
+		m.overlay(&infos[i])
+		m.Gone = !listing.At.IsZero() && !unlistable[m.ConfigID()] && !unlistable[p.Source+"/"]
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b MergedInventory) int { return cmp.Compare(a.CompositeID(), b.CompositeID()) })
+
+	return out
 }
 
 // Refresh runs a live List and stores the result in the snapshot. The
 // previous snapshot is preserved on error so consumers continue to see
 // the last-known-good views instead of falling back to empty.
-// LastRefreshErr returns the most recent error, if any.
 func (d *Discovery) Refresh(ctx context.Context) error {
 	if !d.enabled {
 		return ErrDiscoveryDisabled
 	}
-	views, err := d.List(ctx)
+	discovered, err := d.discoverer.List(ctx)
+	if err != nil {
+		err = fmt.Errorf("discover: %w", err)
+		if ctx.Err() != nil {
+			return err // the caller gave up; that says nothing about S3
+		}
+	}
+	views := make([]MergedInventory, len(discovered))
+	for i := range discovered {
+		views[i] = MergedInventory{Inventory: discovered[i], State: StateNotLoaded}
+	}
 	now := d.now()
 	d.cacheMu.Lock()
-	defer d.cacheMu.Unlock()
+	before, was := d.cacheViews, d.listing
 	if err != nil {
-		d.cacheLastErr = err
-		// Keep prior cacheViews / cachePopulate as-is so readers still
-		// get the last-known-good snapshot.
-		return err
+		d.listing.Err, d.listing.FailedAt = err, now
+	} else {
+		d.cacheViews = keepUnlisted(before, views)
+		d.listing = Listing{At: now}
 	}
-	d.cacheViews = views
-	d.cacheAt = now
-	d.cachePopulate = true
-	d.cacheLastErr = nil
+	changed := changedConfigs(before, d.cacheViews)
+	if (was.Err != nil) != (err != nil) || was.Pending() {
+		changed = []string{""}
+	}
+	d.cacheMu.Unlock()
+	if len(changed) > 0 && d.onListing != nil {
+		d.onListing(changed)
+	}
 
-	return nil
+	return err
 }
 
-// LastRefreshErr returns the error from the most recent Refresh, or nil
-// if the most recent Refresh succeeded (or none has run yet).
-func (d *Discovery) LastRefreshErr() error {
-	d.cacheMu.RLock()
-	defer d.cacheMu.RUnlock()
+// failedListing: v stands for a configuration, or with no name a whole
+// source, that S3 failed to list.
+func failedListing(v *MergedInventory) bool { return v.Run == "" && v.Inventory.Error != "" }
 
-	return d.cacheLastErr
+// keepUnlisted adds to a new listing the runs the previous one had of
+// each configuration and source the new one failed to list.
+func keepUnlisted(before, after []MergedInventory) []MergedInventory {
+	out := after
+	for i := range after {
+		if !failedListing(&after[i]) {
+			continue
+		}
+		for j := range before {
+			b := &before[j]
+			if failedListing(b) || b.SourceBucket != after[i].SourceBucket {
+				continue
+			}
+			if after[i].Name == "" || b.Name == after[i].Name {
+				out = append(out, *b)
+			}
+		}
+	}
+
+	return out
+}
+
+// changedConfigs returns the configurations whose listed runs differ
+// between two listings, or just "" when the configurations themselves
+// do.
+func changedConfigs(before, after []MergedInventory) []string {
+	group := func(views []MergedInventory) map[string][]Inventory {
+		out := map[string][]Inventory{}
+		for i := range views {
+			id := views[i].ConfigID()
+			out[id] = append(out[id], views[i].Inventory)
+		}
+
+		return out
+	}
+	old, cur := group(before), group(after)
+	if len(old) != len(cur) {
+		return []string{""}
+	}
+	var changed []string
+	for id, runs := range cur {
+		prev, ok := old[id]
+		if !ok {
+			return []string{""}
+		}
+		if !slices.Equal(prev, runs) {
+			changed = append(changed, id)
+		}
+	}
+	slices.Sort(changed)
+
+	return changed
 }
 
 // Start launches a background goroutine that refreshes at once and then
@@ -448,8 +607,21 @@ func (d *Discovery) PrepareDiscovered(ctx context.Context, disc Inventory) error
 		!errors.Is(err, ErrAlreadyExists) {
 		return fmt.Errorf("register: %w", err)
 	}
+	d.noteRun(disc)
 
 	return nil
+}
+
+// noteRun adds a run S3 was just seen to hold to the cached listing, so
+// loading one newer than the listing doesn't show it as gone.
+func (d *Discovery) noteRun(disc Inventory) {
+	d.cacheMu.Lock()
+	defer d.cacheMu.Unlock()
+	id := disc.CompositeID()
+	if d.listing.At.IsZero() || slices.ContainsFunc(d.cacheViews, func(v MergedInventory) bool { return v.CompositeID() == id }) {
+		return
+	}
+	d.cacheViews = append(slices.Clip(d.cacheViews), MergedInventory{Inventory: disc, State: StateNotLoaded})
 }
 
 // Load is LoadWith with no progress callback or event bus.
@@ -517,6 +689,24 @@ func (d *Discovery) loadInternal(ctx context.Context, disc Inventory, onProgress
 	}
 
 	return nil
+}
+
+// Fit says whether a load of disc by hand would be admitted now, from
+// what its listing says about its size. It fits when that isn't known, as
+// a load then finds out.
+func (d *Discovery) Fit(ctx context.Context, disc Inventory) LoadFit {
+	if d.fit == nil || disc.FileFormat == "" || disc.Error != "" || disc.TotalBytes <= 0 {
+		return LoadFit{Fits: true}
+	}
+	size := ManifestSize{FileFormat: disc.FileFormat, DataBytes: uint64(disc.TotalBytes)}
+	fit, err := d.fit(disc.CompositeID(), EstimateIndexBytes(size.FileFormat, size.DataBytes, d.learnedRatio(ctx, disc, size)))
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Str("config", disc.ConfigID()).Msg("foresee disk budget")
+
+		return LoadFit{Fits: true}
+	}
+
+	return fit
 }
 
 // learnedRatio is the index ratio disc's configuration last measured,

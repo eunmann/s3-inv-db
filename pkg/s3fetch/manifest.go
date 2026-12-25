@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Sentinel errors surfaced by manifest parsing and S3 URI/ARN
@@ -169,10 +171,10 @@ func (m *Manifest) SizeColumnIndex() (int, error) {
 	return m.columnIndex("Size")
 }
 
-// StorageClassColumnIndex returns the index of the StorageClass column in the schema.
-// Returns -1 if the column is not present.
-func (m *Manifest) StorageClassColumnIndex() int {
-	idx, err := m.columnIndex("StorageClass")
+// OptionalColumnIndex returns the index of a column by its S3 Inventory
+// name, such as "StorageClass" or "IsLatest", or -1 without it.
+func (m *Manifest) OptionalColumnIndex(name string) int {
+	idx, err := m.columnIndex(name)
 	if err != nil {
 		return -1
 	}
@@ -180,26 +182,15 @@ func (m *Manifest) StorageClassColumnIndex() int {
 	return idx
 }
 
-// AccessTierColumnIndex returns the index of the IntelligentTieringAccessTier column.
-// Returns -1 if the column is not present.
-func (m *Manifest) AccessTierColumnIndex() int {
-	idx, err := m.columnIndex("IntelligentTieringAccessTier")
-	if err != nil {
-		return -1
+// CreatedAt is when S3 made the inventory (creationTimestamp, in
+// milliseconds since the epoch), or false when the manifest doesn't say.
+func (m *Manifest) CreatedAt() (time.Time, bool) {
+	ms, err := strconv.ParseInt(m.CreationTimestamp, 10, 64)
+	if err != nil || ms <= 0 {
+		return time.Time{}, false
 	}
 
-	return idx
-}
-
-// DeleteMarkerColumnIndex returns the index of the IsDeleteMarker column,
-// present only in all-versions inventories. Returns -1 if absent.
-func (m *Manifest) DeleteMarkerColumnIndex() int {
-	idx, err := m.columnIndex("IsDeleteMarker")
-	if err != nil {
-		return -1
-	}
-
-	return idx
+	return time.UnixMilli(ms).UTC(), true
 }
 
 func (m *Manifest) columnIndex(name string) (int, error) {

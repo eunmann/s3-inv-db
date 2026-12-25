@@ -118,8 +118,8 @@ func TestApply_DirtyRecoveryReRunsFailedMigration(t *testing.T) {
 	ctx := t.Context()
 	// Undo the most recent migration so the re-run isn't
 	// short-circuited by the alreadyAppliedErr path.
-	// 0009_index_ratios creates the index_ratios table.
-	if _, err := db.ExecContext(ctx, `DROP TABLE index_ratios`); err != nil {
+	// 0011_drop_inventory_configs drops inventory_configs.
+	if _, err := db.ExecContext(ctx, `CREATE TABLE inventory_configs (source TEXT)`); err != nil {
 		t.Fatalf("simulate partial apply: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE schema_migrations SET dirty = 1`); err != nil {
@@ -127,19 +127,17 @@ func TestApply_DirtyRecoveryReRunsFailedMigration(t *testing.T) {
 	}
 
 	if err := migrate.Apply(db); err != nil {
-		t.Fatalf("Apply with dirty + missing column: %v", err)
+		t.Fatalf("Apply with dirty + undone migration: %v", err)
 	}
 
 	info2, _ := migrate.Version(db)
 	if info2.Dirty {
 		t.Error("dirty flag still set after Apply")
 	}
-	var name string
-	err := db.QueryRowContext(ctx,
-		`SELECT name FROM sqlite_master WHERE type='table' AND name='index_ratios'`,
-	).Scan(&name)
-	if err != nil {
-		t.Errorf("index_ratios table missing after dirty recovery: %v", err)
+	var tables int
+	err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name='inventory_configs'`).Scan(&tables)
+	if err != nil || tables != 0 {
+		t.Errorf("inventory_configs tables after dirty recovery = %d, %v; want none", tables, err)
 	}
 }
 

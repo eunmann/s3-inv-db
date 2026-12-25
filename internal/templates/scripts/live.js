@@ -4,30 +4,29 @@
 //   - updates progress bars and progress text in place, so a running
 //     build costs no HTML requests and its bar animates instead of
 //     being replaced;
-//   - asks an element for fresh HTML (htmx event "live-refresh") only
-//     when what it shows changed shape: a job started, changed state,
-//     or (for elements with data-live-stage) changed stage; or the
-//     catalog changed the inventory outside a job;
-//   - after a reconnect, refreshes elements that still show a live job
-//     the server no longer has (it finished while we were away);
+//   - refreshes a block (htmx event "live-refresh") only when what it
+//     shows changed shape: a job started, changed state, or (for elements
+//     with data-live-stage) changed stage; the catalog changed a run
+//     outside a job; S3 listed other runs; or a run's button did
+//     something;
+//   - refreshes every block after a break in the stream, since events
+//     are not replayed;
 //   - polls live elements while the stream is down, and after a few
 //     seconds down shows [data-live-status] (layout.html);
+//   - puts focus back when a refresh removed the focused control;
 //   - tells screen readers, through [data-live-announce] (layout.html),
 //     when a build it watched ends.
 //
-// A page marked data-live-jobs="while-visible" closes its stream while
-// the tab is hidden, so background tabs don't hold one of the
-// browser's few connections to the origin; on return it reconnects and
-// re-renders its [data-live-any] blocks for whatever it missed. Only a
-// page whose live content is all [data-live-any] can do this: a row
-// would miss "inventory" frames.
+// A hidden tab closes its stream, one of the browser's few connections
+// to the origin.
 //
-// Elements opt in with data-live-inv="<inventory id>" plus the state
-// they were rendered with: data-job-id, data-job-state and, when they
-// care about stages, data-live-stage. Inside them, [data-live-bar] and
-// [data-live-text] are kept current. [data-live-any] elements refresh
-// on any job state change. [data-elapsed-since] (RFC 3339) renders a
-// ticking "elapsed" clock and [data-deadline] a "~T left" countdown.
+// [data-live-inv="<run id>"] shows a run's job; template "job_attrs"
+// records the state it was rendered with. Inside it, [data-live-bar] and
+// [data-live-text] are kept current. The nearest [data-background-refresh]
+// around it is what refreshes. [data-run-group="<source>/<name>"] shows a
+// configuration's runs, and [data-live-any] depends on every run. [data-elapsed-since] (RFC 3339)
+// renders a ticking "elapsed" clock and [data-deadline] a "~T left"
+// countdown.
 (function () {
     'use strict';
     if (!document.querySelector('[data-live-jobs]') || !window.EventSource || !window.htmx) return;
@@ -39,7 +38,7 @@
 
     var latest = {};     // inventory id -> newest job snapshot
     var receivedAt = {}; // inventory id -> when it arrived
-    var requestedAt = {}; // live element id -> when its HTML was last requested
+    var wantedAt = {};   // refreshed block's id -> when a change last asked for it
     var eta = {};        // job id + counter -> smoothed ETA state
     var snapshotIDs = null;
     var connected = false;
@@ -47,9 +46,9 @@
     var retryMs = 2000;
     var retryTimer = null;
     var statusTimer = null;
-    var whileVisible = !!document.querySelector('[data-live-jobs="while-visible"]');
     var paused = false;  // closed while the tab is hidden
-    var resumed = false; // reconnected after a pause; next sync re-renders
+    var missed = false;  // the stream broke; the next sync refreshes everything
+    var skew = null;     // server clock minus ours, once the server told it
 
     function liveElements(inv) {
         var out = [];
@@ -59,14 +58,60 @@
         return out;
     }
 
-    // refresh asks el for fresh HTML, coalescing bursts into one request.
+    // block is the element that refreshes el.
+    function block(el) { return el.closest('[data-background-refresh]'); }
+
+    // groups returns the blocks of configuration cfg.
+    function groups(cfg) {
+        return Array.prototype.filter.call(document.querySelectorAll('[data-run-group]'), function (g) {
+            return g.getAttribute('data-run-group') === cfg;
+        });
+    }
+
+    function configOf(inv) { return String(inv).split('/').slice(0, 2).join('/'); }
+
+    // refresh asks for el's block again after a change.
     function refresh(el, delay) {
-        if (el._liveTimer) return;
-        el._liveTimer = setTimeout(function () {
-            el._liveTimer = null;
-            if (document.body.contains(el)) window.htmx.trigger(el, 'live-refresh');
+        var b = block(el);
+        if (!b) return;
+        wantedAt[b.id] = Date.now();
+        ask(b, delay);
+    }
+
+    // ask requests block b, coalescing bursts into one request.
+    function ask(b, delay) {
+        if (b._liveTimer) return;
+        b._liveTimer = setTimeout(function () {
+            b._liveTimer = null;
+            if (!document.body.contains(b)) return;
+            window.htmx.trigger(b, 'live-refresh');
         }, delay || 80);
     }
+
+    function refreshRun(inv) {
+        liveElements(inv).concat(groups(configOf(inv))).forEach(function (el) { refresh(el); });
+        refreshAny();
+    }
+
+    function refreshAll() {
+        document.querySelectorAll('[data-run-group]').forEach(function (el) { refresh(el); });
+        refreshAny();
+    }
+
+    // askedAt is when the HTML around el was requested: a change that
+    // arrived before then is already in it.
+    function askedAt(el) {
+        for (; el; el = el.parentElement) {
+            if (el._asked) return el._asked;
+        }
+        return performance.timeOrigin;
+    }
+
+    function newer(el, inv) { return (receivedAt[inv] || 0) >= askedAt(el); }
+
+    // serverNow is the time on the server's clock, which every time it
+    // sends is on.
+    function serverNow() { return Date.now() + (skew || 0); }
 
     // stale reports whether el's rendered state no longer matches job.
     function stale(el, job) {
@@ -103,7 +148,7 @@
         var done = job.StageDone, total = job.StageTotal;
         var start = counterStart(job);
         var elapsed = now - start;
-        if (!(done > 0) || !(total > done) || isNaN(start) || elapsed < 2000 || done / total < 0.02) {
+        if (skew === null || !(done > 0) || !(total > done) || isNaN(start) || elapsed < 2000 || done / total < 0.02) {
             delete eta[key];
             return NaN;
         }
@@ -117,7 +162,9 @@
             st.deadline = 0.6 * st.deadline + 0.4 * (now + fresh);
             st.done = done;
         }
-        return Math.max(0, st.deadline - now);
+        // Slower than estimated: estimate again.
+        if (st.deadline <= now) st.deadline = now + fresh;
+        return st.deadline - now;
     }
 
     // formatDuration matches the server's clock helper (templates
@@ -133,7 +180,6 @@
 
     function formatETA(ms) {
         if (isNaN(ms)) return '';
-        if (ms < 5000) return 'almost done';
         // Coarser steps the further out it is: a long estimate is rough.
         var s = ms / 1000;
         if (s < 60) return '~' + Math.ceil(s / 5) * 5 + 's left';
@@ -198,10 +244,10 @@
         if (cells.length !== segs.length) {
             bar.innerHTML = '';
             segs.forEach(function () {
-                var seg = document.createElement('div');
+                var seg = document.createElement('span');
                 seg.setAttribute('data-seg', '');
                 seg.className = 'live-seg';
-                seg.appendChild(document.createElement('div'));
+                seg.appendChild(document.createElement('span'));
                 bar.appendChild(seg);
             });
             cells = bar.querySelectorAll('[data-seg]');
@@ -216,8 +262,12 @@
         bar.setAttribute('aria-valuenow', String(Math.round(total / segs.length)));
     }
 
+    // apply brings el up to job, unless el's HTML is newer.
     function apply(el, job, now) {
         if (!job || job.ID !== el.getAttribute('data-job-id')) return;
+        var ahead = el.getAttribute('data-job-stage') === (job.Stage || '') && el.getAttribute('data-job-step') === (job.Step || '') &&
+            job.StageDone >= Number(el.getAttribute('data-job-done'));
+        if (!ahead && !newer(el, job.InventoryID)) return;
         el.querySelectorAll('[data-live-bar]').forEach(function (bar) { renderBar(bar, job); });
         el.querySelectorAll('[data-live-text]').forEach(function (t) {
             var text = progressText(job, now);
@@ -231,12 +281,17 @@
         latest[inv] = job;
         receivedAt[inv] = Date.now();
         if (snapshotIDs) snapshotIDs[inv] = true;
-        var now = Date.now();
+        var now = serverNow();
         liveElements(inv).forEach(function (el) {
             if (stale(el, job)) refresh(el);
             else apply(el, job, now);
         });
-        if (!prev || prev.ID !== job.ID || prev.State !== job.State) refreshAny();
+        // The connect snapshot repeats what the page already shows.
+        var changed = prev ? prev.ID !== job.ID || prev.State !== job.State : !liveElements(inv).some(function (el) { return !stale(el, job); });
+        if (changed) {
+            groups(configOf(inv)).forEach(function (g) { refresh(g); });
+            refreshAny();
+        }
         announceEnd(job);
     }
 
@@ -275,24 +330,27 @@
         document.querySelectorAll('[data-live-any]').forEach(function (el) { refresh(el, 400); });
     }
 
-    function onInventory(inv) {
-        liveElements(inv).forEach(function (el) { refresh(el); });
+    // onListing: configuration cfg's runs in S3 changed; without one, any
+    // may have.
+    function onListing(cfg) {
+        if (!cfg) { refreshAll(); return; }
+        groups(cfg).forEach(function (el) { refresh(el); });
         refreshAny();
     }
 
     // onSynced runs once the connect snapshot is complete: any element
     // still showing a live job the server no longer reports finished
-    // while we were disconnected.
-    function onSynced() {
+    // while we were not connected.
+    function onSynced(now) {
+        if (!isNaN(now)) skew = now - Date.now();
         var live = snapshotIDs || {};
         snapshotIDs = null;
         document.querySelectorAll('[data-live-inv]').forEach(function (el) {
             if (LIVE[el.getAttribute('data-job-state')] && !live[el.getAttribute('data-live-inv')]) refresh(el);
         });
-        if (resumed) {
-            resumed = false;
-            refreshAny();
-        }
+        if (missed) refreshAll();
+        missed = false;
+        render();
     }
 
     // setConnected records the stream's state; the notice appears only
@@ -331,11 +389,19 @@
             try { onJob(JSON.parse(e.data)); } catch (_) { /* malformed frame: skip */ }
         });
         es.addEventListener('inventory', function (e) {
-            try { onInventory(JSON.parse(e.data).InventoryID); } catch (_) { /* skip */ }
+            try { refreshRun(JSON.parse(e.data).InventoryID); } catch (_) { /* skip */ }
         });
-        es.addEventListener('synced', onSynced);
+        es.addEventListener('listing', function (e) {
+            try { onListing(JSON.parse(e.data).Config); } catch (_) { /* skip */ }
+        });
+        es.addEventListener('synced', function (e) {
+            var now = NaN;
+            try { now = Date.parse(JSON.parse(e.data).Now); } catch (_) { /* no clock */ }
+            onSynced(now);
+        });
         es.addEventListener('error', function () {
             if (source !== es) return;
+            missed = true;
             setConnected(false);
             // The browser retries a dropped stream by itself; a refused
             // one (429, 5xx) is closed for good, so retry it here.
@@ -348,7 +414,7 @@
     }
 
     function pause() {
-        paused = true;
+        paused = missed = true;
         clearTimeout(retryTimer);
         retryTimer = null;
         if (source) source.close();
@@ -358,46 +424,79 @@
 
     function resume() {
         paused = false;
-        resumed = true;
         retryMs = 2000;
         connect();
     }
 
-    // Remember when each live element's HTML was asked for, by the
-    // element the response replaces (its id survives the swap), so a
-    // response that crossed a newer event in flight can be corrected.
-    // Keyed by element, not inventory: the drawer asking for its own
-    // HTML says nothing about how fresh the row's in-flight response is.
-    // A request that swaps nothing (pin, cancel) replaces no HTML.
-    document.body.addEventListener('htmx:beforeRequest', function (e) {
-        var elt = e.detail && e.detail.elt;
-        if (elt && elt.getAttribute && elt.getAttribute('hx-swap') === 'none') return;
-        var t = e.detail && e.detail.target;
-        var el = t && t.closest && t.closest('[data-live-inv]');
-        if (el && el.id) requestedAt[el.id] = Date.now();
-    });
+    // Remember when each piece of HTML was asked for (askedAt).
+    document.body.addEventListener('htmx:beforeRequest', function (e) { e.detail.xhr._asked = Date.now(); });
 
     // New or swapped-in content: bring it up to date with what the
     // stream has said since its HTML was requested. afterSwap runs in
     // the same task as the swap, before the browser paints, so the
     // server-rendered progress line and clocks never flash.
     function reconcile() {
-        var now = Date.now();
+        var now = serverNow();
         document.querySelectorAll('[data-live-inv]').forEach(function (el) {
             var inv = el.getAttribute('data-live-inv');
             var job = latest[inv];
             if (!job) return;
-            if (stale(el, job) && (receivedAt[inv] || 0) >= (requestedAt[el.id] || 0)) refresh(el);
-            else apply(el, job, now);
+            if (!stale(el, job)) apply(el, job, now);
+            else if (newer(el, inv)) refresh(el);
+        });
+        // htmx drops a request queued on a block that got replaced.
+        document.querySelectorAll('[data-background-refresh][id]').forEach(function (b) {
+            if (wantedAt[b.id] >= askedAt(b)) ask(b);
         });
         tickElapsed(document, now);
     }
-    document.body.addEventListener('htmx:afterSwap', reconcile);
-    // Back and Forward refetch the page and swap it in without an
-    // afterSwap.
-    document.body.addEventListener('htmx:historyRestore', reconcile);
+    document.body.addEventListener('htmx:afterSwap', function (e) {
+        // Out-of-band elements come first, when the replaced target is
+        // already in place.
+        [e.target, document.getElementById(e.detail.target.id)].forEach(function (el) {
+            if (el && e.detail.xhr) el._asked = e.detail.xhr._asked;
+        });
+        reconcile();
+    });
+
+    // A run's buttons swap nothing: refresh what shows the run.
+    document.body.addEventListener('htmx:afterRequest', function (e) {
+        var run = e.detail.successful && e.detail.elt.closest('[data-run]');
+        if (run) refreshRun(run.getAttribute('data-run'));
+        setTimeout(refocus, 0);
+    });
+
+    // An inventory that is no longer known: its page says so.
+    document.body.addEventListener('htmx:responseError', function (e) {
+        if (e.detail.xhr.status === 404 && e.detail.elt.hasAttribute('data-run-group')) window.location.reload();
+    });
+
+    // A control that a refresh replaced or a request disabled drops focus
+    // to the page. Put it back on the same control or, when that is gone,
+    // on the first one of the row or block it was in.
+    var focused = null; // ids of the last focused control and what holds it
+    document.addEventListener('focusin', function (e) {
+        focused = [];
+        for (var el = e.target; el && el.id !== 'main-content'; el = el.parentElement) {
+            if (el.id) focused.push(el.id);
+        }
+    });
+    document.addEventListener('pointerdown', function () { focused = null; }, true);
+    function refocus() {
+        if (!focused || document.activeElement !== document.body) return;
+        for (var i = 0; i < focused.length; i++) {
+            var el = document.getElementById(focused[i]);
+            if (!el || el.hidden) continue;
+            var to = el.matches('a[href], button, input, summary') ? el : el.querySelector('a[href], button:not(:disabled)');
+            if (!to || to.disabled) continue;
+            to.focus({ preventScroll: true });
+            return;
+        }
+    }
+    document.body.addEventListener('htmx:afterSettle', refocus);
 
     function tickElapsed(root, now) {
+        if (skew === null) return; // the server's own text is right until then
         (root || document).querySelectorAll('[data-elapsed-since]').forEach(function (el) {
             var t = Date.parse(el.getAttribute('data-elapsed-since'));
             if (isNaN(t)) return;
@@ -407,8 +506,17 @@
         (root || document).querySelectorAll('[data-deadline]').forEach(function (el) {
             var t = Date.parse(el.getAttribute('data-deadline'));
             if (isNaN(t)) return;
-            var text = formatETA(Math.max(0, t - now)) || '';
+            var text = t > now ? formatETA(t - now) : '';
             if (el.textContent !== text) el.textContent = text;
+        });
+    }
+
+    function render() {
+        var now = serverNow();
+        tickElapsed(document, now);
+        document.querySelectorAll('[data-live-inv]').forEach(function (el) {
+            var job = latest[el.getAttribute('data-live-inv')];
+            if (job && LIVE[job.State]) apply(el, job, now);
         });
     }
 
@@ -416,17 +524,7 @@
     // is down, poll anything still showing a live job.
     var tick = 0;
     setInterval(function () {
-        var now = Date.now();
-        tickElapsed(document, now);
-        document.querySelectorAll('[data-live-inv]').forEach(function (el) {
-            var job = latest[el.getAttribute('data-live-inv')];
-            if (job && LIVE[job.State]) {
-                el.querySelectorAll('[data-live-text]').forEach(function (t) {
-                    var text = progressText(job, now);
-                    if (t.textContent !== text) t.textContent = text;
-                });
-            }
-        });
+        render();
         tick++;
         if (!connected && !paused && tick % 5 === 0) {
             document.querySelectorAll('[data-live-inv]').forEach(function (el) {
@@ -435,13 +533,11 @@
         }
     }, 1000);
 
-    if (whileVisible) {
-        document.addEventListener('visibilitychange', function () {
-            if (document.hidden) pause();
-            else if (paused) resume();
-        });
-    }
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) pause();
+        else if (paused) resume();
+    });
     reconcile();
-    if (whileVisible && document.hidden) pause();
+    if (document.hidden) pause();
     else connect();
 })();

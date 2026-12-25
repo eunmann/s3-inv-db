@@ -12,7 +12,7 @@ import (
 
 type coreTestRow struct {
 	count, bytes, child uint64
-	mask                uint16
+	mask                uint64
 }
 
 // planCore plans rows in a shuffled order, with the tail when the plan
@@ -282,7 +282,7 @@ func TestManifestListsPatchFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := WriteManifest(dir, 5000, 1, nil, nil); err != nil {
+	if _, err := WriteManifest(dir, 5000, 1, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	m, err := ReadManifest(dir)
@@ -330,7 +330,7 @@ func (h *patchHistogram) exceptions(wc, wb, ws uint8) uint64 {
 func histogramStride(rows []coreTestRow, enc TierMaskEncoding) (CoreStatsStride, uint64) {
 	var hist patchHistogram
 	var maxCount, maxBytes, maxChild uint64
-	var maxMask uint16
+	var maxMask uint64
 	for _, r := range rows {
 		hist.add(r.count, r.bytes, r.child)
 		maxCount, maxBytes, maxChild = max(maxCount, r.count), max(maxBytes, r.bytes), max(maxChild, r.child)
@@ -382,7 +382,7 @@ func edgeRows(n, fanout int, seed uint64) []coreTestRow {
 	starts := levelOrderChildStarts(r, n, fanout)
 	rows := make([]coreTestRow, n)
 	for i := range rows {
-		rows[i] = coreTestRow{count: 1 + r.Uint64N(200), bytes: r.Uint64N(1 << 20), child: starts[i], mask: uint16(1 + r.IntN(3))}
+		rows[i] = coreTestRow{count: 1 + r.Uint64N(200), bytes: r.Uint64N(1 << 20), child: starts[i], mask: uint64(1 + r.IntN(3))}
 	}
 	for range min(n, max(1, n/2000)) {
 		rows[r.IntN(n)].count = 1 << 20
@@ -442,7 +442,7 @@ func TestCoreStatsWriterMatchesHistogram(t *testing.T) {
 			if r.IntN(4) == 0 {
 				rows[j].count, rows[j].bytes = r.Uint64()>>(64-countBits), r.Uint64()>>(64-bytesBits)
 			}
-			rows[j].mask = uint16(r.Uint32N(1 << r.UintN(17)))
+			rows[j].mask = r.Uint64N(1 << r.UintN(17))
 		}
 		for _, enc := range []TierMaskEncoding{TierMaskPlain, TierMaskDerived, TierMaskCode} {
 			t.Run(fmt.Sprintf("%d/n=%d/enc=%d", i, n, enc), func(t *testing.T) {

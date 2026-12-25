@@ -146,8 +146,8 @@ func TestTierToS3Columns_NonIntelligentLeavesAccessTierEmpty(t *testing.T) {
 	}
 }
 
-// Every tier's inventory columns classify back to it; ITFrequentSmall
-// shares ITFrequent's columns and is told apart by size alone.
+// Every tier's inventory columns classify back to it; a small tier
+// shares its parent's columns and is told apart by size alone.
 func TestTierToS3Columns_RoundTripsEveryTier(t *testing.T) {
 	m := tiers.NewMapping()
 	for _, id := range tiers.AllTierIDs() {
@@ -156,7 +156,7 @@ func TestTierToS3Columns_RoundTripsEveryTier(t *testing.T) {
 			t.Fatalf("tierToS3Columns(%v): %v", id, err)
 		}
 		size := tiers.SmallObjectThresholdBytes
-		if id == tiers.ITFrequentSmall {
+		if _, small := tiers.SmallParent(id); small {
 			size--
 		}
 		got, err := tiers.FromS3(cols.StorageClass, cols.AccessTier)
@@ -172,9 +172,15 @@ func TestTierToS3Columns_RoundTripsEveryTier(t *testing.T) {
 // encodeCSV returns the uncompressed CSV encodeCSVGz writes for objects.
 func encodeCSV(t *testing.T, seed int64, objects []benchutil.FakeObject) string {
 	t.Helper()
-	payload, err := seeder.EncodeCSVGz("src-bucket", seed, objects)
+
+	return uncompressed(t, seeder.EncodeCSVGz, seed, objects)
+}
+
+func uncompressed(t *testing.T, encode func(string, int64, []benchutil.FakeObject) (seeder.DataPayload, error), seed int64, objects []benchutil.FakeObject) string {
+	t.Helper()
+	payload, err := encode("src-bucket", seed, objects)
 	if err != nil {
-		t.Fatalf("encodeCSVGz: %v", err)
+		t.Fatalf("encode: %v", err)
 	}
 	if payload.Size != int64(len(payload.Body)) {
 		t.Errorf("size = %d, want %d (len(body))", payload.Size, len(payload.Body))
@@ -190,6 +196,28 @@ func encodeCSV(t *testing.T, seed int64, objects []benchutil.FakeObject) string 
 	}
 
 	return string(raw)
+}
+
+// Each object is listed as its latest version, then as an older one of
+// the same size and class.
+func TestEncodeVersionedCSVGz(t *testing.T) {
+	objects := []benchutil.FakeObject{{Key: "a/1", Size: 100, TierID: tiers.Standard}, {Key: "a/2", Size: 250, TierID: tiers.ITFrequent}}
+	rows, err := csv.NewReader(strings.NewReader(uncompressed(t, seeder.EncodeVersionedCSVGz, 7, objects))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2*len(objects) {
+		t.Fatalf("%d rows for %d objects", len(rows), len(objects))
+	}
+	for i := 0; i < len(rows); i += 2 {
+		latest, old := rows[i], rows[i+1]
+		if len(latest) != 10 || latest[1] != objects[i/2].Key || latest[3] != "true" || old[3] != "false" || latest[2] == old[2] {
+			t.Errorf("versions %q and %q", latest, old)
+		}
+		if latest[1] != old[1] || !slices.Equal(latest[4:6], old[4:6]) || !slices.Equal(latest[8:], old[8:]) {
+			t.Errorf("the older version differs: %q and %q", latest, old)
+		}
+	}
 }
 
 func TestEncodeCSVGz_RoundTripsRows(t *testing.T) {
@@ -329,6 +357,22 @@ func TestFixtureFingerprint(t *testing.T) {
 		if other == base {
 			t.Errorf("a different %s gave the same fingerprint %q", name, base)
 		}
+	}
+}
+
+func TestFixtureFingerprint_OldVersions(t *testing.T) {
+	cfg := seeder.Config{Preset: "realistic"}
+	plain, err := seeder.FixtureFingerprint(t.Context(), cfg, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.OldVersions = true
+	if versioned, err := seeder.FixtureFingerprint(t.Context(), cfg, 1); err != nil || versioned == plain {
+		t.Errorf("fingerprint with old versions %q, %v; without %q", versioned, err, plain)
+	}
+	cfg.Format = seeder.FormatParquet
+	if _, err := seeder.FixtureFingerprint(t.Context(), cfg, 1); !errors.Is(err, seeder.ErrUnknownFormat) {
+		t.Errorf("old versions in Parquet: %v, want ErrUnknownFormat", err)
 	}
 }
 

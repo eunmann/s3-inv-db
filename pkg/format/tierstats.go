@@ -25,8 +25,10 @@ type TierStatsReader struct {
 	// masks holds the multi-tier prefixes' masks when the core tier
 	// field is a code (TierMaskCode).
 	masks *ArrayReader
-	slots int
-	enc   TierMaskEncoding
+	// classes are the storage classes with data, in ID order.
+	classes []tierClass
+	slots   int
+	enc     TierMaskEncoding
 }
 
 // OpenTierStats opens the tier stats of the index in indexDir, whose
@@ -42,8 +44,8 @@ func OpenTierStats(indexDir string, core *CoreStatsReader) (*TierStatsReader, er
 		return &TierStatsReader{manifest: &tiers.Manifest{}}, nil
 	}
 	r := &TierStatsReader{manifest: manifest, core: core, slots: len(manifest.Tiers)}
-	if r.slots > maxTierSlots {
-		return nil, fmt.Errorf("%w: %d tiers", errTierStatsLayout, r.slots)
+	if r.classes, err = tierClasses(manifest.Tiers); err != nil {
+		return nil, err
 	}
 	if r.slots == 1 {
 		return r, nil
@@ -73,6 +75,64 @@ func OpenTierStats(indexDir string, core *CoreStatsReader) (*TierStatsReader, er
 	}
 
 	return r, nil
+}
+
+// tierClass is a storage class and the slots of its current objects and
+// of its noncurrent versions, -1 where the index has none.
+type tierClass struct {
+	info         tiers.Info
+	current, old int
+}
+
+// mask is the class's slots.
+func (c *tierClass) mask() uint64 {
+	var m uint64
+	if c.current >= 0 {
+		m |= 1 << c.current
+	}
+	if c.old >= 0 {
+		m |= 1 << c.old
+	}
+
+	return m
+}
+
+// tierClasses pairs up the slots of each class, which are in ID order,
+// current objects first.
+func tierClasses(slots []tiers.Info) ([]tierClass, error) {
+	var byID [tiers.NumTiers]tierClass
+	last := -1
+	for slot, info := range slots {
+		if info.ID >= tiers.NumTiers {
+			return nil, fmt.Errorf("%w: tier id %d", errTierStatsLayout, info.ID)
+		}
+		id := info.ID
+		if info.Noncurrent {
+			id = tiers.Noncurrent(id)
+		}
+		if int(id) <= last {
+			return nil, fmt.Errorf("%w: tier id %d out of order", errTierStatsLayout, info.ID)
+		}
+		last = int(id)
+		c := &byID[info.ID]
+		if c.info.Name == "" {
+			info.Noncurrent = false
+			*c = tierClass{info: info, current: -1, old: -1}
+		}
+		if id.IsNoncurrent() {
+			c.old = slot
+		} else {
+			c.current = slot
+		}
+	}
+	var out []tierClass
+	for _, c := range &byID {
+		if c.info.Name != "" {
+			out = append(out, c)
+		}
+	}
+
+	return out, nil
 }
 
 func (r *TierStatsReader) checkDense() error {
@@ -132,10 +192,28 @@ func (r *TierStatsReader) openMulti(dir string) error {
 
 // TierBreakdown represents statistics for a single tier.
 type TierBreakdown struct {
-	TierName    string
+	TierName string
+	// Bytes and ObjectCount are the tier's, old versions included.
 	Bytes       uint64
 	ObjectCount uint64
-	TierID      tiers.ID
+	// NoncurrentBytes and NoncurrentCount are its noncurrent versions,
+	// 0 too when the inventory doesn't say which they are.
+	NoncurrentBytes uint64
+	NoncurrentCount uint64
+	TierID          tiers.ID
+}
+
+// AppendNoncurrent appends the noncurrent part of each tier in src that
+// has one to dst, as a breakdown of its own.
+func AppendNoncurrent(dst, src []TierBreakdown) []TierBreakdown {
+	for _, t := range src {
+		if t.NoncurrentCount != 0 || t.NoncurrentBytes != 0 {
+			t.ObjectCount, t.Bytes = t.NoncurrentCount, t.NoncurrentBytes
+			dst = append(dst, t)
+		}
+	}
+
+	return dst
 }
 
 // Breakdown returns the tier breakdown for the given preorder
@@ -166,37 +244,91 @@ func (r *TierStatsReader) appendBreakdown(dst []TierBreakdown, pos uint64, nonZe
 	}
 	if pos >= r.core.Count() {
 		if dst == nil {
-			dst = make([]TierBreakdown, 0, r.slots)
+			dst = make([]TierBreakdown, 0, len(r.classes))
 		}
 
 		return dst
 	}
+	// The smaller arrays do for an index without noncurrent versions.
+	if r.slots <= int(tiers.NumTiers) {
+		var counts, bytesArr [tiers.NumTiers]uint64
+		mask := r.fill(pos, counts[:], bytesArr[:])
+
+		return r.appendClasses(dst, mask, counts[:], bytesArr[:], nonZeroOnly)
+	}
 	var counts, bytesArr [maxTierSlots]uint64
-	mask := r.fill(pos, &counts, &bytesArr)
+	mask := r.fill(pos, counts[:], bytesArr[:])
+
+	return r.appendClasses(dst, mask, counts[:], bytesArr[:], nonZeroOnly)
+}
+
+// appendClasses appends the classes of a row's slots to dst.
+func (r *TierStatsReader) appendClasses(dst []TierBreakdown, mask uint64, counts, bytesArr []uint64, nonZeroOnly bool) []TierBreakdown {
 	if dst == nil {
-		n := r.slots
+		n := len(r.classes)
 		if nonZeroOnly {
-			n = bits.OnesCount16(mask)
+			n = min(n, bits.OnesCount64(mask))
 		}
 		dst = make([]TierBreakdown, 0, n)
 	}
-	for slot, tier := range r.manifest.Tiers {
-		if nonZeroOnly && mask&(1<<slot) == 0 {
+	if nonZeroOnly && !r.hasNoncurrent() {
+		for ; mask != 0; mask &= mask - 1 {
+			slot := bits.TrailingZeros64(mask)
+			c := &r.classes[slot].info
+			dst = append(dst, TierBreakdown{TierID: c.ID, TierName: c.Name, ObjectCount: counts[slot], Bytes: bytesArr[slot]})
+		}
+
+		return dst
+	}
+	for i := range r.classes {
+		c := &r.classes[i]
+		if nonZeroOnly && mask&c.mask() == 0 {
 			continue
 		}
-		dst = append(dst, TierBreakdown{
-			TierID:      tier.ID,
-			TierName:    tier.Name,
-			Bytes:       bytesArr[slot],
-			ObjectCount: counts[slot],
-		})
+		t := TierBreakdown{TierID: c.info.ID, TierName: c.info.Name}
+		if c.current >= 0 {
+			t.ObjectCount, t.Bytes = counts[c.current], bytesArr[c.current]
+		}
+		if c.old >= 0 {
+			t.NoncurrentCount, t.NoncurrentBytes = counts[c.old], bytesArr[c.old]
+			t.ObjectCount += t.NoncurrentCount
+			t.Bytes += t.NoncurrentBytes
+		}
+		dst = append(dst, t)
 	}
 
 	return dst
 }
 
+// hasNoncurrent reports whether any slot is for noncurrent versions.
+// Without one, slot i is class i.
+func (r *TierStatsReader) hasNoncurrent() bool {
+	return len(r.classes) > 0 && r.manifest.Tiers[r.slots-1].Noncurrent
+}
+
+// Noncurrent returns how many of pos's objects are noncurrent versions,
+// and their bytes: 0 too when the inventory doesn't say which they are.
+//
+//nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
+func (r *TierStatsReader) Noncurrent(pos uint64) (uint64, uint64) {
+	if r == nil || r.core == nil || pos >= r.core.Count() || !r.hasNoncurrent() {
+		return 0, 0
+	}
+	var counts, bytesArr [maxTierSlots]uint64
+	r.fill(pos, counts[:], bytesArr[:])
+	var count, bytes uint64
+	for _, c := range r.classes {
+		if c.old >= 0 {
+			count += counts[c.old]
+			bytes += bytesArr[c.old]
+		}
+	}
+
+	return count, bytes
+}
+
 // fill decodes pos's per-slot stats and returns its tier mask.
-func (r *TierStatsReader) fill(pos uint64, counts, bytesArr *[maxTierSlots]uint64) uint16 {
+func (r *TierStatsReader) fill(pos uint64, counts, bytesArr []uint64) uint64 {
 	field := r.core.UnsafeTierField(pos)
 	if field == 0 {
 		return 0
@@ -211,19 +343,19 @@ func (r *TierStatsReader) fill(pos uint64, counts, bytesArr *[maxTierSlots]uint6
 			mask = 1 << (field - 1)
 		} else {
 			rank, ranked = r.rows.rank(pos), true
-			mask = uint16(r.masks.UnsafeGetU64(rank))
+			mask = r.masks.UnsafeGetU64(rank)
 		}
 	}
-	derived := bits.Len16(mask) - 1
+	derived := bits.Len64(mask) - 1
 	var sumCount, sumBytes uint64
-	if bits.OnesCount16(mask) >= 2 {
+	if bits.OnesCount64(mask) >= 2 {
 		if !ranked {
 			rank = r.rows.rank(pos)
 		}
 		i := r.offsets.UnsafeGetU64(rank)
 		stored := mask &^ (1 << derived)
 		for stored != 0 {
-			slot := bits.TrailingZeros16(stored)
+			slot := bits.TrailingZeros64(stored)
 			stored &= stored - 1
 			c, b := r.multi.slot(i * uint64(r.multi.width.slotBytes()))
 			counts[slot], bytesArr[slot] = c, b
@@ -238,9 +370,9 @@ func (r *TierStatsReader) fill(pos uint64, counts, bytesArr *[maxTierSlots]uint6
 }
 
 // fillDense decodes a dense row, whose mask is the slots holding data.
-func (r *TierStatsReader) fillDense(pos uint64, counts, bytesArr *[maxTierSlots]uint64) uint16 {
+func (r *TierStatsReader) fillDense(pos uint64, counts, bytesArr []uint64) uint64 {
 	totalCount, totalBytes := r.core.UnsafeStats(pos)
-	var mask uint16
+	var mask uint64
 	var sumCount, sumBytes uint64
 	last := r.slots - 1
 	for slot := range last {
@@ -262,7 +394,7 @@ func (r *TierStatsReader) fillDense(pos uint64, counts, bytesArr *[maxTierSlots]
 
 // HasTierData reports whether any tier data is available.
 func (r *TierStatsReader) HasTierData() bool {
-	return r != nil && r.manifest != nil && len(r.manifest.Tiers) > 0
+	return r != nil && r.manifest != nil && len(r.manifest.Tiers) > 0 && !r.manifest.ClassesUnknown
 }
 
 // Close releases the mapped files. The core stats reader is the

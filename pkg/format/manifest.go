@@ -13,18 +13,34 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
-// ManifestVersion is the current manifest format version. Version 3
-// checksums a file by its pieces' CRC-32Cs (see checksumFiles);
-// version 2's were SHA-256.
-const ManifestVersion = 3
+// ManifestVersion is the current manifest format version. Version 4 adds
+// Source.
+const ManifestVersion = 4
 
 // Manifest describes the contents of an index directory.
 type Manifest struct {
 	CreatedAt time.Time           `json:"created_at"`
+	Source    *Source             `json:"source,omitempty"`
 	Files     map[string]FileInfo `json:"files"`
 	Version   int                 `json:"version"`
 	NodeCount uint64              `json:"node_count"`
 	MaxDepth  uint32              `json:"max_depth"`
+}
+
+// Source is what an index was built from: what its numbers cover.
+type Source struct {
+	// Bucket is the inventoried bucket.
+	Bucket string `json:"bucket,omitempty"`
+	// ScannedAt is when S3 made the inventory, zero when it doesn't say.
+	ScannedAt time.Time `json:"scanned_at,omitzero"`
+	// AllVersions: the inventory lists every version of an object.
+	AllVersions bool `json:"all_versions"`
+	// IsLatest: the inventory says which versions are noncurrent.
+	IsLatest bool `json:"is_latest"`
+	// StorageClass and AccessTier: the inventory has the storage class and
+	// Intelligent-Tiering access tier columns.
+	StorageClass bool `json:"storage_class"`
+	AccessTier   bool `json:"access_tier"`
 }
 
 // FileInfo describes a single file in the index.
@@ -43,10 +59,11 @@ type FileInfo struct {
 // writing it; a file with none there, or changed since, is read and
 // hashed. It returns the names of the files it read.
 //
-// Progress, when non-nil, receives the StepChecksum step.
-func WriteManifest(dir string, nodeCount uint64, maxDepth uint32, sums *Checksums, progress StepProgress) ([]string, error) {
+// Source, when known, is recorded with them. Progress, when non-nil, receives the StepChecksum step.
+func WriteManifest(dir string, nodeCount uint64, maxDepth uint32, source *Source, sums *Checksums, progress StepProgress) ([]string, error) {
 	manifest := Manifest{
 		Version:   ManifestVersion,
+		Source:    source,
 		CreatedAt: time.Now().UTC(),
 		NodeCount: nodeCount,
 		MaxDepth:  maxDepth,

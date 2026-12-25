@@ -85,18 +85,21 @@ func healthz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok"))
 }
 
-// apiRecoverer answers a panic under /api with a JSON 500, logged with
-// its stack; the global Recoverer answers the rest with an empty one.
-func apiRecoverer(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer answerAPIPanic(w, r)
-		next.ServeHTTP(w, r)
-	})
+// recoverer answers a panic with answer (a JSON 500 under /api, the
+// error page on pages), logged with its stack; the global Recoverer
+// answers the rest with an empty one.
+func recoverer(answer http.HandlerFunc) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer answerPanic(w, r, answer)
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
-// answerAPIPanic is apiRecoverer's deferred recovery. It re-raises
+// answerPanic is recoverer's deferred recovery. It re-raises
 // http.ErrAbortHandler, so that response is still aborted.
-func answerAPIPanic(w http.ResponseWriter, r *http.Request) {
+func answerPanic(w http.ResponseWriter, r *http.Request, answer http.HandlerFunc) {
 	rvr := recover()
 	if rvr == nil {
 		return
@@ -104,7 +107,11 @@ func answerAPIPanic(w http.ResponseWriter, r *http.Request) {
 	if err, ok := rvr.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 		panic(rvr)
 	}
-	zerolog.Ctx(r.Context()).Error().Interface("panic", rvr).Bytes("stack", debug.Stack()).Msg("API handler panicked")
+	zerolog.Ctx(r.Context()).Error().Interface("panic", rvr).Bytes("stack", debug.Stack()).Msg("handler panicked")
+	answer(w, r)
+}
+
+func apiInternalError(w http.ResponseWriter, _ *http.Request) {
 	handlers.WriteJSONError(w, http.StatusInternalServerError, "internal server error")
 }
 
@@ -125,11 +132,14 @@ func apiMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
 	}
 	routes := chi.RouteContext(r.Context()).Routes
 	for _, m := range [...]string{
-		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodGet, http.MethodPost, http.MethodPut,
 		http.MethodPatch, http.MethodDelete, http.MethodOptions,
 	} {
 		if routes.Match(chi.NewRouteContext(), m, path) {
 			w.Header().Add("Allow", m)
+			if m == http.MethodGet {
+				w.Header().Add("Allow", http.MethodHead)
+			}
 		}
 	}
 	handlers.WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -152,7 +162,11 @@ func (s *Server) setupRoutes() {
 	for _, mw := range hlogChain(s.config.Logger) {
 		r.Use(mw)
 	}
+	r.Use(securityHeaders)
+	r.Use(allowedHostsMiddleware(s.config.AllowedHosts, s.base))
 	r.Use(sameOriginMiddleware(s.base.Path("/api/")))
+	r.Use(middleware.Compress(gzipLevel, compressibleTypes...))
+	r.Use(headAsGet)
 
 	r.Get("/healthz", healthz)
 	if s.base == "" {
@@ -170,43 +184,43 @@ func (s *Server) setupRoutes() {
 func (s *Server) appRoutes(r chi.Router) {
 	// Embedded CSS and scripts; see staticAsset for caching.
 	r.Get("/static/tailwind.css", staticAsset("text/css; charset=utf-8", templates.TailwindCSS(), templates.AssetVersion("tailwind.css")))
-	r.Get("/static/help.js", staticAsset("application/javascript; charset=utf-8", templates.HelpJS(), templates.AssetVersion("help.js")))
+	r.Get("/static/source-sans-3.woff2", staticAsset("font/woff2", templates.FontWOFF2(), templates.AssetVersion("source-sans-3.woff2")))
+	r.Get("/static/source-sans-3.txt", staticAsset("text/plain; charset=utf-8", templates.FontLicence(), templates.AssetVersion("source-sans-3.txt")))
+	r.Get("/static/levels.js", staticAsset("application/javascript; charset=utf-8", templates.LevelsJS(), templates.AssetVersion("levels.js")))
 	r.Get("/static/live.js", staticAsset("application/javascript; charset=utf-8", templates.LiveJS(), templates.AssetVersion("live.js")))
 	r.Get("/static/htmx.min.js", staticAsset("application/javascript; charset=utf-8", templates.HtmxJS(), templates.AssetVersion("htmx.min.js")))
 
 	// HTML pages
-	r.Get("/", s.handlers.Dashboard)
-	r.Get("/inventories", s.handlers.InventoriesPage)
-	r.Get("/browse", s.handlers.BrowsePage)
-	r.Get("/compare", s.handlers.ComparePage)
-	r.Get("/help", s.handlers.HelpPage)
-	// /stats redirects to /browse so old bookmarks still resolve.
-	r.Get("/stats", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, s.base.Path("/browse"), http.StatusMovedPermanently)
+	r.NotFound(s.handlers.NotFoundPage)
+	r.Group(func(r chi.Router) {
+		r.Use(recoverer(s.handlers.InternalErrorPage))
+		r.Get("/", s.handlers.Overview)
+		r.Get("/runs/{src}/{name}", s.handlers.RunsPage)
+		r.Get("/browse", s.handlers.BrowsePage)
+		r.Get("/compare", s.handlers.ComparePage)
+		r.Get("/about", s.handlers.AboutPage)
 	})
 
-	// HTMX partials. Mutating partial routes return updated row HTML so
-	// the page never needs a JSON round-trip + reload. The Browse page
-	// itself content-negotiates via the HX-Request header rather than
-	// living at a separate /partials/ URL.
-	r.Get("/partials/notifications", s.handlers.NotificationsPartial)
+	// HTMX partials. The mutating routes answer without a body; the page
+	// then refreshes the runs it shows. The pages themselves answer htmx
+	// with the part that changes, by the HX-Request header, rather than
+	// at separate /partials/ URLs.
+	r.Get("/partials/browse/direct", s.handlers.BrowseDirectPartial)
+	r.Get("/partials/browse/note/{src}/{name}", s.handlers.BrowseNotePartial)
+	// Needs no source: a loaded run may outlast its server's.
+	r.Post("/partials/discovered/{src}/{id}/{run}/unload", s.handlers.UnloadDiscoveredRun)
 	// Discovery-dependent partials. The group-scoped middleware
 	// short-circuits with 503 when neither --s3-source nor
 	// --index-source is configured, so every route in here can assume
 	// Enabled() == true.
 	r.Group(func(r chi.Router) {
 		r.Use(requireDiscoveryMiddleware(s.handlers.DiscoveryEnabled))
-		r.Get("/partials/discovered/{src}/{id}/{run}", s.handlers.DiscoveredRowPartial)
-		r.Post("/partials/discovered/{src}/{id}/{run}/load", s.handlers.LoadDiscoveredRowPartial)
-		r.Post("/partials/discovered/{src}/{id}/{run}/unload", s.handlers.UnloadDiscoveredRowPartial)
-		r.Post("/partials/discovered/{src}/{id}/{run}/pin", s.handlers.PinDiscoveredRowPartial)
-		r.Get("/partials/drawer/{src}/{id}/{run}", s.handlers.RunDrawer)
-		r.Get("/partials/drawer-close", s.handlers.RunDrawerClose)
+		r.Post("/partials/discovered/{src}/{id}/{run}/load", s.handlers.LoadDiscoveredRun)
 	})
 
 	// API routes
 	r.Route("/api", func(r chi.Router) {
-		r.Use(apiRecoverer)
+		r.Use(recoverer(apiInternalError))
 		r.NotFound(apiNotFound)
 		r.MethodNotAllowed(apiMethodNotAllowed)
 
@@ -229,16 +243,15 @@ func (s *Server) appRoutes(r chi.Router) {
 		r.Get("/configurations", s.handlers.ListConfigurationsAPI)
 		r.Get("/browse", s.handlers.BrowseLevelAPI)
 		r.Get("/compare", s.handlers.CompareLevelAPI)
+		r.With(s.handlers.MetricsMiddleware("space")).Get("/space", s.handlers.SpaceAPI)
+		r.With(s.handlers.MetricsMiddleware("changes")).Get("/changes", s.handlers.ChangesAPI)
 
-		// Auto-load + disk-budget controls.
-		r.Post("/configurations/{src}/{name}/auto-load", s.handlers.SetAutoLoadConfigAPI)
 		r.Post("/indexes/refresh", s.refreshIndexes)
-		r.Post("/inventories/{id}/pin", s.handlers.SetPinAPI)
 		r.Get("/disk-budget", s.handlers.DiskBudgetAPI)
 		r.Get("/notifications", s.handlers.NotificationsAPI)
 
 		// Discovery — read-only listing. Mutating operations live on
-		// the /partials/discovered/* routes and return HTML directly.
+		// the /partials/discovered/* routes and answer without a body.
 		r.Get("/discovered", s.handlers.ListDiscoveredAPI)
 
 		// Stats queries — instrumented so dashboards see request rate

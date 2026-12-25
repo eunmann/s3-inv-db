@@ -34,7 +34,7 @@ func TestLayout_LoadsVendoredHtmx(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	var buf bytes.Buffer
-	if err := renderer.Render(&buf, "dashboard.html", map[string]any{"Title": "Dashboard"}); err != nil {
+	if err := renderer.Render(&buf, "about.html", map[string]any{"Title": "About these numbers"}); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	page := buf.String()
@@ -59,7 +59,7 @@ func TestLayout_LoadsVendoredHtmx(t *testing.T) {
 	if err := json.Unmarshal([]byte(html.UnescapeString(m[1])), &cfg); err != nil {
 		t.Fatalf("htmx-config is not JSON: %v (%s)", err, m[1])
 	}
-	want := map[string]any{"selfRequestsOnly": true, "allowEval": false, "historyCacheSize": float64(0)}
+	want := map[string]any{"selfRequestsOnly": true, "allowEval": false, "historyCacheSize": float64(0), "refreshOnHistoryMiss": true}
 	for k, v := range want {
 		if cfg[k] != v {
 			t.Errorf("htmx-config %s = %v, want %v", k, cfg[k], v)
@@ -67,5 +67,14 @@ func TestLayout_LoadsVendoredHtmx(t *testing.T) {
 	}
 	if len(cfg) != len(want) {
 		t.Errorf("htmx-config = %v, want exactly %v", cfg, want)
+	}
+}
+
+// The stylesheet asks for the font under its versioned URL, which a
+// browser caches for good.
+func TestFontVersion(t *testing.T) {
+	want := "url(source-sans-3.woff2?v=" + templates.AssetVersion("source-sans-3.woff2") + ")"
+	if !strings.Contains(string(templates.TailwindCSS()), want) {
+		t.Errorf("the stylesheet doesn't load %s; set the version in styles/input.css and run make css", want)
 	}
 }

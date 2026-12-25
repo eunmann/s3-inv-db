@@ -14,11 +14,20 @@ import (
 //go:embed styles/tailwind.css
 var tailwindCSS []byte
 
-//go:embed scripts/help.js
-var helpJS []byte
-
 //go:embed scripts/live.js
 var liveJS []byte
+
+//go:embed scripts/levels.js
+var levelsJS []byte
+
+// FontWOFF2's file is a variable font, the Latin subset of Source Sans 3
+// (styles/fonts/OFL.txt). Its version is named in styles/input.css.
+//
+//go:embed styles/fonts/source-sans-3.woff2
+var fontWOFF2 []byte
+
+//go:embed styles/fonts/OFL.txt
+var fontLicence []byte
 
 // htmxJS is htmx 1.9.10's dist/htmx.min.js byte for byte as published
 // on npm (sha384-D1Kt99CQMDuVetoL1lrYwg5t+9QdHe7NLX/SoJYkXDFfX37iInKRy5xLSi8nO7UC),
@@ -30,19 +39,27 @@ var htmxJS []byte
 // TailwindCSS returns the embedded compiled stylesheet.
 func TailwindCSS() []byte { return tailwindCSS }
 
-// HelpJS returns the embedded help-page JS (TOC active link + filter).
-func HelpJS() []byte { return helpJS }
-
 // LiveJS returns the embedded live job-update script (scripts/live.js).
 func LiveJS() []byte { return liveJS }
+
+// LevelsJS returns the embedded Browse and Compare script
+// (scripts/levels.js).
+func LevelsJS() []byte { return levelsJS }
+
+// FontWOFF2 returns the embedded typeface.
+func FontWOFF2() []byte { return fontWOFF2 }
+
+// FontLicence returns the typeface's licence, which goes wherever the
+// typeface does.
+func FontLicence() []byte { return fontLicence }
 
 // HtmxJS returns the embedded htmx library (scripts/htmx.min.js).
 func HtmxJS() []byte { return htmxJS }
 
 // AssetVersion is the content hash of the embedded asset name
-// ("tailwind.css", "help.js", "live.js", "htmx.min.js"): the ?v= its
-// URL carries and the value of its weak ETag. It is empty for an
-// unknown name.
+// ("tailwind.css", "source-sans-3.woff2" and ".txt", "live.js", "levels.js",
+// "htmx.min.js"): the ?v= its URL carries and the value of its weak ETag.
+// It is empty for an unknown name.
 func AssetVersion(name string) string { return assetVersions()[name] }
 
 // assetVersions hashes each embedded asset once; the content never
@@ -51,10 +68,12 @@ func AssetVersion(name string) string { return assetVersions()[name] }
 //nolint:gochecknoglobals // computed once from embedded, immutable content
 var assetVersions = sync.OnceValue(func() map[string]string {
 	assets := map[string][]byte{
-		"tailwind.css": tailwindCSS,
-		"help.js":      helpJS,
-		"live.js":      liveJS,
-		"htmx.min.js":  htmxJS,
+		"tailwind.css":        tailwindCSS,
+		"source-sans-3.woff2": fontWOFF2,
+		"source-sans-3.txt":   fontLicence,
+		"live.js":             liveJS,
+		"levels.js":           levelsJS,
+		"htmx.min.js":         htmxJS,
 	}
 	out := make(map[string]string, len(assets))
 	for name, content := range assets {

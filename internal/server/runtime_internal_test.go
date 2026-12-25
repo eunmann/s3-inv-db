@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/eunmann/s3-inv-db/internal/dbtest"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/rs/zerolog"
 )
@@ -92,34 +91,6 @@ func TestBootstrapAndRun_PropagatesBootstrapError(t *testing.T) {
 	}
 }
 
-// TestApplyInventoryConfigs_DoesNotFallthroughOnTransientGetError
-// guards against the previous bug where any non-nil error from
-// ConfigStore.Get was treated as "not found" and the function fell
-// through to Upsert, which then succeeded silently or failed with a
-// confusing unique-key error. The store closes mid-call: Get must
-// return a real error (not ErrStoreNotFound), and applyInventoryConfigs
-// must surface it as a Get failure, not attempt an Upsert.
-func TestApplyInventoryConfigs_DoesNotFallthroughOnTransientGetError(t *testing.T) {
-	db := dbtest.OpenMemDB(t)
-	store := inventory.NewConfigStore(db)
-	// Close the DB so subsequent operations return "database is closed".
-	if err := db.Close(); err != nil {
-		t.Fatalf("close db: %v", err)
-	}
-
-	err := applyInventoryConfigs(t.Context(), store, []InventoryConfigEntry{
-		{Source: "src", Name: "name", AutoLoad: new(true)},
-	})
-	if err == nil {
-		t.Fatal("applyInventoryConfigs should return an error when Get fails on a closed DB")
-	}
-	// The error must blame the Get-time read, not an attempted insert,
-	// confirming we did not fall through to Upsert on a transient error.
-	if !strings.Contains(err.Error(), "get ") && !strings.Contains(err.Error(), "lookup ") {
-		t.Errorf("error = %v; expected a Get/lookup error, not an Upsert error (fallthrough regression)", err)
-	}
-}
-
 func TestNewDiscoveryWiring_RequiresCacheDir(t *testing.T) {
 	_, err := newDiscoveryWiring(t.Context(), Config{S3Source: "s3://bucket/", Logger: zerolog.Nop()})
 	if !errors.Is(err, errEmptyCacheDir) {
@@ -142,82 +113,46 @@ func TestNewDiscoveryWiring_RejectsMalformedURI(t *testing.T) {
 	}
 }
 
-// TestApplyInventoryConfigs_RetentionDefault: an inventories[] entry
-// without retention_count gets the server's auto_load_retention_default
-// (#149), an explicit count wins, and an existing row keeps its value
-// when the entry omits it.
-func TestApplyInventoryConfigs_RetentionDefault(t *testing.T) {
-	db := dbtest.OpenMemDB(t)
-	store := inventory.NewConfigStore(db).WithDefaultRetention(3)
-	if err := store.SetPolicy(t.Context(), "src", "kept", false, 7); err != nil {
-		t.Fatal(err)
-	}
-	err := applyInventoryConfigs(t.Context(), store, []InventoryConfigEntry{
-		{Source: "src", Name: "default", AutoLoad: new(true)},
-		{Source: "src", Name: "explicit", AutoLoad: new(true), RetentionCount: 5},
-		{Source: "src", Name: "kept", AutoLoad: new(true)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, want := range map[string]uint32{"default": 3, "explicit": 5, "kept": 7} {
-		cfg, err := store.Get(t.Context(), "src", name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.RetentionCount != want {
-			t.Errorf("%s: retention %d, want %d", name, cfg.RetentionCount, want)
+// Auto-load is on by default exactly when a disk budget bounds it, and
+// can't be turned on without one.
+func TestRuntimeOptions_AutoLoad(t *testing.T) {
+	for _, tc := range []struct {
+		set     *bool
+		disk    uint64
+		want    bool
+		wantErr error
+	}{
+		{nil, 0, false, nil},
+		{nil, 1 << 30, true, nil},
+		{new(false), 1 << 30, false, nil},
+		{new(false), 0, false, nil},
+		{new(true), 1 << 30, true, nil},
+		{new(true), 0, false, ErrAutoLoadWithoutBudget},
+	} {
+		got, err := (&RuntimeOptions{AutoLoad: tc.set, MaxIndexDisk: tc.disk}).autoLoad()
+		if got != tc.want || !errors.Is(err, tc.wantErr) {
+			t.Errorf("autoLoad(%v, %d) = %v, %v; want %v, %v", tc.set, tc.disk, got, err, tc.want, tc.wantErr)
 		}
 	}
 }
 
-// TestApplyInventoryConfigs_OmittedAutoLoadKeepsStoredValue: an entry
-// without auto_load leaves the stored value (the UI's) alone; one with
-// it sets it, on insert and on update.
-func TestApplyInventoryConfigs_OmittedAutoLoadKeepsStoredValue(t *testing.T) {
-	store := inventory.NewConfigStore(dbtest.OpenMemDB(t))
-	if err := store.SetPolicy(t.Context(), "src", "ui-on", true, 2); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SetPolicy(t.Context(), "src", "file-off", true, 2); err != nil {
-		t.Fatal(err)
-	}
-	err := applyInventoryConfigs(t.Context(), store, []InventoryConfigEntry{
-		{Source: "src", Name: "ui-on", RetentionCount: 4},
-		{Source: "src", Name: "file-off", AutoLoad: new(false)},
-		{Source: "src", Name: "new-unset"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, want := range map[string]bool{"ui-on": true, "file-off": false, "new-unset": false} {
-		cfg, err := store.Get(t.Context(), "src", name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.AutoLoad != want {
-			t.Errorf("%s: auto_load %v, want %v", name, cfg.AutoLoad, want)
-		}
-	}
-}
-
-func TestManagedConfigs(t *testing.T) {
-	got := managedConfigs([]InventoryConfigEntry{
-		{Source: "a", Name: "x", AutoLoad: new(false)},
-		{Source: "a", Name: "y", RetentionCount: 3},
-		{Source: "a", Name: "z"},
-	})
-	want := inventory.ManagedConfigs{
-		"a/x": {AutoLoad: true},
-		"a/y": {Retention: true},
-		"a/z": {},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("managed = %+v, want %+v", got, want)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("%s: %+v, want %+v", k, got[k], v)
+// An inventories[] entry overrides only what it sets; other inventories
+// get the defaults.
+func TestRuntimeOptions_Policies(t *testing.T) {
+	opts := RuntimeOptions{AutoLoadRetentionDefault: 3, InventoryConfigs: []InventoryConfigEntry{
+		{Source: "src", Name: "off", AutoLoad: new(false)},
+		{Source: "src", Name: "keeps", RetentionCount: 5},
+		{Source: "src", Name: "named"},
+	}}
+	policies := opts.policies()
+	for config, want := range map[string]inventory.Policy{
+		"src/off":   {AutoLoad: false, Keep: 3},
+		"src/keeps": {AutoLoad: true, Keep: 5},
+		"src/named": {AutoLoad: true, Keep: 3},
+		"src/other": {AutoLoad: true, Keep: 3},
+	} {
+		if got := policies.For(config); got != want {
+			t.Errorf("%s: %+v, want %+v", config, got, want)
 		}
 	}
 }

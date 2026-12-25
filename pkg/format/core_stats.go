@@ -29,7 +29,7 @@ type CoreStatsStride struct {
 	// it up to the next row's child start).
 	ChildStart uint8
 	// TierMask is 0 when no row has data outside tier slot 0, so the
-	// mask is implied (slot 0 for a row with data), else 1..2. Bit i is
+	// mask is implied (slot 0 for a row with data), else 1..3. Bit i is
 	// tier slot i (tiers.json order) holding data in this row.
 	TierMask uint8
 }
@@ -65,7 +65,7 @@ func (s CoreStatsStride) validate() error {
 	if s.Count < 1 || s.Count > 8 ||
 		s.Bytes < 1 || s.Bytes > 8 ||
 		s.ChildStart < 1 || s.ChildStart > 8 ||
-		s.TierMask > 2 {
+		s.TierMask > tierMultiMaskWidth(maxTierSlots) {
 		return errCoreStatsStrideInvalid
 	}
 
@@ -127,17 +127,8 @@ var (
 	errCoreStatsStrideInvalid = errors.New("core stats stride descriptor invalid")
 )
 
-// byteWidth16 returns 1 for v < 256 else 2.
-func byteWidth16(v uint16) uint8 {
-	if v < 1<<8 {
-		return 1
-	}
-
-	return 2
-}
-
 // tierFieldWidth is the tier field's width under enc.
-func tierFieldWidth(maxMask uint16, enc TierMaskEncoding) uint8 {
+func tierFieldWidth(maxMask uint64, enc TierMaskEncoding) uint8 {
 	switch enc {
 	case TierMaskDerived:
 		return 0
@@ -149,15 +140,15 @@ func tierFieldWidth(maxMask uint16, enc TierMaskEncoding) uint8 {
 }
 
 // encodeTierField is the tier field's value for mask under enc.
-func encodeTierField(mask uint16, enc TierMaskEncoding) uint64 {
+func encodeTierField(mask uint64, enc TierMaskEncoding) uint64 {
 	if enc != TierMaskCode {
-		return uint64(mask)
+		return mask
 	}
-	switch bits.OnesCount16(mask) {
+	switch bits.OnesCount64(mask) {
 	case 0:
 		return 0
 	case 1:
-		return uint64(bits.TrailingZeros16(mask)) + 1
+		return uint64(bits.TrailingZeros64(mask)) + 1
 	default:
 		return tierCodeSeveral
 	}
@@ -165,12 +156,12 @@ func encodeTierField(mask uint16, enc TierMaskEncoding) uint64 {
 
 // tierMaskWidth is 0 when every mask is 0 or slot 0 alone (implied by
 // the row having data), else the bytes that hold the largest mask.
-func tierMaskWidth(maxMask uint16) uint8 {
+func tierMaskWidth(maxMask uint64) uint8 {
 	if maxMask <= 1 {
 		return 0
 	}
 
-	return byteWidth16(maxMask)
+	return byteWidthOf(maxMask)
 }
 
 // CoreStatsPlan gathers, from every row in any order, what fixes the
@@ -189,11 +180,11 @@ type CoreStatsPlan struct {
 	hist, tail         [9][9]uint64
 	rows, tailRows     uint64
 	maxCount, maxBytes uint64
-	maxMask            uint16
+	maxMask            uint64
 }
 
 // Add records the next row's count, bytes and tier mask.
-func (p *CoreStatsPlan) Add(count, bytes uint64, tierMask uint16) {
+func (p *CoreStatsPlan) Add(count, bytes, tierMask uint64) {
 	p.hist[fieldNeed(count)][fieldNeed(bytes)]++
 	p.rows++
 	p.maxCount, p.maxBytes = max(p.maxCount, count), max(p.maxBytes, bytes)
@@ -356,7 +347,7 @@ func NewCoreStatsWriter(outDir string, plan *CoreStatsPlan, enc TierMaskEncoding
 // row of its first child and its tier mask. It fails on a row the plan
 // doesn't hold: past its row count, a child start out of level order, a
 // value or mask wider than its field allows, or one exception more.
-func (w *CoreStatsWriter) Add(count, bytes, childStart uint64, tierMask uint16) error {
+func (w *CoreStatsWriter) Add(count, bytes, childStart, tierMask uint64) error {
 	if w.n == w.plan.rows || childStart <= w.n || childStart < w.lastChild || childStart > w.plan.rows || tierMask > w.plan.maxMask {
 		return fmt.Errorf("%w: row %d of %d (child start %d after %d, tier mask %#x of at most %#x)",
 			errCorePlan, w.n, w.plan.rows, childStart, w.lastChild, tierMask, w.plan.maxMask)
@@ -390,7 +381,7 @@ func (w *CoreStatsWriter) Add(count, bytes, childStart uint64, tierMask uint16) 
 // field goes in as a whole word over the bytes after it. It reports
 // whether a field holds its sentinel (the row is an exception), which
 // fails unless patched.
-func packCoreRow(dst []byte, desc CoreStatsStride, enc TierMaskEncoding, patched bool, row, count, bytes, childStart uint64, tierMask uint16) (bool, error) {
+func packCoreRow(dst []byte, desc CoreStatsStride, enc TierMaskEncoding, patched bool, row, count, bytes, childStart, tierMask uint64) (bool, error) {
 	exception := false
 	off := 0
 	for _, f := range [patchedFields]struct {
@@ -612,7 +603,7 @@ func (r *CoreStatsReader) UnsafeChildStart(pos uint64) uint64 {
 // decodes by the index's TierMaskEncoding (as a plain mask, bit i is
 // slot i holding data). A zero-width field reads 1 for a row with data
 // and 0 otherwise. No bounds check.
-func (r *CoreStatsReader) UnsafeTierField(pos uint64) uint16 {
+func (r *CoreStatsReader) UnsafeTierField(pos uint64) uint64 {
 	if r.desc.TierMask == 0 {
 		cnt, bv := r.UnsafeStats(pos)
 		if cnt == 0 && bv == 0 {
@@ -622,7 +613,7 @@ func (r *CoreStatsReader) UnsafeTierField(pos uint64) uint16 {
 		return 1
 	}
 
-	return uint16(r.field(pos, r.offTierMask, r.desc.TierMask))
+	return r.field(pos, r.offTierMask, r.desc.TierMask)
 }
 
 // UnsafeStats returns (objectCount, totalBytes) at pos in one row

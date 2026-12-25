@@ -145,17 +145,35 @@ type inventoryEvent struct {
 	InventoryID string `json:"InventoryID"`
 }
 
+// listingEvent is the payload of a "listing" frame: a new S3 listing
+// changed the runs of Config, or with no Config which configurations
+// there are or whether listing works.
+type listingEvent struct {
+	Config string `json:"Config,omitempty"`
+}
+
+// syncedEvent is the payload of the "synced" frame. Now is the server's
+// clock: the pages count elapsed times in it, not in the browser's.
+type syncedEvent struct {
+	Now string `json:"Now"`
+}
+
 // JobsStream serves text/event-stream. On connect it sends a "job"
 // frame for every job whose run is still in progress (queued, running,
 // or terminal while that final state is being written), then a
 // "synced" frame; after that a "job" frame (the job's JSON snapshot)
 // whenever a job changes and an "inventory" frame whenever an
-// inventory's catalog state changes outside a job. Frames are coalesced per job and paced to at
-// most one batch per ssePace, so a busy build costs a few frames a
+// inventory's catalog state changes outside a job, and a "listing" frame
+// whenever an S3 listing changes. Frames are coalesced per job and paced to at most one batch per ssePace, so a busy build costs a few frames a
 // second, never one per progress tick, and a job's terminal state is
 // always delivered. A reader that falls too far behind is disconnected:
 // the browser reconnects and resynchronises from the connect snapshot.
 func (h *Handlers) JobsStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "text/event-stream")
+
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		WriteJSONError(w, http.StatusInternalServerError, "streaming not supported")
@@ -199,7 +217,7 @@ func (h *Handlers) JobsStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err := fmt.Fprint(w, "event: synced\ndata: {}\n\n"); err != nil {
+	if err := writeFrame(w, "synced", syncedEvent{Now: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 		return
 	}
 	flusher.Flush()
@@ -252,25 +270,29 @@ func writeEvents(w io.Writer, evs []jobs.Event) error {
 
 			continue
 		}
-		payload, err := json.Marshal(inventoryEvent{InventoryID: string(ev.Inventory)})
-		if err != nil {
-			return fmt.Errorf("marshal inventory event: %w", err)
+		var err error
+		if ev.Listing != nil {
+			err = writeFrame(w, "listing", listingEvent{Config: ev.Listing.Config})
+		} else {
+			err = writeFrame(w, "inventory", inventoryEvent{InventoryID: string(ev.Inventory)})
 		}
-		if _, err := fmt.Fprintf(w, "event: inventory\ndata: %s\n\n", payload); err != nil {
-			return fmt.Errorf("write inventory event: %w", err)
+		if err != nil {
+			return err
 		}
 	}
 
 	return nil
 }
 
-func writeJobFrame(w io.Writer, j jobs.Job) error {
-	payload, err := json.Marshal(jobToEvent(j))
+func writeJobFrame(w io.Writer, j jobs.Job) error { return writeFrame(w, "job", jobToEvent(j)) }
+
+func writeFrame(w io.Writer, event string, data any) error {
+	payload, err := json.Marshal(data)
 	if err != nil {
-		return fmt.Errorf("marshal job event: %w", err)
+		return fmt.Errorf("marshal %s event: %w", event, err)
 	}
-	if _, err := fmt.Fprintf(w, "event: job\ndata: %s\n\n", payload); err != nil {
-		return fmt.Errorf("write job event: %w", err)
+	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, payload); err != nil {
+		return fmt.Errorf("write %s event: %w", event, err)
 	}
 
 	return nil

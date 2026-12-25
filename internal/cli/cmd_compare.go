@@ -11,6 +11,13 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
 )
 
+// How a prefix differs between two indexes.
+const (
+	statusAdded   = "added"
+	statusRemoved = "removed"
+	statusChanged = "changed"
+)
+
 type compareRow struct {
 	Prefix     string `json:"prefix"`
 	FromCount  uint64 `json:"from_count"`
@@ -74,6 +81,10 @@ func runCompare(args []string) error {
 	}
 	defer to.Close()
 
+	_, inFrom := from.Lookup(*prefix)
+	if _, inTo := to.Lookup(*prefix); !inFrom && !inTo {
+		return prefixNotFound(*prefix, to, from)
+	}
 	fromLevel, err := levelAt(from, *prefix, *depth)
 	if err != nil {
 		return fmt.Errorf("from: %w", err)
@@ -130,7 +141,7 @@ func levelAt(idx *indexread.Index, prefix string, depth int) (level, error) {
 }
 
 // diffLevels merges the two sorted levels. A prefix in both is changed
-// when its objects, bytes or tier mix differ, as in the server's
+// when its objects, bytes or tier mix (where both know it) differ, as in the server's
 // compare view.
 func diffLevels(from, to level) []compareRow {
 	rows := make([]compareRow, 0, max(len(from.pos), len(to.pos)))
@@ -151,22 +162,22 @@ func diffLevels(from, to level) []compareRow {
 		switch {
 		case c < 0:
 			f = from.idx.Stats(from.pos[i])
-			row.Prefix, row.Status = from.names[i], "removed"
+			row.Prefix, row.Status = from.names[i], statusRemoved
 			i++
 		case c > 0:
 			t = to.idx.Stats(to.pos[j])
-			row.Prefix, row.Status = to.names[j], "added"
+			row.Prefix, row.Status = to.names[j], statusAdded
 			j++
 		default:
 			f, t = from.idx.Stats(from.pos[i]), to.idx.Stats(to.pos[j])
 			row.Prefix, row.Status = from.names[i], "unchanged"
 			if f != t {
-				row.Status = "changed"
-			} else {
+				row.Status = statusChanged
+			} else if !from.idx.NoStorageClass() && !to.idx.NoStorageClass() {
 				tiersA = from.idx.AppendTierBreakdown(tiersA[:0], from.pos[i])
 				tiersB = to.idx.AppendTierBreakdown(tiersB[:0], to.pos[j])
 				if !indexread.TiersEqual(tiersA, tiersB) {
-					row.Status = "changed"
+					row.Status = statusChanged
 				}
 			}
 			i++

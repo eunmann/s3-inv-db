@@ -93,7 +93,7 @@ func TestFinalFanInFitsMemoryLimit(t *testing.T) {
 		{name: "unset", limit: unsetMemoryLimit, wantFanIn: DefaultFinalFanIn, wantWorkers: 32},
 		{name: "1GiB", limit: gib, wantFanIn: 64, wantWorkers: 6},
 		{name: "4GiB", limit: 4 * gib, wantFanIn: 64, wantWorkers: 25},
-		{name: "256MiB shrinks", limit: gib / 4, wantFanIn: 23, wantWorkers: 1},
+		{name: "256MiB shrinks", limit: gib / 4, wantFanIn: 21, wantWorkers: 1},
 		{name: "tiny floors at MaxFanIn", limit: 1, wantFanIn: 16, wantWorkers: 1},
 		{name: "huge", limit: 1024 * gib, wantFanIn: DefaultFinalFanIn, wantWorkers: 32},
 	}
@@ -128,7 +128,7 @@ func TestNewParallelMergerAppliesMemoryLimit(t *testing.T) {
 		wantWorkers    int
 		wantFinalFanIn int
 	}{
-		{name: "256MiB", limit: 256 << 20, wantWorkers: 1, wantFinalFanIn: 23},
+		{name: "256MiB", limit: 256 << 20, wantWorkers: 1, wantFinalFanIn: 21},
 		{name: "unset", limit: math.MaxInt64, wantWorkers: 32, wantFinalFanIn: DefaultFinalFanIn},
 	}
 	for _, c := range cases {

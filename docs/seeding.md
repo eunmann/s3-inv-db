@@ -42,8 +42,8 @@ the manifest).
 ## Multiple runs per configuration
 
 The `--runs-per-inventory` flag generates several runs per inventory
-configuration with staggered timestamps so the Inventories page
-shows the grouping + run history out of the box. The `--run-step`
+configuration with staggered timestamps so the Runs page has a
+history and Browse has something to compare with. The `--run-step`
 flag controls the gap between runs (default `24h`).
 
 ```bash

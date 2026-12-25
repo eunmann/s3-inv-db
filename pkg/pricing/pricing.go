@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/eunmann/s3-inv-db/pkg/format"
+	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
@@ -16,9 +18,9 @@ const (
 	bytesPerGB = 1024 * 1024 * 1024
 	bytesPerKB = 1024
 
-	// Minimum billable object size for Standard-IA, One Zone-IA, and
-	// Glacier Instant Retrieval.
-	minObjectSizeBytes = 128 * bytesPerKB
+	// What a small object of Standard-IA, One Zone-IA or Glacier
+	// Instant Retrieval is billed as.
+	minObjectSizeBytes = tiers.SmallObjectThresholdBytes
 
 	// Per-object Glacier-rate metadata overhead (32 KiB).
 	glacierMetadataOverheadBytes = 32 * bytesPerKB
@@ -68,13 +70,19 @@ const (
 // throughout without losing sub-cent precision on per-tier totals.
 const microdollarsPerDollar = 1_000_000
 
+const microdollarsPerCent = microdollarsPerDollar / 100
+
 // requestsPerThousand is the unit the AWS request-rate fields are
 // quoted in (e.g. monitoring fee per 1,000 objects).
 const requestsPerThousand = 1000.0
 
 // PriceTable contains comprehensive S3 pricing information.
 type PriceTable struct {
-	// PerGBMonth maps tier names to USD per GB per month for storage.
+	// Name says what the prices are, for people.
+	Name string `json:"name,omitempty"`
+
+	// PerGBMonth maps tier names to USD per GB per month for storage. A
+	// small tier without an entry takes its parent tier's price.
 	PerGBMonth map[string]float64 `json:"per_gb_month"`
 
 	// MonitoringPer1000Objects is the Intelligent-Tiering monitoring fee
@@ -107,9 +115,9 @@ const (
 //
 //nolint:gochecknoglobals // immutable capability table
 var tierCapabilities = map[string]tierFlags{
-	"STANDARD_IA":                         flagMinObjectSize,
-	"ONEZONE_IA":                          flagMinObjectSize,
-	"GLACIER_IR":                          flagMinObjectSize,
+	"STANDARD_IA_SMALL":                   flagMinObjectSize,
+	"ONEZONE_IA_SMALL":                    flagMinObjectSize,
+	"GLACIER_IR_SMALL":                    flagMinObjectSize,
 	"GLACIER":                             flagGlacierOverhead,
 	"DEEP_ARCHIVE":                        flagGlacierOverhead,
 	"INTELLIGENT_TIERING_FREQUENT":        flagMonitoringCost,
@@ -119,8 +127,8 @@ var tierCapabilities = map[string]tierFlags{
 	"INTELLIGENT_TIERING_DEEP_ARCHIVE":    flagMonitoringCost | flagGlacierOverhead,
 }
 
-// TierHasMinObjectSize reports whether a tier bills objects smaller
-// than 128 KiB as if they were 128 KiB.
+// TierHasMinObjectSize reports whether a tier holds objects smaller
+// than 128 KiB that are billed as 128 KiB.
 func TierHasMinObjectSize(tier string) bool {
 	return tierCapabilities[tier]&flagMinObjectSize != 0
 }
@@ -149,6 +157,10 @@ var defaultUSEast1PerGB = map[string]float64{
 	"ONEZONE_IA":         priceOneZoneIA,
 	"REDUCED_REDUNDANCY": priceReducedRedundancy,
 
+	"STANDARD_IA_SMALL": priceStandardIA,
+	"ONEZONE_IA_SMALL":  priceOneZoneIA,
+	"GLACIER_IR_SMALL":  priceGlacierIR,
+
 	"GLACIER_IR":   priceGlacierIR,
 	"GLACIER":      priceGlacier,
 	"DEEP_ARCHIVE": priceDeepArchive,
@@ -172,6 +184,7 @@ var defaultUSEast1PerGB = map[string]float64{
 //   - https://aws.amazon.com/s3/storage-classes/intelligent-tiering/
 func DefaultUSEast1Prices() PriceTable {
 	return PriceTable{
+		Name:                     "us-east-1 list prices, 2025",
 		PerGBMonth:               maps.Clone(defaultUSEast1PerGB),
 		MonitoringPer1000Objects: monitoringPer1000Objects,
 		PutPer1000Requests:       putPer1000Requests,
@@ -194,18 +207,22 @@ func LoadPriceTable(path string) (PriceTable, error) {
 	return pt, nil
 }
 
-// CostResult contains the estimated monthly storage costs with detailed breakdown.
+// CostResult is an estimated monthly cost. The tiers' costs include
+// their surcharges and sum to the total; the surcharge fields say how
+// much of it each surcharge is.
 type CostResult struct {
-	PerTierMicrodollars         map[string]uint64
+	PerTierMicrodollars map[string]uint64
+	// Unpriced lists the tiers with objects that the price table has no
+	// price for; they are in neither PerTierMicrodollars nor the total.
+	Unpriced                    []string
 	TotalMicrodollars           uint64
 	MonitoringMicrodollars      uint64
 	MinObjectSizeMicrodollars   uint64
 	GlacierOverheadMicrodollars uint64
 }
 
-// ComputeMonthlyCost calculates the monthly storage cost for a tier breakdown.
-// This is a simplified calculation using average object size assumptions.
-// For accurate minimum object size and monitoring calculations, use ComputeMonthlyCostDetailed.
+// ComputeMonthlyCost calculates the monthly storage cost for a tier
+// breakdown.
 func ComputeMonthlyCost(breakdown []format.TierBreakdown, pt PriceTable) CostResult {
 	result := CostResult{
 		PerTierMicrodollars: make(map[string]uint64, len(breakdown)),
@@ -214,6 +231,10 @@ func ComputeMonthlyCost(breakdown []format.TierBreakdown, pt PriceTable) CostRes
 	for _, tb := range breakdown {
 		c, ok := computeTierCost(tb, pt)
 		if !ok {
+			if tb.ObjectCount > 0 {
+				result.Unpriced = append(result.Unpriced, tb.TierName)
+			}
+
 			continue
 		}
 		result.MinObjectSizeMicrodollars += c.minSize
@@ -222,10 +243,6 @@ func ComputeMonthlyCost(breakdown []format.TierBreakdown, pt PriceTable) CostRes
 		result.PerTierMicrodollars[tb.TierName] = c.tierTotal
 		result.TotalMicrodollars += c.tierTotal
 	}
-
-	// Monitoring costs feed the global total, not the per-tier slice
-	// (the IT monitoring fee spans multiple tiers).
-	result.TotalMicrodollars += result.MonitoringMicrodollars
 
 	return result
 }
@@ -237,23 +254,48 @@ func MonthlyTotalMicrodollars(breakdown []format.TierBreakdown, pt PriceTable) u
 	var total uint64
 	for _, tb := range breakdown {
 		if c, ok := computeTierCost(tb, pt); ok {
-			total += c.tierTotal + c.monitoring
+			total += c.tierTotal
 		}
 	}
 
 	return total
 }
 
-// tierCost is one tier's share of a monthly cost. TierTotal is storage,
-// minimum-size penalty and Glacier overhead; monitoring is billed on
-// top of it.
+// tierCost is one tier's share of a monthly cost: tierTotal is its
+// storage and every surcharge.
 type tierCost struct {
 	tierTotal, minSize, monitoring, glacier uint64
 }
 
+// tierPrice returns pt's price for tier, a small tier's falling back to
+// its parent's.
+func tierPrice(pt PriceTable, tier string) (float64, bool) {
+	if price, ok := pt.PerGBMonth[tier]; ok {
+		return price, true
+	}
+	price, ok := pt.PerGBMonth[smallTierParent[tier]]
+
+	return price, ok
+}
+
+// smallTierParent maps a small tier's name to its parent's.
+//
+//nolint:gochecknoglobals // immutable lookup table
+var smallTierParent = func() map[string]string {
+	all := tiers.AllTiers()
+	parents := map[string]string{}
+	for _, info := range all {
+		if parent, ok := tiers.SmallParent(info.ID); ok {
+			parents[info.Name] = all[parent].Name
+		}
+	}
+
+	return parents
+}()
+
 // computeTierCost prices one tier; false when pt has no price for it.
 func computeTierCost(tb format.TierBreakdown, pt PriceTable) (tierCost, bool) {
-	price, ok := pt.PerGBMonth[tb.TierName]
+	price, ok := tierPrice(pt, tb.TierName)
 	if !ok {
 		return tierCost{}, false
 	}
@@ -269,25 +311,14 @@ func priceTier(tb format.TierBreakdown, price float64, flags tierFlags, monitori
 	gbFrac := float64(tb.Bytes) / float64(bytesPerGB)
 	storageMicrodollars := microdollarsFromFloat(gbFrac * price)
 
-	// Average object size for this tier.
-	var avgObjectSize uint64
-	if tb.ObjectCount > 0 {
-		avgObjectSize = tb.Bytes / tb.ObjectCount
-	}
-
 	var c tierCost
-	// Minimum object size penalty for applicable tiers.
-	if flags&flagMinObjectSize != 0 && avgObjectSize < minObjectSizeBytes && avgObjectSize > 0 {
-		// Each object is charged as 128 KiB.
-		additionalBytes := (minObjectSizeBytes - avgObjectSize) * tb.ObjectCount
-		additionalGB := float64(additionalBytes) / float64(bytesPerGB)
-		c.minSize = microdollarsFromFloat(additionalGB * price)
+	if flags&flagMinObjectSize != 0 {
+		billedGB := float64(tb.ObjectCount) * float64(minObjectSizeBytes) / float64(bytesPerGB)
+		c.minSize = max(microdollarsFromFloat(billedGB*price), storageMicrodollars) - storageMicrodollars
 	}
 
-	// Intelligent-Tiering monitoring cost. Every object in a
-	// monitored tier is billable; objects < 128 KiB are pre-
-	// segregated into INTELLIGENT_TIERING_FREQUENT_SMALL by the
-	// ingest classifier and therefore never reach this branch.
+	// Every object in a monitored tier is billed: ingest puts those
+	// under 128 KiB in INTELLIGENT_TIERING_FREQUENT_SMALL.
 	if flags&flagMonitoringCost != 0 && monitoringPer1000 > 0 {
 		c.monitoring = microdollarsFromFloat(float64(tb.ObjectCount) / requestsPerThousand * monitoringPer1000)
 	}
@@ -303,7 +334,7 @@ func priceTier(tb format.TierBreakdown, price float64, flags tierFlags, monitori
 		c.glacier += microdollarsFromFloat(indexOverheadGB * standardPerGB)
 	}
 
-	c.tierTotal = storageMicrodollars + c.minSize + c.glacier
+	c.tierTotal = storageMicrodollars + c.minSize + c.glacier + c.monitoring
 
 	return c
 }
@@ -333,7 +364,7 @@ func Compile(pt PriceTable) *Compiled {
 		if int(info.ID) >= len(c.tiers) {
 			continue
 		}
-		price, ok := pt.PerGBMonth[info.Name]
+		price, ok := tierPrice(pt, info.Name)
 		c.tiers[info.ID] = compiledTier{price: price, flags: tierCapabilities[info.Name], ok: ok}
 	}
 
@@ -352,11 +383,18 @@ func (c *Compiled) MonthlyTotal(breakdown []format.TierBreakdown) uint64 {
 		if !t.ok {
 			continue
 		}
-		cost := priceTier(tb, t.price, t.flags, c.monitoringPer1000, c.standardPerGB)
-		total += cost.tierTotal + cost.monitoring
+		total += priceTier(tb, t.price, t.flags, c.monitoringPer1000, c.standardPerGB).tierTotal
 	}
 
 	return total
+}
+
+// Priced reports whether the table has a price for any of breakdown's
+// tiers.
+func (c *Compiled) Priced(breakdown []format.TierBreakdown) bool {
+	return slices.ContainsFunc(breakdown, func(tb format.TierBreakdown) bool {
+		return int(tb.TierID) < len(c.tiers) && c.tiers[tb.TierID].ok
+	})
 }
 
 // ComputePutCost returns the one-time PUT/COPY/POST charge for ingesting
@@ -370,56 +408,32 @@ func ComputePutCost(objectCount uint64, pt PriceTable) uint64 {
 	return microdollarsFromFloat(float64(objectCount) / requestsPerThousand * pt.PutPer1000Requests)
 }
 
-// FormatCost formats a cost in microdollars for display.
-//
-//   - 0                       → "$0.00"
-//   - 0 < c < $0.01           → "<$0.01"
-//   - $0.01 ≤ c < $1,000      → "$X.XX" (ceiling to next cent)
-//   - $1,000 ≤ c < $1M        → "$X.YK"
-//   - $1M ≤ c < $1B           → "$X.YM"
-//   - c ≥ $1B                 → "$X.YB"
-//
-// K/M/B suffixes use one decimal, round-half-away-from-zero. The unit is chosen
-// after rounding, so $999,999.96 reads "$1.0M", not "$1000.0K", and a cost that
-// rounds up to $1,000.00 reads "$1.0K". B is the top suffix.
+// FormatCost formats a cost in microdollars for display: in cents,
+// rounded up, below $10,000 ("$1,234.57"; "<$0.01" for less than one)
+// and in whole dollars, rounded, from there ("$12,346").
 func FormatCost(microdollars uint64) string {
-	const (
-		microsPerCent    = uint64(10_000)
-		microsPerDollar  = uint64(microdollarsPerDollar)
-		thousand         = 1_000.0
-		centsPerDollar   = 100
-		centsPerThousand = thousand * centsPerDollar
-	)
-
-	if microdollars == 0 {
+	const centsBelow = 10_000 * microdollarsPerDollar
+	switch {
+	case microdollars == 0:
 		return "$0.00"
-	}
-	if microdollars < microsPerCent {
+	case microdollars < microdollarsPerCent:
 		return "<$0.01"
+	case microdollars > centsBelow-microdollarsPerCent:
+		return "$" + humanfmt.Grouped(microdollars/microdollarsPerDollar+microdollars%microdollarsPerDollar*2/microdollarsPerDollar)
 	}
+	cents := (microdollars + microdollarsPerCent - 1) / microdollarsPerCent
+	const centsPerDollar = microdollarsPerDollar / microdollarsPerCent
 
-	cents := (microdollars + microsPerCent - 1) / microsPerCent
-	if cents < centsPerThousand {
-		return fmt.Sprintf("$%d.%02d", cents/centsPerDollar, cents%centsPerDollar)
-	}
-
-	dollars := float64(microdollars) / float64(microsPerDollar)
-	unit := thousand
-	for _, suffix := range [...]string{"K", "M"} {
-		if r := roundHalfAway(dollars/unit, 1); r < thousand {
-			return fmt.Sprintf("$%.1f%s", r, suffix)
-		}
-		unit *= thousand
-	}
-
-	return fmt.Sprintf("$%.1fB", roundHalfAway(dollars/unit, 1))
+	return fmt.Sprintf("$%s.%02d", humanfmt.Grouped(cents/centsPerDollar), cents%centsPerDollar)
 }
 
-// roundHalfAway rounds x to decimals decimal places, half-away-from-zero.
-func roundHalfAway(x float64, decimals int) float64 {
-	factor := math.Pow(10, float64(decimals))
+// FormatCostExact formats a cost in microdollars to its last nonzero
+// digit, and at least in cents ("$1,234.5601").
+func FormatCostExact(microdollars uint64) string {
+	fraction := fmt.Sprintf("%06d", microdollars%microdollarsPerDollar)
+	fraction = fraction[:2] + strings.TrimRight(fraction[2:], "0")
 
-	return math.Round(x*factor) / factor
+	return "$" + humanfmt.Grouped(microdollars/microdollarsPerDollar) + "." + fraction
 }
 
 // microdollarsFromFloat converts a non-negative dollar amount to its

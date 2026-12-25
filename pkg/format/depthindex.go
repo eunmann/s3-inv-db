@@ -13,7 +13,8 @@ import (
 // stats bounds of each block of DepthBlockSize rows (depth_blocks.u64).
 
 // DepthIndexWriter writes the depth offsets and block bounds from the
-// rows in level order. Memory is constant: both files stream.
+// rows in level order. Both files stream; memory is the block levels'
+// (blockLevelsBuilder).
 type DepthIndexWriter struct {
 	offsetsPath string
 	blocksPath  string
@@ -23,6 +24,7 @@ type DepthIndexWriter struct {
 	depth       uint32
 	sums        *Checksums
 	open        blockAcc // the current depth's block still filling
+	levels      blockLevelsBuilder
 	started     bool
 }
 
@@ -66,6 +68,7 @@ func (w *DepthIndexWriter) Add(depth uint32, count, bytes uint64) error {
 		if err := w.flushBlock(); err != nil {
 			return err
 		}
+		w.levels.endDepth()
 		if err := w.offsets.WriteU64(w.rows); err != nil {
 			return fmt.Errorf("write depth offset: %w", err)
 		}
@@ -86,18 +89,35 @@ func (w *DepthIndexWriter) flushBlock() error {
 	if w.open.n == 0 {
 		return nil
 	}
-	if err := w.blocks.WriteU64(packBlockBounds(w.open.bounds)); err != nil {
+	packed := packBlockBounds(w.open.bounds)
+	if err := w.blocks.WriteU64(packed); err != nil {
 		return fmt.Errorf("write depth block: %w", err)
 	}
+	w.levels.add(packed)
 	w.open = blockAcc{}
 
 	return nil
 }
 
-// Close writes the last block and the closing offset (the row count)
+// writeLevels writes the levels above the blocks, after every block.
+func (w *DepthIndexWriter) writeLevels() error {
+	w.levels.endDepth()
+	for _, packed := range w.levels.words {
+		if err := w.blocks.WriteU64(packed); err != nil {
+			return fmt.Errorf("write depth block level: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// Close writes the last block, the levels and the closing offset (the row count)
 // and narrows the offsets to the width the row count needs.
 func (w *DepthIndexWriter) Close() error {
 	err := w.flushBlock()
+	if err == nil {
+		err = w.writeLevels()
+	}
 	if err == nil && w.started {
 		if err = w.offsets.WriteU64(w.rows); err != nil {
 			err = fmt.Errorf("write sentinel offset: %w", err)
@@ -142,6 +162,8 @@ type DepthIndex struct {
 	blocks    *ArrayReader
 	starts    []uint64 // each depth's first row; one past the last depth holds the row count
 	blockBase []uint64 // each depth's first block in blocks; one past the last depth holds the total
+	// levelBase holds each depth's levels' first words in blocks.
+	levelBase [][]uint64
 	maxDepth  uint32
 }
 
@@ -165,7 +187,7 @@ func OpenDepthIndex(outDir string) (*DepthIndex, error) {
 }
 
 // load reads the offsets (one per depth) into memory and checks the
-// blocks file holds exactly one entry per block. O(depths).
+// blocks file holds exactly one word per block and level word. O(depths).
 func (d *DepthIndex) load() error {
 	n := d.offsets.Count()
 	if n == 1 {
@@ -182,7 +204,7 @@ func (d *DepthIndex) load() error {
 		if d.starts[i] <= d.starts[i-1] {
 			return fmt.Errorf("%w: depth %d has no rows (offsets %d, %d)", ErrSizeMismatch, i-1, d.starts[i-1], d.starts[i])
 		}
-		d.blockBase[i] = d.blockBase[i-1] + (size+DepthBlockSize-1)/DepthBlockSize
+		d.blockBase[i] = d.blockBase[i-1] + blockCount(size)
 	}
 	if n > 0 {
 		if d.starts[0] != 0 {
@@ -190,7 +212,15 @@ func (d *DepthIndex) load() error {
 		}
 		d.maxDepth = uint32(n - 2)
 	}
-	if want := d.blockBase[len(d.blockBase)-1]; d.blocks.Count() != want {
+	want := d.blockBase[len(d.blockBase)-1]
+	d.levelBase = make([][]uint64, len(d.blockBase)-1)
+	for i := range d.levelBase {
+		for _, words := range blockLevelSizes(d.blockBase[i+1] - d.blockBase[i]) {
+			d.levelBase[i] = append(d.levelBase[i], want)
+			want += words
+		}
+	}
+	if d.blocks.Count() != want {
 		return fmt.Errorf("%w: %d depth blocks, the offsets need %d", ErrSizeMismatch, d.blocks.Count(), want)
 	}
 

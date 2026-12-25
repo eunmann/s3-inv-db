@@ -87,7 +87,8 @@ func parquetPipelineSizes() []int {
 // a directory per object, the prefix-heavy case that sizes scratch and
 // index disk. Those are CSV.gz inventories; the format=parquet entries
 // build the realistic objects from Snappy Parquet files instead, for
-// the cost of one format against the other.
+// the cost of one format against the other. The versions=all entries list
+// each object with an older version, so every prefix has both.
 func BenchmarkPipeline(b *testing.B) {
 	for _, shape := range []string{"realistic", "deep_pyramid", "realistic_sorted", "unique_dirs"} {
 		for _, n := range pipelineSizes() {
@@ -101,6 +102,13 @@ func BenchmarkPipeline(b *testing.B) {
 		b.Run(fmt.Sprintf("shape=realistic/format=parquet/n=%d", n), func(b *testing.B) {
 			runPipelineBenchWith(b, pipelineBench{preset: "realistic", numObjects: n, format: seeder.FormatParquet})
 		})
+	}
+	for _, shape := range []string{"realistic", "unique_dirs"} {
+		for _, n := range pipelineSizes() {
+			b.Run(fmt.Sprintf("shape=%s/versions=all/n=%d", shape, n), func(b *testing.B) {
+				runPipelineBenchWith(b, pipelineBench{preset: shape + "_versions", numObjects: n})
+			})
+		}
 	}
 }
 
@@ -153,11 +161,13 @@ func seededInventory(b *testing.B, preset string, format seeder.Format, numObjec
 	cfg := seeder.Config{
 		Target:     seeder.TargetS3,
 		Objects:    numObjects,
-		Preset:     strings.TrimSuffix(preset, "_sorted"),
+		Preset:     strings.TrimSuffix(strings.TrimSuffix(preset, "_sorted"), "_versions"),
 		Seed:       int64(numObjects ^ chunks),
 		Logger:     zerolog.Nop(),
 		SortedKeys: strings.HasSuffix(preset, "_sorted"),
 		Format:     format,
+
+		OldVersions: strings.HasSuffix(preset, "_versions"),
 	}
 	seed := int64(numObjects)
 	fingerprint, err := seeder.FixtureFingerprint(b.Context(), cfg, seed)

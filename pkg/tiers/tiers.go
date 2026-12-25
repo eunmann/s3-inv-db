@@ -36,13 +36,35 @@ const (
 	ExpressOneZone
 	Outposts
 	Snow
+	StandardIASmall // the small tiers: objects < 128 KiB, billed as 128 KiB
+	OneZoneIASmall
+	GlacierIRSmall
 	NumTiers // Sentinel value for array sizing
 )
 
-// SmallObjectThresholdBytes is the AWS S3 Intelligent-Tiering minimum
-// monitored object size. Objects below this are stored at the Frequent
-// Access rate but are not monitored and cannot transition to lower tiers.
-// Source: https://aws.amazon.com/s3/storage-classes/intelligent-tiering/
+// NumSlots is the IDs a build and an index tell apart: each storage
+// class's current objects, then each one's noncurrent versions.
+const NumSlots = 2 * NumTiers
+
+// Noncurrent returns the ID of class id's noncurrent versions, which
+// only tier slots use: a TierBreakdown is by class.
+func Noncurrent(id ID) ID { return id + NumTiers }
+
+// IsNoncurrent reports whether id is a class's noncurrent versions.
+func (id ID) IsNoncurrent() bool { return id >= NumTiers }
+
+// Class returns the storage class of id, current or noncurrent.
+func (id ID) Class() ID { return id % NumTiers }
+
+// Stats is objects and bytes by storage class.
+type Stats struct {
+	Counts, Bytes [NumTiers]uint64
+}
+
+// SmallObjectThresholdBytes is the size below which AWS bills an object
+// differently: Intelligent-Tiering neither monitors nor moves it, and
+// STANDARD_IA, ONEZONE_IA and GLACIER_IR bill it as this size.
+// Source: https://aws.amazon.com/s3/pricing/
 const SmallObjectThresholdBytes uint64 = 128 * 1024
 
 // deepArchive is both an S3 storage class and an Intelligent-Tiering
@@ -54,6 +76,8 @@ type Info struct {
 	Name       string `json:"name"`
 	FilePrefix string `json:"file"`
 	ID         ID     `json:"id"`
+	// Noncurrent: the slot holds the class's noncurrent versions.
+	Noncurrent bool `json:"noncurrent,omitempty"`
 }
 
 // allTiers is the canonical tier-ID-ordered list. Kept private so
@@ -79,6 +103,9 @@ var allTiers = []Info{
 	{ID: ExpressOneZone, Name: "EXPRESS_ONEZONE", FilePrefix: "express_onezone"},
 	{ID: Outposts, Name: "OUTPOSTS", FilePrefix: "outposts"},
 	{ID: Snow, Name: "SNOW", FilePrefix: "snow"},
+	{ID: StandardIASmall, Name: "STANDARD_IA_SMALL", FilePrefix: "standard_ia_small"},
+	{ID: OneZoneIASmall, Name: "ONEZONE_IA_SMALL", FilePrefix: "onezone_ia_small"},
+	{ID: GlacierIRSmall, Name: "GLACIER_IR_SMALL", FilePrefix: "glacier_ir_small"},
 }
 
 // AllTiers returns information about all supported tiers in tier-ID
@@ -120,11 +147,12 @@ func NewMapping() *Mapping {
 
 // FromS3 maps an S3 Inventory StorageClass and
 // IntelligentTieringAccessTier to a tier ID, in any letter case and with
-// surrounding whitespace. An empty storage class is STANDARD (the
-// inventory has no StorageClass field), and INTELLIGENT_TIERING with an
-// empty access tier is FREQUENT. Any other value AWS does not document
-// returns ErrUnknownStorageClass or ErrUnknownAccessTier: counting it
-// under another tier would make the per-tier stats wrong.
+// surrounding whitespace. An empty storage class is STANDARD, and
+// INTELLIGENT_TIERING with an empty access tier is FREQUENT; an
+// inventory without a StorageClass column gets no tier data at all. Any
+// other value AWS does not document returns ErrUnknownStorageClass or
+// ErrUnknownAccessTier: counting it under another tier would make the
+// per-tier stats wrong.
 func FromS3(storageClass, accessTier string) (ID, error) {
 	if id, ok := canonicalID(storageClass, accessTier); ok {
 		return id, nil
@@ -228,16 +256,41 @@ func normalizeS3Name(buf *[maxS3NameLen]byte, s string) ([]byte, bool) {
 	return out, true
 }
 
-// Resolve adjusts a classification based on object size. Intelligent-
-// Tiering Frequent objects smaller than 128 KiB are reclassified as
-// ITFrequentSmall: they are billed at the Frequent Access rate but do
-// not incur the monitoring fee and never auto-tier.
+// Resolve adjusts a classification by object size: below 128 KiB, a tier
+// that bills small objects differently becomes its small tier.
 func Resolve(id ID, size uint64) ID {
-	if id == ITFrequent && size < SmallObjectThresholdBytes {
-		return ITFrequentSmall
+	if size >= SmallObjectThresholdBytes {
+		return id
 	}
+	switch id {
+	case ITFrequent:
+		return ITFrequentSmall
+	case StandardIA:
+		return StandardIASmall
+	case OneZoneIA:
+		return OneZoneIASmall
+	case GlacierIR:
+		return GlacierIRSmall
+	default:
+		return id
+	}
+}
 
-	return id
+// SmallParent returns the tier whose small objects id holds, and false
+// when id is not a small tier.
+func SmallParent(id ID) (ID, bool) {
+	switch id {
+	case ITFrequentSmall:
+		return ITFrequent, true
+	case StandardIASmall:
+		return StandardIA, true
+	case OneZoneIASmall:
+		return OneZoneIA, true
+	case GlacierIRSmall:
+		return GlacierIR, true
+	default:
+		return id, false
+	}
 }
 
 // ByID returns tier info by ID. The bool is false when id is out of range.
@@ -255,20 +308,25 @@ const ManifestFile = "tiers.json"
 // Manifest is written to tiers.json in the index directory.
 type Manifest struct {
 	Tiers []Info `json:"tiers"`
+	// ClassesUnknown: the inventory has no StorageClass column, so the
+	// slots tell only current objects from noncurrent versions.
+	ClassesUnknown bool `json:"classes_unknown,omitempty"`
 }
 
-// EncodeManifest returns the contents of tiers.json listing only the
-// tiers that have data.
-func EncodeManifest(presentTiers []ID) ([]byte, error) {
+// EncodeManifest returns the contents of tiers.json listing the slots
+// that have data.
+func EncodeManifest(present []ID, classesUnknown bool) ([]byte, error) {
 	mapping := NewMapping()
 	manifest := Manifest{
-		Tiers: make([]Info, 0, len(presentTiers)),
+		Tiers:          make([]Info, 0, len(present)),
+		ClassesUnknown: classesUnknown,
 	}
-	for _, id := range presentTiers {
-		info, ok := mapping.ByID(id)
-		if !ok {
+	for _, id := range present {
+		info, ok := mapping.ByID(id.Class())
+		if !ok || id >= NumSlots {
 			return nil, fmt.Errorf("%w: %d", ErrUnknownTierID, id)
 		}
+		info.Noncurrent = id.IsNoncurrent()
 		manifest.Tiers = append(manifest.Tiers, info)
 	}
 

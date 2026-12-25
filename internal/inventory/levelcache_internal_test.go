@@ -1,19 +1,18 @@
 package inventory
 
 import (
+	"errors"
+	"io"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func testRows(n int) ([]compareRow, CompareStatusCounts) {
-	rows := make([]compareRow, n)
-	for i := range rows {
-		rows[i].posA = uint64(i)
-	}
+const testEntryBytes = 4 * LevelCacheMinChildren
 
-	return rows, CompareStatusCounts{Changed: n}
+func testEntry(children int) *levelEntry {
+	return &levelEntry{order: make([]uint32, children), children: children, bytes: int64(children) * 4}
 }
 
 // TestLevelCache_ConcurrentMissComputesOnce: requests for one level
@@ -22,19 +21,19 @@ func TestLevelCache_ConcurrentMissComputesOnce(t *testing.T) {
 	c := NewLevelCache(64 << 20)
 	var calls atomic.Int32
 	release := make(chan struct{})
-	compute := func() ([]compareRow, CompareStatusCounts) {
+	compute := func() (*levelEntry, error) {
 		calls.Add(1)
 		<-release
 
-		return testRows(LevelCacheMinChildren)
+		return testEntry(LevelCacheMinChildren), nil
 	}
 	key := levelKey{sortBy: "size"}
 	var wg sync.WaitGroup
 	for range 16 {
 		wg.Go(func() {
-			rows, counts := c.compareRows(key, compute)
-			if len(rows) != LevelCacheMinChildren || counts.Changed != LevelCacheMinChildren {
-				t.Errorf("got %d rows, counts %+v", len(rows), counts)
+			e, err := c.level(key, compute)
+			if err != nil || len(e.order) != LevelCacheMinChildren {
+				t.Errorf("got %+v, %v", e, err)
 			}
 		})
 	}
@@ -44,7 +43,7 @@ func TestLevelCache_ConcurrentMissComputesOnce(t *testing.T) {
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("computed %d times, want 1", n)
 	}
-	if _, _ = c.compareRows(key, compute); calls.Load() != 1 {
+	if _, err := c.level(key, compute); err != nil || calls.Load() != 1 {
 		t.Fatal("a cached level was computed again")
 	}
 }
@@ -77,27 +76,31 @@ func TestLevelCache_BrowsePromotesOnSecondView(t *testing.T) {
 // TestLevelCache_EvictsLeastRecentlyUsed: over budget, the level used
 // longest ago goes first.
 func TestLevelCache_EvictsLeastRecentlyUsed(t *testing.T) {
-	rows, _ := testRows(LevelCacheMinChildren)
-	entry := levelEntryOverhead + int64(cap(rows))*32
+	const entry = levelEntryOverhead + testEntryBytes
 	c := NewLevelCache(2*entry + entry/2)
 	k1, k2, k3 := levelKey{sortBy: "1"}, levelKey{sortBy: "2"}, levelKey{sortBy: "3"}
 	var calls int
-	compute := func() ([]compareRow, CompareStatusCounts) {
-		calls++
+	view := func(k levelKey) {
+		t.Helper()
+		if _, err := c.level(k, func() (*levelEntry, error) {
+			calls++
 
-		return testRows(LevelCacheMinChildren)
+			return testEntry(LevelCacheMinChildren), nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, k := range []levelKey{k1, k2, k1, k3} {
-		c.compareRows(k, compute)
+		view(k)
 	}
 	if calls != 3 {
 		t.Fatalf("computed %d times, want 3", calls)
 	}
-	c.compareRows(k1, compute) // still cached: used after k2
+	view(k1) // still cached: used after k2
 	if calls != 3 {
 		t.Fatal("k1 was evicted; the least recently used was k2")
 	}
-	c.compareRows(k2, compute)
+	view(k2)
 	if calls != 4 {
 		t.Fatal("k2 was not evicted")
 	}
@@ -106,19 +109,47 @@ func TestLevelCache_EvictsLeastRecentlyUsed(t *testing.T) {
 	}
 }
 
-// TestLevelCache_SmallLevelsNotKept: compare levels below the threshold
+// TestLevelCache_SmallLevelsNotKept: levels below the threshold
 // are computed every time.
 func TestLevelCache_SmallLevelsNotKept(t *testing.T) {
 	c := NewLevelCache(64 << 20)
 	var calls int
 	for range 3 {
-		c.compareRows(levelKey{}, func() ([]compareRow, CompareStatusCounts) {
+		if _, err := c.level(levelKey{}, func() (*levelEntry, error) {
 			calls++
 
-			return testRows(10)
-		})
+			return testEntry(10), nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if calls != 3 || c.Bytes() != 0 {
 		t.Fatalf("calls %d bytes %d, want 3 and 0", calls, c.Bytes())
+	}
+}
+
+// TestLevelCache_FailuresNotKept: every view of a level that can't be
+// read says so, the views that waited for the first one included.
+func TestLevelCache_FailuresNotKept(t *testing.T) {
+	c := NewLevelCache(64 << 20)
+	errRead := io.ErrUnexpectedEOF
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if _, err := c.level(levelKey{}, func() (*levelEntry, error) {
+				<-release
+
+				return nil, errRead
+			}); !errors.Is(err, errRead) {
+				t.Errorf("err = %v, want %v", err, errRead)
+			}
+		})
+	}
+	time.Sleep(20 * time.Millisecond) // let every request reach the cache
+	close(release)
+	wg.Wait()
+	if c.Bytes() != 0 {
+		t.Errorf("a failure was kept: %d bytes", c.Bytes())
 	}
 }

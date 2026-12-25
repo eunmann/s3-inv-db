@@ -3,13 +3,11 @@ package handlers_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
-	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
@@ -47,25 +45,24 @@ func TestBrowsePartial_ZeroByteParentShowsNoShare(t *testing.T) {
 	})
 	h := newWiredHandlers(t, mgr)
 	w := httptest.NewRecorder()
-	h.BrowsePage(w, newHXRequest(t, http.MethodGet, "/browse?inventory_id="+url.QueryEscape(id)))
+	h.BrowsePage(w, newHXRequest(t, http.MethodGet, browseURL(id, "")))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
-	rows := parseHTMLFragment(t, w.Body.String()).Find("table").Last().Find("tbody tr")
+	rows := parseHTMLFragment(t, w.Body.String()).Find("#children tbody tr")
 	if rows.Length() != 2 {
 		t.Fatalf("rows = %d, want 2", rows.Length())
 	}
 	for i := range rows.Length() {
-		if got := strings.TrimSpace(rows.Eq(i).Find("td").Eq(2).Text()); got != "—" {
+		if got := strings.TrimSpace(visibleText(rows.Eq(i).Find("td").Eq(2))); got != "—" {
 			t.Errorf("row %d share = %q, want —", i, got)
 		}
 	}
 }
 
-// TestBrowsePartial_SummaryHeadline: the level's size, objects and cost
-// are the headline; the root is titled with the bucket, not "Root",
-// and has no one-item breadcrumb; the tier breakdown is open, largest
-// tier first, each with its share.
+// TestBrowsePartial_SummaryHeadline: the level leads with its cost,
+// size and objects, titled with its address; the storage classes are one
+// line, their table closed, the largest first.
 func TestBrowsePartial_SummaryHeadline(t *testing.T) {
 	const id = "my-bucket/inv/2026-01-01T00-00Z"
 	mgr := loadCostIndex(t, id, []costObj{
@@ -74,39 +71,28 @@ func TestBrowsePartial_SummaryHeadline(t *testing.T) {
 	})
 	h := newWiredHandlers(t, mgr)
 	w := httptest.NewRecorder()
-	h.BrowsePage(w, newHXRequest(t, http.MethodGet, "/browse?inventory_id="+url.QueryEscape(id)))
+	h.BrowsePage(w, newHXRequest(t, http.MethodGet, browseURL(id, "")))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
 	doc := parseHTMLFragment(t, w.Body.String())
-	if got := strings.TrimSpace(doc.Find("#browse-level-title").Text()); got != "my-bucket" {
-		t.Errorf("title = %q, want my-bucket", got)
+	if got := strings.TrimSpace(doc.Find("#level-title").Text()); got != "s3://my-bucket/" {
+		t.Errorf("title = %q, want s3://my-bucket/", got)
 	}
-	if doc.Find(`nav[aria-label="Breadcrumb"]`).Length() != 0 {
-		t.Error("root shows a breadcrumb repeating its title")
+	hero := squash(visibleText(doc.Find(".hero .t")))
+	if want := "$0.04 est./mo 4.00 GiB 2 objects avg object 2.00 GiB"; hero != want {
+		t.Errorf("headline = %q, want %q", hero, want)
 	}
-	if strings.Contains(w.Body.String(), "Root") {
-		t.Error(`root still says "Root"`)
+	details := doc.Find(".hero details")
+	if _, open := details.Attr("open"); open {
+		t.Error("the class table is open")
 	}
-	var terms []string
-	doc.Find("dl dt").Each(func(_ int, s *goquery.Selection) { terms = append(terms, strings.TrimSpace(s.Text())) })
-	if got := strings.Join(terms, ","); got != "Size,Objects,Est. cost / month" {
-		t.Errorf("headline terms = %s", got)
+	if got, want := squash(details.Find("summary").Text()), "By storage class: Glacier Flexible Retrieval 75% of size, 32% of cost; Standard 25% of size, 68% of cost"; got != want {
+		t.Errorf("class line = %q, want %q", got, want)
 	}
-	if got, want := strings.TrimSpace(doc.Find("dl dd").First().Text()), humanfmt.BytesUint64(4*gib); got != want {
-		t.Errorf("headline size = %q, want %q", got, want)
-	}
-	details := doc.Find("details")
-	if _, open := details.Attr("open"); !open {
-		t.Error("tier breakdown is collapsed; want it open")
-	}
-	tierRows := details.Find("tbody tr")
-	if tierRows.Length() != 2 {
-		t.Fatalf("tier rows = %d, want 2", tierRows.Length())
-	}
-	for i, want := range []string{"75.0%", "25.0%"} {
-		if got := strings.TrimSpace(tierRows.Eq(i).Find("td").Eq(2).Text()); got != want {
-			t.Errorf("tier row %d share = %q, want %q", i, got, want)
-		}
+	var shares []string
+	details.Find("tbody tr").Each(func(_ int, tr *goquery.Selection) { shares = append(shares, squash(tr.Find("td").Eq(2).Text())) })
+	if got := strings.Join(shares, ","); got != "75.0%,25.0%" {
+		t.Errorf("class shares = %s, want the largest first", got)
 	}
 }

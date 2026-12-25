@@ -12,27 +12,25 @@ import (
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 )
 
-// recordingCacheStore records the runs whose cache the handlers free.
-type recordingCacheStore struct {
-	mu      sync.Mutex
-	removed []inventory.CacheKey
+// removedIndexes records the runs whose on-disk index was deleted.
+type removedIndexes struct {
+	mu  sync.Mutex
+	ids []inventory.ID
 }
 
-func (s *recordingCacheStore) RemoveCache(key inventory.CacheKey) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.removed = append(s.removed, key)
+func (r *removedIndexes) remove(id inventory.ID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ids = append(r.ids, id)
 
 	return nil
 }
 
-func (*recordingCacheStore) CacheSizeBytes(inventory.CacheKey) (int64, error) { return 0, nil }
+func (r *removedIndexes) list() []inventory.ID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
-func (s *recordingCacheStore) keys() []inventory.CacheKey {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return slices.Clone(s.removed)
+	return slices.Clone(r.ids)
 }
 
 const (
@@ -42,15 +40,18 @@ const (
 	cacheRunID  = inventory.ID(cacheRunSrc + "/" + cacheRunInv + "/" + cacheRunRun)
 )
 
-func newCacheHandlers(t *testing.T) (*handlers.Handlers, *recordingCacheStore) {
+func newCacheHandlers(t *testing.T) (*handlers.Handlers, *removedIndexes) {
 	t.Helper()
-	cs := &recordingCacheStore{}
+	cs := &removedIndexes{}
 	disc := &fakeDiscoverer{bucket: "dst", findResp: inventory.Inventory{
 		SourceBucket: cacheRunSrc, Name: cacheRunInv, Run: cacheRunRun,
 		ManifestKey: "k/" + cacheRunRun + "/manifest.json",
 	}}
 
-	return newWiredHandlers(t, nil, handlers.WithCacheStore(cs), handlers.WithDiscoverer(disc), handlers.WithLoader(&fakeBuilder{})), cs
+	h := newWiredHandlers(t, nil, handlers.WithDiscoverer(disc), handlers.WithLoader(&fakeBuilder{}))
+	h.ManagerForTest().SetIndexRemover(cs.remove)
+
+	return h, cs
 }
 
 func hydrateLoaded(t *testing.T, h *handlers.Handlers, id inventory.ID) {
@@ -85,7 +86,7 @@ func cacheOps() []struct {
 	}{
 		{"UnloadInventoryAPI", func(h *handlers.Handlers) http.HandlerFunc { return h.UnloadInventoryAPI }, http.MethodPost, idParams, false},
 		{"DeleteInventoryAPI", func(h *handlers.Handlers) http.HandlerFunc { return h.DeleteInventoryAPI }, http.MethodDelete, idParams, true},
-		{"UnloadDiscoveredRowPartial", func(h *handlers.Handlers) http.HandlerFunc { return h.UnloadDiscoveredRowPartial }, http.MethodPost, []string{"src", cacheRunSrc, "id", cacheRunInv, "run", cacheRunRun}, false},
+		{"UnloadDiscoveredRun", func(h *handlers.Handlers) http.HandlerFunc { return h.UnloadDiscoveredRun }, http.MethodPost, []string{"src", cacheRunSrc, "id", cacheRunInv, "run", cacheRunRun}, false},
 	}
 }
 
@@ -103,41 +104,18 @@ func serveOp(t *testing.T, fn http.HandlerFunc, method string, params []string) 
 // the run's cache, so an unloaded run never holds disk outside the
 // budget.
 func TestUnloadAndDelete_FreeRunCache(t *testing.T) {
-	want := []inventory.CacheKey{{SourceBucket: cacheRunSrc, InventoryID: cacheRunInv, Run: cacheRunRun}}
+	want := []inventory.ID{cacheRunID}
 	for _, op := range cacheOps() {
 		t.Run(op.name, func(t *testing.T) {
 			h, cs := newCacheHandlers(t)
 			hydrateLoaded(t, h, cacheRunID)
 
 			w := serveOp(t, op.handler(h), op.method, op.params)
-			if w.Code != http.StatusOK {
-				t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+			if w.Code/100 != 2 {
+				t.Fatalf("status = %d, want success; body=%s", w.Code, w.Body.String())
 			}
-			if got := cs.keys(); !slices.Equal(got, want) {
-				t.Errorf("RemoveCache calls = %v, want %v", got, want)
-			}
-		})
-	}
-}
-
-// TestUnloadAndDelete_KeepLocalPathDir: an inventory registered from a
-// local path has no cache; unloading or deleting it leaves its
-// directory alone.
-func TestUnloadAndDelete_KeepLocalPathDir(t *testing.T) {
-	for _, op := range cacheOps() {
-		if op.params[0] != "id" {
-			continue
-		}
-		t.Run(op.name, func(t *testing.T) {
-			h, cs := newCacheHandlers(t)
-			hydrateLoaded(t, h, "local")
-
-			w := serveOp(t, op.handler(h), op.method, []string{"id", "local"})
-			if w.Code != http.StatusOK {
-				t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-			}
-			if got := cs.keys(); len(got) != 0 {
-				t.Errorf("RemoveCache calls = %v, want none", got)
+			if got := cs.list(); !slices.Equal(got, want) {
+				t.Errorf("deleted indexes = %v, want %v", got, want)
 			}
 		})
 	}
@@ -176,8 +154,8 @@ func TestDelete_RefusedWhileLoading(t *testing.T) {
 			if w.Code != http.StatusConflict {
 				t.Errorf("status = %d, want 409; body=%s", w.Code, w.Body.String())
 			}
-			if got := cs.keys(); len(got) != 0 {
-				t.Errorf("RemoveCache calls = %v, want none", got)
+			if got := cs.list(); len(got) != 0 {
+				t.Errorf("deleted indexes = %v, want none", got)
 			}
 			if _, ok := mgr.Get(cacheRunID); !ok {
 				t.Error("the loading run was removed")

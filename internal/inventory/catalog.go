@@ -14,6 +14,7 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
 	"github.com/eunmann/s3-inv-db/pkg/logging"
+	"github.com/rs/zerolog"
 )
 
 // ErrNotFound is returned when an inventory is not found.
@@ -44,11 +45,7 @@ type managedInventory struct {
 	// before its latest load put its index in place, which Retract puts
 	// back. Guarded by Catalog.mu.
 	preLoad loadIntent
-	// pinSetDuringLoad records a SetPinned while a load builds: the
-	// user's choice then outranks the pin a manual load applies. Guarded
-	// by Catalog.mu.
-	pinSetDuringLoad bool
-	mu               sync.RWMutex
+	mu      sync.RWMutex
 }
 
 // loadIntent is the part of Info a manual load overwrites.
@@ -98,11 +95,22 @@ type Catalog struct {
 	// onChange, when set, is told about every state change persist
 	// writes, after the write (SetOnChange).
 	onChange atomic.Pointer[func(ID)]
+	// removeIndex deletes a run's on-disk index (SetIndexRemover).
+	removeIndex func(ID) error
+	// freeing holds, for each run whose index is being closed and
+	// deleted, a channel closed when that is done; a load of the run
+	// waits for it before it builds. Guarded by mu.
+	freeing map[ID]chan struct{}
 }
+
+// SetIndexRemover registers fn to delete a run's on-disk index after the
+// catalog closed it: on unload, evict, retract and remove. It never runs
+// while the same run builds. Call it before the catalog is shared.
+func (c *Catalog) SetIndexRemover(fn func(ID) error) { c.removeIndex = fn }
 
 // SetOnChange registers fn to be called with an inventory's ID after
 // each of its state changes is persisted: register, load, unload,
-// evict, pin, remove. The callback runs on the changing goroutine, without the
+// evict, remove. The callback runs on the changing goroutine, without the
 // catalog's locks held, so it must not block.
 func (c *Catalog) SetOnChange(fn func(ID)) {
 	c.onChange.Store(&fn)
@@ -133,6 +141,7 @@ func NewCatalog(store *Store) *Catalog {
 		inventories:   make(map[ID]*managedInventory),
 		store:         noopMirrorStore{},
 		persisted:     make(map[ID]uint64),
+		freeing:       make(map[ID]chan struct{}),
 		prefaultLimit: prefaultLimit(),
 		prefault:      format.Prefault,
 	}
@@ -145,8 +154,8 @@ func NewCatalog(store *Store) *Catalog {
 
 // AttachStoreForTest swaps the persistence sink. Test-only seam: a
 // Catalog is constructed nil-store via tests that pre-build state,
-// then late-wired to an invStore shared with peer dependencies (jobs,
-// configStore). Production wires via the constructor — never call this
+// then late-wired to an invStore shared with peer dependencies (jobs).
+// Production wires via the constructor — never call this
 // from non-test code. The mutex makes the swap safe against concurrent
 // reads, but the function only exists so the test suite can keep its
 // pre-build-then-attach pattern.
@@ -300,15 +309,19 @@ func (c *Catalog) loadInternal(ctx context.Context, id ID, build BuildFunc, pin 
 	// state into JSON API responses.
 	inv.info.LoadDuration = 0
 	inv.prefaultBytes = 0
-	inv.pinSetDuringLoad = false
 	loadStartedAt := time.Now()
 	snapshot := inv.info
+	freed := c.freeing[id]
 	w := c.stageLocked(inv.info)
 	c.mu.Unlock()
 	_ = c.persist(ctx, w)
 
 	// Materialise the on-disk index outside the lock (can take a while).
-	indexDir, buildErr := build(ctx, snapshot)
+	var indexDir string
+	buildErr := waitFreed(ctx, freed)
+	if buildErr == nil {
+		indexDir, buildErr = build(ctx, snapshot)
+	}
 	var idx *indexread.Index
 	var openErr error
 	if buildErr == nil {
@@ -335,6 +348,19 @@ func (c *Catalog) loadInternal(ctx context.Context, id ID, build BuildFunc, pin 
 	}
 
 	return err
+}
+
+// waitFreed returns once freed is closed; a nil freed is already free.
+func waitFreed(ctx context.Context, freed <-chan struct{}) error {
+	if freed == nil {
+		return nil
+	}
+	select {
+	case <-freed:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("wait for the previous index's removal: %w", ctx.Err())
+	}
 }
 
 // finishLoadLocked records a load's outcome, applying a manual load's
@@ -380,6 +406,7 @@ func (c *Catalog) finishLoadLocked(ctx context.Context, id ID, idx *indexread.In
 	inv.info.NodeCount = idx.Count()
 	inv.info.MaxDepth = idx.MaxDepth()
 	inv.info.HasTierData = idx.HasTierData()
+	inv.info.Totals = totalsOf(idx)
 	inv.info.LoadedAt = time.Now()
 	inv.info.LastAccessedAt = inv.info.LoadedAt
 	inv.lastAccessedNano.Store(inv.info.LoadedAt.UnixNano())
@@ -389,9 +416,7 @@ func (c *Catalog) finishLoadLocked(ctx context.Context, id ID, idx *indexread.In
 	inv.info.LoadDuration = inv.info.LoadedAt.Sub(loadStartedAt)
 	inv.preLoad = loadIntent{pinned: inv.info.Pinned, userUnloadedAt: inv.info.UserUnloadedAt}
 	if pin {
-		if !inv.pinSetDuringLoad {
-			inv.info.Pinned = true
-		}
+		inv.info.Pinned = true
 		inv.info.UserUnloadedAt = time.Time{}
 	}
 
@@ -457,7 +482,7 @@ func measureIndexDir(dir string) (uint64, error) {
 	return MeasureDir(context.Background(), dir)
 }
 
-// Unload closes an inventory index and releases its resources. Used
+// Unload closes an inventory index and deletes its files. Used
 // for explicit user-driven unloads: stamps UserUnloadedAt so the
 // auto-loader treats it as deliberately removed, and clears the pin.
 // It blocks until any in-flight WithIndex reader on this inventory has
@@ -541,12 +566,41 @@ func (c *Catalog) unloadInternal(ctx context.Context, id ID, kind unloadKind) er
 	old := inv.index
 	inv.index = nil
 	w := c.stageLocked(inv.info)
+	free := c.beginFreeLocked(id)
 	c.mu.Unlock()
 	_ = c.persist(ctx, w)
-
-	closeDrained(inv, old)
+	free(ctx, inv, old)
 
 	return nil
+}
+
+// beginFreeLocked claims id's on-disk index for deletion. The returned
+// func closes idx once its readers are done, deletes the files, and lets
+// a waiting load build; the caller runs it without c.mu. A failed
+// delete is logged: the memory side is already released. Caller holds
+// c.mu.
+func (c *Catalog) beginFreeLocked(id ID) func(context.Context, *managedInventory, *indexread.Index) {
+	prev := c.freeing[id]
+	done := make(chan struct{})
+	c.freeing[id] = done
+
+	return func(ctx context.Context, inv *managedInventory, idx *indexread.Index) {
+		if prev != nil {
+			<-prev
+		}
+		closeDrained(inv, idx)
+		if c.removeIndex != nil {
+			if err := c.removeIndex(id); err != nil {
+				zerolog.Ctx(ctx).Warn().Err(err).Stringer("id", id).Msg("delete an unloaded run's index")
+			}
+		}
+		c.mu.Lock()
+		if c.freeing[id] == done {
+			delete(c.freeing, id)
+		}
+		c.mu.Unlock()
+		close(done)
+	}
 }
 
 // closeDrained closes idx once every WithIndex reader that borrowed it
@@ -559,26 +613,6 @@ func closeDrained(inv *managedInventory, idx *indexread.Index) {
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
 	idx.Close()
-}
-
-// SetPinned flips the pin state of a managed inventory. Returns
-// ErrNotFound when id is unknown. Mirrors to the store.
-func (c *Catalog) SetPinned(ctx context.Context, id ID, pinned bool) error {
-	c.mu.Lock()
-	inv, exists := c.inventories[id]
-	if !exists {
-		c.mu.Unlock()
-
-		return ErrNotFound
-	}
-	inv.info.Pinned = pinned
-	if inv.info.State == StateLoading {
-		inv.pinSetDuringLoad = true
-	}
-	w := c.stageLocked(inv.info)
-	c.mu.Unlock()
-
-	return c.persist(ctx, w)
 }
 
 // update applies fn to an inventory's info under c.mu and persists the
@@ -729,6 +763,7 @@ func (c *Catalog) Hydrate(ctx context.Context, info Info, indexDir string) error
 				mi.info.NodeCount = idx.Count()
 				mi.info.MaxDepth = idx.MaxDepth()
 				mi.info.HasTierData = idx.HasTierData()
+				mi.info.Totals = totalsOf(idx)
 				if m != nil {
 					c.restored = append(c.restored, restoredIndex{inv: mi, index: idx, dir: indexDir, manifest: m})
 				}
@@ -762,7 +797,7 @@ func (c *Catalog) WithIndex(id ID, fn func(*indexread.Index) error) error {
 
 // Peek is WithIndex without counting as a use: the last-access time
 // that orders evictions stays as it was. For reads the user didn't ask
-// for, like the dashboard's totals across every loaded run.
+// for, like the overview's totals across every loaded run.
 func (c *Catalog) Peek(id ID, fn func(*indexread.Index) error) error {
 	return c.withIndex(id, fn, false)
 }
@@ -851,7 +886,7 @@ func (c *Catalog) WithTwoIndexes(ctx context.Context, idA, idB ID, fn func(a, b 
 // Remove removes an inventory from the manager. It blocks until any
 // in-flight WithIndex reader on this inventory has returned. A run
 // that is loading can't be removed: its build would publish an index
-// after the caller freed the run's cache, and nothing would own it.
+// nothing owns.
 func (c *Catalog) Remove(ctx context.Context, id ID) error {
 	c.mu.Lock()
 	inv, exists := c.inventories[id]
@@ -869,10 +904,10 @@ func (c *Catalog) Remove(ctx context.Context, id ID) error {
 	old := inv.index
 	inv.index = nil
 	w := c.stageDeleteLocked(id)
+	free := c.beginFreeLocked(id)
 	c.mu.Unlock()
 	_ = c.persist(ctx, w)
-
-	closeDrained(inv, old)
+	free(ctx, inv, old)
 
 	return nil
 }

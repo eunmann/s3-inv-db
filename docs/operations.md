@@ -14,16 +14,24 @@ disk and memory, and what to watch. Settings are in
 - **Builds on request.** Load (UI or API) queues a build job and
   returns 202; the page follows progress over server-sent events.
   `max_concurrent_jobs` (1) builds run at once.
-- **Auto-loads.** With `auto_load`, every `auto_load_poll_interval`
-  (15m) it builds the newest unloaded run of each auto-load
-  configuration, among its newest `retention_count` runs (2). A failed
-  auto-load backs off from 1 minute to 1 hour.
-- **Keeps state** (runs, configurations, pins, index ratios, job history) in
+- **Auto-loads.** With `max_index_disk` set (and `auto_load` not
+  `false`), every `auto_load_poll_interval` (15m) it builds the newest
+  unloaded run of each inventory, among its newest `retention_count`
+  runs (2). A failed auto-load backs off from 1 minute to 1 hour. To
+  make room it unloads older runs, never another inventory's newest
+  loaded one; with no room left it fails and says so. Turn it off for
+  one inventory in [`inventories[]`](configuration.md#inventories).
+- **Keeps history.** A run's objects, bytes and storage classes stay on
+  its inventory's Runs page after the run is unloaded.
+- **Keeps state** (runs and their totals, index ratios, job history) in
   `<cache_dir>/state.db` (SQLite). Finished jobs older than 30 days
   are pruned daily, keeping each run's last 20.
 
 There is no built-in authentication: put the server behind your own
-proxy or auth layer and list it in `trusted_proxies`.
+proxy or auth layer and list it in `trusted_proxies`. A server without
+one can be reached by any web page open in a browser on its network
+through a name the page controls; list the names it is meant to answer
+to in `allowed_hosts` to refuse those requests.
 
 ## Behind a reverse proxy
 
@@ -38,7 +46,8 @@ proxy or auth layer and list it in `trusted_proxies`.
   (403) unless its `Origin`, or else `Referer`, names the request's
   `Host`: the cross-site request forgery check. Forward the browser's
   `Host` header unchanged. nginx replaces it unless told
-  `proxy_set_header Host $host;`.
+  `proxy_set_header Host $host;`. With `allowed_hosts` set, list the
+  name browsers use.
 - **Client IP.** List the proxy in `trusted_proxies`, so logs and the
   limit of 8 job streams per client IP use the client's address from
   `X-Forwarded-For` rather than the proxy's.
@@ -79,18 +88,18 @@ the load settles at its built size. A learned estimate is held to
 ratio can't reserve nothing, and a tiny run's inflated ratio can't
 reserve more than a first load would. To make room the planner
 evicts, in order: the same configuration's runs past retention, then
-the least recently queried runs. It never evicts a pinned run (a
-manual Load pins once its index is in place; one that fails, is
-cancelled or is cut off by a restart leaves the pin as it was) or one
-being read: eviction waits for in-flight queries before deleting.
+the least recently queried runs. It never evicts a run loaded by hand,
+which stays until it is unloaded (a load by hand that fails, is
+cancelled or is cut off by a restart doesn't count), or one being read:
+eviction waits for in-flight queries before deleting.
 
 Once built, a load counts at its measured size. If that puts the
 loaded indexes over `max_index_disk` (the headroom absorbs smaller
-misses), the planner evicts for the difference; if only pinned runs
-are left to evict, the new index is unloaded and deleted, the load is
-refused and the run keeps the pin it had before. Until the server restarts, loading that run again reserves
-its measured size, so it is refused before rebuilding while the space
-is still short.
+misses), the planner evicts for the difference; if only runs loaded by
+hand are left to evict, the new index is unloaded and deleted and the
+load is refused. Until the server restarts, loading that run again
+reserves its measured size, so it is refused before rebuilding while
+the space is still short.
 
 An index's size is set by prefixes (distinct directories, objects' and
 their parents'), not objects: about 28 bytes per prefix when directory
@@ -227,7 +236,8 @@ builds.
 - `GET /healthz`: liveness.
 - `GET /metrics`: Prometheus metrics.
 - `GET /api/disk-budget`: cap, used, reserved, headroom, available.
-- `GET /api/notifications`: recent failures (also shown as a banner).
+- `GET /api/notifications`: recent failures. The Overview shows each in
+  its inventory's row.
 - Build logs (info): `ingest phase complete`, `merge phase complete`
   and one `finalize step complete` per finalize step, each with its
   duration and how long it waited on storage: `major_faults`,
@@ -244,4 +254,4 @@ builds.
 | Long final build phase | Ordering rows by depth and building the prefix hash | Expected past ~5M prefixes; both use more cores |
 | A finalize step with high `major_faults` | Its scratch files don't fit in the page cache | More RAM, or fewer indexes loaded during builds |
 | First queries slow | Cold page cache | Expected; prefault covers new loads |
-| Load refused | Budget full of pinned runs | Unpin or raise `max_index_disk` |
+| Load refused | Budget full of runs loaded by hand | Unload one or raise `max_index_disk` |

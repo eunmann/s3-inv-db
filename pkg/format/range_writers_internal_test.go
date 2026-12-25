@@ -307,6 +307,8 @@ func TestTierStatsRangesMatchWriter(t *testing.T) {
 		{"tiers=3/one row", three, 1, 1},
 		{"tiers=16/sparse", tiers.AllTierIDs(), 3000, 0.1},
 		{"tiers=16/dense", tiers.AllTierIDs(), 2000, 0.95},
+		{"noncurrent", versionedTiers, 2000, 0.4},
+		{"every slot", allTierSlots(), 2000, 0.3},
 	}
 	for _, tc := range cases {
 		for _, layout := range []tierLayout{tierLayoutDense, tierLayoutMulti} {
@@ -321,7 +323,7 @@ func TestTierStatsRangesMatchWriter(t *testing.T) {
 					for i := range rows {
 						mask, _ := rowSlots(tc.present, &rows[i])
 						multi[i+1], stored[i+1] = multi[i], stored[i]
-						if k := uint64(bits.OnesCount16(mask)); k >= 2 {
+						if k := uint64(bits.OnesCount64(mask)); k >= 2 {
 							multi[i+1]++
 							stored[i+1] += k - 1
 						}
@@ -499,6 +501,8 @@ func TestDepthIndexRangesMatchWriter(t *testing.T) {
 		"wide":                 {1, 40, 5000, 300},
 		"deep":                 {1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233},
 		"trailing empty depth": {1, 70, 0},
+		"one block level":      {1, 64 * 64, 64*64 + 1, 3*64*64 + 100},
+		"two block levels":     {1, 64*64*64 + 70, 5000},
 	}
 	for name, sizes := range cases {
 		for _, split := range rangeSplits {

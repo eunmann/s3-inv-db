@@ -130,7 +130,7 @@ func Count(n int64) string {
 		return strconv.FormatInt(n, 10)
 	}
 	if n < kCutoff {
-		return formatWithCommas(n)
+		return Grouped(uint64(n))
 	}
 
 	return formatLargeCount(uint64(n))
@@ -154,9 +154,9 @@ func formatLargeCount(n uint64) string {
 	return fmt.Sprintf("%.1fP", roundDecimals(f/div, 1))
 }
 
-// formatWithCommas renders a non-negative int64 with thousands separators.
-func formatWithCommas(n int64) string {
-	s := strconv.FormatInt(n, 10)
+// Grouped renders n in full, with thousands separators.
+func Grouped(n uint64) string {
+	s := strconv.FormatUint(n, 10)
 	if len(s) <= 3 {
 		return s
 	}

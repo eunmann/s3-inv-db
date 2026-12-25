@@ -75,7 +75,7 @@ func TestHTMLResponses_VaryAndNoCache(t *testing.T) {
 		url     string
 		handler http.HandlerFunc
 	}{
-		{"browse", "/browse?inventory_id=src/inv/runA&prefix=", h.BrowsePage},
+		{"browse", "/browse?inventory=src/inv&run=runA&prefix=", h.BrowsePage},
 		{"compare", "/compare?from=src/inv/runA&to=src/inv/runB&prefix=", h.ComparePage},
 	}
 	for _, p := range pages {
@@ -99,39 +99,16 @@ func TestHTMLResponses_VaryAndNoCache(t *testing.T) {
 					t.Errorf("Cache-Control = %q, want no-cache", got)
 				}
 				vary := varyTokens(w.Header())
-				for _, want := range []string{"Accept-Encoding", "HX-Request", "HX-Boosted", "HX-History-Restore-Request"} {
+				for _, want := range []string{"Accept-Encoding", "HX-Request", "HX-Boosted", "HX-History-Restore-Request", "HX-Target", "X-Browse-Run", "X-Browse-Since"} {
 					if !slices.Contains(vary, want) {
 						t.Errorf("Vary %q missing %q", vary, want)
 					}
 				}
-				if n := len(vary); n != 4 {
-					t.Errorf("Vary %q lists %d names, want 4 (no duplicates)", vary, n)
+				if n := len(vary); n != 7 {
+					t.Errorf("Vary %q lists %d names, want 7 (no duplicates)", vary, n)
 				}
 			})
 		}
-	}
-}
-
-// TestInventoriesPage_AutoLoadFormReportsOwnErrors: the auto-load form
-// shows its own "Not saved: …" line, so it opts out of the layout's
-// error toast rather than reporting a failure twice.
-func TestInventoriesPage_AutoLoadFormReportsOwnErrors(t *testing.T) {
-	list := []inventory.Inventory{{SourceBucket: "src", Name: "inv", Run: "2026-01-01T03-00Z", ManifestKey: "k/inv/manifest.json"}}
-	h := newWiredHandlers(t, nil,
-		handlers.WithDiscoverer(&fakeDiscoverer{listResp: list, bucket: "dst"}),
-		handlers.WithLoader(&fakeBuilder{}),
-		handlers.WithAutoLoad(true))
-	w := httptest.NewRecorder()
-	h.InventoriesPage(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/inventories", http.NoBody))
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d", w.Code)
-	}
-	forms := parseHTML(t, w.Body.String()).Find("form[data-autoload-form]")
-	if forms.Length() == 0 {
-		t.Fatal("no auto-load form rendered")
-	}
-	if forms.Not("[data-own-errors]").Length() != 0 {
-		t.Error("auto-load form lacks data-own-errors")
 	}
 }
 

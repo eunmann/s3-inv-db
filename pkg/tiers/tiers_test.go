@@ -165,7 +165,7 @@ func TestEncodeReadManifest(t *testing.T) {
 	dir := t.TempDir()
 
 	presentTiers := []tiers.ID{tiers.Standard, tiers.GlacierFR, tiers.ITFrequent}
-	data, err := tiers.EncodeManifest(presentTiers)
+	data, err := tiers.EncodeManifest(presentTiers, false)
 	if err != nil {
 		t.Fatalf("EncodeManifest failed: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestReadManifest_NotExists(t *testing.T) {
 	}
 }
 
-func TestResolve_SmallITFrequent(t *testing.T) {
+func TestResolve_SmallObjects(t *testing.T) {
 	cases := []struct {
 		name string
 		size uint64
@@ -218,6 +218,11 @@ func TestResolve_SmallITFrequent(t *testing.T) {
 		{name: "small Standard untouched", id: tiers.Standard, size: 1024, want: tiers.Standard},
 		{name: "small IT infrequent untouched", id: tiers.ITInfrequent, size: 1024, want: tiers.ITInfrequent},
 		{name: "zero-byte IT frequent reclassifies", id: tiers.ITFrequent, size: 0, want: tiers.ITFrequentSmall},
+		{name: "small Standard-IA", id: tiers.StandardIA, size: tiers.SmallObjectThresholdBytes - 1, want: tiers.StandardIASmall},
+		{name: "Standard-IA at threshold stays", id: tiers.StandardIA, size: tiers.SmallObjectThresholdBytes, want: tiers.StandardIA},
+		{name: "small One Zone-IA", id: tiers.OneZoneIA, size: 1024, want: tiers.OneZoneIASmall},
+		{name: "zero-byte Glacier IR", id: tiers.GlacierIR, size: 0, want: tiers.GlacierIRSmall},
+		{name: "small Glacier untouched", id: tiers.GlacierFR, size: 1024, want: tiers.GlacierFR},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

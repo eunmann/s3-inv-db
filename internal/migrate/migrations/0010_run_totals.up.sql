@@ -1,0 +1,1 @@
+ALTER TABLE inventories ADD COLUMN totals_json TEXT NOT NULL DEFAULT '';
