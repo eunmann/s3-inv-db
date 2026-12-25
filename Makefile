@@ -139,7 +139,8 @@ cover-summary: $(COVER_OUT) ## Coverage total + 20 least-covered functions
 
 cover-check: ## Fail if host unit-test coverage is below COVER_MIN
 	@mkdir -p tmp
-	@go test -count=1 -covermode=atomic -coverpkg=./... -coverprofile=tmp/cover-unit.out ./... >/dev/null
+	@go test -count=1 -covermode=atomic -coverpkg=./... -coverprofile=tmp/cover-unit.out ./... >tmp/cover-unit.log 2>&1 \
+		|| { cat tmp/cover-unit.log; exit 1; }
 	@go tool cover -func=tmp/cover-unit.out | awk -v min="$(COVER_MIN)" \
 		'END { gsub(/%/,"",$$3); if ($$3+0 < min+0) { printf "FAIL: coverage %s%% < COVER_MIN %s%%\n", $$3, min; exit 1 } \
 		printf "OK: coverage %s%% >= %s%%\n", $$3, min }'
