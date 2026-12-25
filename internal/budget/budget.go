@@ -23,19 +23,19 @@ var ErrReservationActive = errors.New("reservation already active")
 // no second counter to drift out of step with what is actually loaded.
 type Tracker struct {
 	holds map[string]hold
-	// byRun is what holds reserve per run. Passed to used, so a run
-	// loaded but not yet settled isn't counted twice.
-	byRun    map[inventory.ID]uint64
-	used     UsedFunc
-	capBytes uint64
-	headroom uint64
-	reserved uint64
-	mu       sync.Mutex
+	// unsettled is the runs of holds. Until released, a run counts at its
+	// reservation only, even once its index is loaded.
+	unsettled map[inventory.ID]bool
+	used      UsedFunc
+	capBytes  uint64
+	headroom  uint64
+	reserved  uint64
+	mu        sync.Mutex
 }
 
-// UsedFunc reports the bytes of every index currently held, less, for
-// each run in reserved, the bytes reserved for it.
-type UsedFunc func(reserved map[inventory.ID]uint64) uint64
+// UsedFunc reports the bytes of every index currently held but those of
+// the runs in except.
+type UsedFunc func(except map[inventory.ID]bool) uint64
 
 // hold is one load's reservation.
 type hold struct {
@@ -51,15 +51,15 @@ func New(capBytes, headroomBytes uint64, used UsedFunc) *Tracker {
 		headroomBytes = capBytes
 	}
 	if used == nil {
-		used = func(map[inventory.ID]uint64) uint64 { return 0 }
+		used = func(map[inventory.ID]bool) uint64 { return 0 }
 	}
 
 	return &Tracker{
-		capBytes: capBytes,
-		headroom: headroomBytes,
-		used:     used,
-		holds:    make(map[string]hold),
-		byRun:    make(map[inventory.ID]uint64),
+		capBytes:  capBytes,
+		headroom:  headroomBytes,
+		used:      used,
+		holds:     make(map[string]hold),
+		unsettled: make(map[inventory.ID]bool),
 	}
 }
 
@@ -92,12 +92,25 @@ func (t *Tracker) Available() uint64 {
 }
 
 func (t *Tracker) availableLocked() uint64 {
-	committed := t.used(t.byRun) + t.reserved + t.headroom
+	committed := t.used(t.unsettled) + t.reserved + t.headroom
 	if committed >= t.capBytes {
 		return 0
 	}
 
 	return t.capBytes - committed
+}
+
+// Short returns how far the held indexes and reservations reach into the
+// headroom or past it. Zero with no cap.
+func (t *Tracker) Short() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	committed := t.used(t.unsettled) + t.reserved + t.headroom
+	if t.capBytes == 0 || committed <= t.capBytes {
+		return 0
+	}
+
+	return committed - t.capBytes
 }
 
 // Over returns how far the held indexes and reservations exceed the
@@ -106,7 +119,7 @@ func (t *Tracker) availableLocked() uint64 {
 func (t *Tracker) Over() uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	committed := t.used(t.byRun) + t.reserved
+	committed := t.used(t.unsettled) + t.reserved
 	if t.capBytes == 0 || committed <= t.capBytes {
 		return 0
 	}
@@ -119,7 +132,7 @@ func (t *Tracker) Over() uint64 {
 func (t *Tracker) Reserve(token string, run inventory.ID, bytes uint64) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.capBytes == 0 || bytes == 0 {
+	if t.capBytes == 0 {
 		return nil
 	}
 	if _, exists := t.holds[token]; exists {
@@ -130,7 +143,7 @@ func (t *Tracker) Reserve(token string, run inventory.ID, bytes uint64) error {
 	}
 	t.holds[token] = hold{run: run, bytes: bytes}
 	t.reserved += bytes
-	t.byRun[run] += bytes
+	t.unsettled[run] = true
 
 	return nil
 }
@@ -145,8 +158,5 @@ func (t *Tracker) Release(token string) {
 	}
 	delete(t.holds, token)
 	t.reserved -= h.bytes
-	t.byRun[h.run] -= h.bytes
-	if t.byRun[h.run] == 0 {
-		delete(t.byRun, h.run)
-	}
+	delete(t.unsettled, h.run)
 }

@@ -153,8 +153,8 @@ func TestGate_Load_RetentionEvictionRemovesCache(t *testing.T) {
 	if got, want := tracker.Used(), 2*info.IndexBytes; got != want || want == 0 {
 		t.Errorf("Used = %d, want %d (two loaded runs)", got, want)
 	}
-	if got, want := mgr.LoadedBytes(map[inventory.ID]uint64{runs[1]: 1, runs[2]: 3 * info.IndexBytes}), info.IndexBytes-1; got != want {
-		t.Errorf("LoadedBytes past what is reserved = %d, want %d", got, want)
+	if got, want := mgr.LoadedBytes(map[inventory.ID]bool{runs[2]: true}), info.IndexBytes; got != want {
+		t.Errorf("LoadedBytes without the newest = %d, want %d", got, want)
 	}
 }
 
@@ -896,5 +896,83 @@ func TestGate_Load_OlderRunDoesNotEvictOthersWhileItsNewestBuilds(t *testing.T) 
 	}
 	if got, _ := mgr.Get(a1); got.State != inventory.StateLoaded {
 		t.Errorf("%s state = %s, want loaded", a1, got.State)
+	}
+}
+
+// budgetedRuns loads the given runs with no budget, then returns a gate
+// whose cap holds just them, and the size of one.
+func budgetedRuns(t *testing.T, mgr *inventory.Catalog, ok inventory.BuildFunc, loaded []inventory.ID, others ...inventory.ID) (*loadcontrol.Gate, *budget.Tracker, uint64) {
+	t.Helper()
+	mgr.SetIndexRemover(func(inventory.ID) error { return nil })
+	setup := budget.New(0, 0, mgr.LoadedBytes)
+	setupGate := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, inventory.Policies{}))
+	for _, id := range append(slices.Clone(loaded), others...) {
+		if err := mgr.Register(t.Context(), id, "n", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range loaded {
+		if err := setupGate.Load(t.Context(), id, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info, _ := mgr.Get(loaded[0])
+	tracker := budget.New(uint64(len(loaded))*info.IndexBytes, 0, mgr.LoadedBytes)
+
+	return loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, inventory.Policies{})), tracker, info.IndexBytes
+}
+
+// Two auto-loads building side by side each replace a run of their own:
+// the second can't count on the disk the first will free.
+func TestGate_Load_OverlappingAutoLoadsReplaceDifferentRuns(t *testing.T) {
+	ctx := t.Context()
+	mgr := inventory.NewCatalog(nil)
+	defer mgr.Close()
+	dir := buildIndexDir(t)
+	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+	a1, a2, b1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("a/inv/2026-01-02T00-00Z"), inventory.ID("b/inv/2026-01-01T00-00Z")
+	c1, d1 := inventory.ID("c/inv/2026-01-01T00-00Z"), inventory.ID("d/inv/2026-01-01T00-00Z")
+	gate, tracker, size := budgetedRuns(t, mgr, ok, []inventory.ID{a1, a2, b1}, c1, d1)
+	opts := inventory.GatedLoadOptions{EstimateBytes: size}
+	var second error
+	if err := gate.Load(ctx, c1, func(context.Context, inventory.Info) (string, error) {
+		if got, _ := mgr.Get(a1); got.State != inventory.StateLoaded {
+			t.Errorf("%s is %s while its replacement builds, want loaded", a1, got.State)
+		}
+		second = gate.Load(ctx, d1, ok, opts)
+
+		return dir, nil
+	}, opts); err != nil {
+		t.Fatalf("load %s: %v", c1, err)
+	}
+	if _, refused := errors.AsType[*loadcontrol.BudgetRefusedError](second); !refused {
+		t.Errorf("load %s = %v, want a refusal: only %s could go, for %s", d1, second, a1, c1)
+	}
+	for id, want := range map[inventory.ID]inventory.State{a1: inventory.StateNotLoaded, a2: inventory.StateLoaded, b1: inventory.StateLoaded, c1: inventory.StateLoaded} {
+		if got, _ := mgr.Get(id); got.State != want {
+			t.Errorf("%s state = %s, want %s", id, got.State, want)
+		}
+	}
+	if over := tracker.Over(); over != 0 {
+		t.Errorf("%d bytes over the cap", over)
+	}
+}
+
+// A manual load still makes room before it builds.
+func TestGate_Load_ManualLoadEvictsBeforeBuilding(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	defer mgr.Close()
+	dir := buildIndexDir(t)
+	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+	a1, c1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("c/inv/2026-01-01T00-00Z")
+	gate, _, size := budgetedRuns(t, mgr, ok, []inventory.ID{a1}, c1)
+	if err := gate.Load(t.Context(), c1, func(context.Context, inventory.Info) (string, error) {
+		if got, _ := mgr.Get(a1); got.State != inventory.StateNotLoaded {
+			t.Errorf("%s is %s during the build, want not_loaded", a1, got.State)
+		}
+
+		return dir, nil
+	}, inventory.GatedLoadOptions{EstimateBytes: size, Pin: true}); err != nil {
+		t.Fatal(err)
 	}
 }

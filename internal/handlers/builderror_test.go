@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eunmann/s3-inv-db/internal/budget"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 )
 
@@ -51,6 +52,16 @@ func TestSummarizeBuildError(t *testing.T) {
 			name: "disk budget refused",
 			raw:  "gated load b/i/r: load refused by disk-budget planner: need 1048576 bytes but only 0 available even after evicting every auto-loaded run; raise --max-index-disk",
 			want: "Not enough room in the index disk budget. Unload a run, or raise --max-index-disk.",
+		},
+		{
+			name: "disk budget held by its own newer run",
+			raw:  "gated load b/i/r: load refused by disk-budget planner: need 10 bytes but only 0 available, and " + budget.KeptOwnReason + "; unload a run or raise --max-index-disk",
+			want: "Not enough room in the index disk budget, and auto-load does not unload a newer run of the same configuration. Unload a run, or raise --max-index-disk.",
+		},
+		{
+			name: "disk budget held by others' newest runs",
+			raw:  "gated load b/i/r: load refused by disk-budget planner: need 10 bytes but only 0 available, and " + budget.KeptOtherReason + "; unload a run or raise --max-index-disk",
+			want: "Not enough room in the index disk budget, and auto-load does not unload another configuration's newest run. Unload a run, or raise --max-index-disk.",
 		},
 		{
 			name: "disk full",

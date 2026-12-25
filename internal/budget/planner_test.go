@@ -276,12 +276,14 @@ func TestPlanner_AutoLoadKeepsOthersNewest(t *testing.T) {
 		all    []inventory.Info
 		manual bool
 		evict  inventory.ID // "" for a refusal
+		reason string
 	}{
-		{"other's newest", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-01T00-00Z")}, false, ""},
-		{"other's newest, by hand", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-01T00-00Z")}, true, "a/i/2026-01-01T00-00Z"},
-		{"other's older", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-02T00-00Z"), run("a/i/2026-01-01T00-00Z")}, false, "a/i/2026-01-01T00-00Z"},
-		{"other's older, for a second run", "b/i/2026-01-04T00-00Z", []inventory.Info{run("a/i/2026-01-02T00-00Z"), run("a/i/2026-01-01T00-00Z"), run("b/i/2026-01-05T00-00Z")}, false, ""},
-		{"own older", "b/i/2026-01-05T00-00Z", []inventory.Info{run("b/i/2026-01-04T00-00Z"), run("a/i/2026-01-01T00-00Z")}, false, "b/i/2026-01-04T00-00Z"},
+		{"other's newest", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-01T00-00Z")}, false, "", budget.KeptOtherReason},
+		{"other's newest, by hand", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-01T00-00Z")}, true, "a/i/2026-01-01T00-00Z", ""},
+		{"other's older", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-02T00-00Z"), run("a/i/2026-01-01T00-00Z")}, false, "a/i/2026-01-01T00-00Z", ""},
+		{"other's older, for a second run", "b/i/2026-01-04T00-00Z", []inventory.Info{run("a/i/2026-01-02T00-00Z"), run("a/i/2026-01-01T00-00Z"), run("b/i/2026-01-05T00-00Z")}, false, "", budget.KeptOwnReason},
+		{"own newer", "b/i/2026-01-04T00-00Z", []inventory.Info{run("b/i/2026-01-05T00-00Z")}, false, "", budget.KeptOwnReason},
+		{"own older", "b/i/2026-01-05T00-00Z", []inventory.Info{run("b/i/2026-01-04T00-00Z"), run("a/i/2026-01-01T00-00Z")}, false, "b/i/2026-01-04T00-00Z", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -289,7 +291,7 @@ func TestPlanner_AutoLoadKeepsOthersNewest(t *testing.T) {
 			tr := budget.New(size, 0, fixedUsed(size))
 			plan, err := budget.NewPlanner(tr, inventory.Policies{}).Plan(budget.Input{Target: tt.target, All: tt.all, EstimateBytes: 100, Auto: !tt.manual, Pinned: tt.manual})
 			if tt.evict == "" {
-				if _, refused := errors.AsType[*budget.PlannerRefusedError](err); !refused || !strings.Contains(plan.Refusal, budget.KeptRunsReason) {
+				if _, refused := errors.AsType[*budget.PlannerRefusedError](err); !refused || !strings.Contains(plan.Refusal, tt.reason) {
 					t.Errorf("err = %v, refusal %q; want a refusal saying why", err, plan.Refusal)
 				}
 

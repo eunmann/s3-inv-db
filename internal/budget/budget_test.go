@@ -12,14 +12,14 @@ import (
 
 // fixedUsed reports a constant number of loaded bytes.
 func fixedUsed(n uint64) budget.UsedFunc {
-	return func(map[inventory.ID]uint64) uint64 { return n }
+	return func(map[inventory.ID]bool) uint64 { return n }
 }
 
 // Used and Available follow the used function on every call: there is no
 // cached counter to drift when indexes load, unload or get evicted.
 func TestTracker_UsedFollowsSource(t *testing.T) {
 	var loaded uint64 = 200
-	tr := budget.New(1000, 0, func(map[inventory.ID]uint64) uint64 { return loaded })
+	tr := budget.New(1000, 0, func(map[inventory.ID]bool) uint64 { return loaded })
 	if got := tr.Available(); got != 800 {
 		t.Fatalf("Available = %d, want 800", got)
 	}
@@ -33,7 +33,7 @@ func TestTracker_UsedFollowsSource(t *testing.T) {
 // headroom, and nothing without a cap.
 func TestTracker_Over(t *testing.T) {
 	var loaded uint64 = 500
-	tr := budget.New(1000, 300, func(map[inventory.ID]uint64) uint64 { return loaded })
+	tr := budget.New(1000, 300, func(map[inventory.ID]bool) uint64 { return loaded })
 	if err := tr.Reserve("load", "src/inv/run", 150); err != nil {
 		t.Fatal(err)
 	}
@@ -118,25 +118,41 @@ func TestTracker_ReleaseUnknownTokenIsNoOp(t *testing.T) {
 	}
 }
 
-// A run loaded but not yet settled counts once, at the larger of its
-// reservation and its index.
+// A run loaded but not yet settled counts at its reservation, even one
+// of nothing.
 func TestTracker_CountsARunBeingSettledOnce(t *testing.T) {
 	const run, size = inventory.ID("src/inv/run"), 100
-	for _, tc := range []struct{ reserve, available uint64 }{{120, 880}, {80, 900}} {
+	for _, reserve := range []uint64{120, 80, 0} {
 		var indexBytes uint64
-		tr := budget.New(1000, 0, func(reserved map[inventory.ID]uint64) uint64 {
-			return indexBytes - min(indexBytes, reserved[run])
+		tr := budget.New(1000, 0, func(except map[inventory.ID]bool) uint64 {
+			if except[run] {
+				return 0
+			}
+
+			return indexBytes
 		})
-		if err := tr.Reserve("load", run, tc.reserve); err != nil {
+		if err := tr.Reserve("load", run, reserve); err != nil {
 			t.Fatal(err)
 		}
 		indexBytes = size
-		if got := tr.Available(); got != tc.available {
-			t.Errorf("reserved %d, loaded at %d: Available = %d, want %d", tc.reserve, size, got, tc.available)
+		if got := tr.Available(); got != 1000-reserve {
+			t.Errorf("reserved %d, loaded at %d: Available = %d, want %d", reserve, size, got, 1000-reserve)
 		}
 		tr.Release("load")
 		if got := tr.Available(); got != 1000-size {
 			t.Errorf("after Release: Available = %d, want %d", got, 1000-size)
+		}
+	}
+}
+
+// Short counts the headroom, Over doesn't.
+func TestTracker_Short(t *testing.T) {
+	for _, tc := range []struct{ capBytes, used, short, over uint64 }{
+		{1000, 700, 0, 0}, {1000, 850, 50, 0}, {1000, 1100, 300, 100}, {0, 500, 0, 0},
+	} {
+		tr := budget.New(tc.capBytes, 200, fixedUsed(tc.used))
+		if short, over := tr.Short(), tr.Over(); short != tc.short || over != tc.over {
+			t.Errorf("cap %d, used %d: Short = %d, Over = %d; want %d, %d", tc.capBytes, tc.used, short, over, tc.short, tc.over)
 		}
 	}
 }

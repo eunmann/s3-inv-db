@@ -24,16 +24,19 @@ func (e *PlannerRefusedError) Error() string {
 	return "disk-budget planner refused: " + e.Plan.Refusal
 }
 
-// KeptRunsReason is in the refusal of an auto-load that could only fit by
-// unloading runs auto-load keeps.
-const KeptRunsReason = "auto-load does not unload the newest run of another configuration"
+// Why an auto-load that could only fit by unloading runs auto-load keeps
+// is refused: one is in the refusal.
+const (
+	KeptOtherReason = "auto-load does not unload the newest run of another configuration"
+	KeptOwnReason   = "auto-load does not unload a newer run of the same configuration"
+)
 
 // Plan is the eviction plan for a pending load.
 type Plan struct {
 	Refusal string
-	// Evict comes out before the build: the disk the load needs. Runs
-	// past the configuration's retention go first, since they leave
-	// anyway, then the least recently used.
+	// Evict is what must come out for the disk the load needs. Runs past
+	// the configuration's retention go first, since they leave anyway,
+	// then the least recently used.
 	Evict []inventory.ID
 	// AfterLoad is what the load is expected to retire once it succeeds:
 	// runs past the configuration's retention whose disk the build doesn't
@@ -80,6 +83,14 @@ type Input struct {
 	Retiring map[inventory.ID]bool
 	// InFlight marks the runs of other loads not yet settled.
 	InFlight map[inventory.ID]bool
+	// Claimed marks the runs other loads evict once built. They free
+	// nothing for this one.
+	Claimed map[inventory.ID]bool
+}
+
+// spokenFor reports whether evicting id would free nothing now.
+func (in *Input) spokenFor(id inventory.ID) bool {
+	return in.InFlight[id] || in.Claimed[id]
 }
 
 // Plan computes the eviction plan for in.
@@ -104,7 +115,7 @@ func (p *Planner) Plan(in Input) (Plan, error) {
 	var retire []inventory.Info
 	if !in.Pinned {
 		retire = pastRetention(in.All, in.Target, retention)
-		retire = slices.DeleteFunc(retire, func(info inventory.Info) bool { return in.InFlight[info.ID] })
+		retire = slices.DeleteFunc(retire, func(info inventory.Info) bool { return in.spokenFor(info.ID) })
 		for i := range retire {
 			candidates = drop(candidates, retire[i].ID)
 		}
@@ -140,10 +151,10 @@ func (p *Planner) Plan(in Input) (Plan, error) {
 	if need > 0 {
 		// Couldn't make enough room out of evictable runs.
 		switch {
-		case pool.kept:
+		case pool.kept != "":
 			plan.Refusal = fmt.Sprintf(
 				"need %d bytes but only %d available, and %s; unload a run or raise --max-index-disk",
-				in.EstimateBytes, p.tracker.Available()+plan.FreedBytes, KeptRunsReason)
+				in.EstimateBytes, p.tracker.Available()+plan.FreedBytes, pool.kept)
 		case pool.pinned:
 			plan.Refusal = fmt.Sprintf(
 				"need %d bytes after planned evictions but every remaining run was loaded by hand; unload one or raise --max-index-disk",
@@ -178,8 +189,8 @@ func (p *Planner) Retire(target inventory.ID, all []inventory.Info) []inventory.
 // planPool is what a load may evict, and why some runs are not in it.
 type planPool struct {
 	eligible []inventory.Info
-	pinned   bool // a pinned run, or one of unknown size, is held back
-	kept     bool // a run an auto-load may not evict is held back
+	pinned   bool   // a pinned run, or one of unknown size, is held back
+	kept     string // why a run an auto-load may not evict is held back, or ""
 }
 
 func (p *Planner) candidates(in Input) planPool {
@@ -191,9 +202,7 @@ func (p *Planner) candidates(in Input) planPool {
 		if info.ID == in.Target {
 			continue
 		}
-		// A loaded run still in flight has its bytes reserved: evicting it
-		// frees nothing until its load settles.
-		if info.State != inventory.StateLoaded || in.InFlight[info.ID] {
+		if info.State != inventory.StateLoaded || in.spokenFor(info.ID) {
 			continue
 		}
 		if info.Pinned {
@@ -208,7 +217,10 @@ func (p *Planner) candidates(in Input) planPool {
 			continue
 		}
 		if in.Auto && !autoMayEvict(in.Target, info.ID, isNewest, newest) {
-			pool.kept = true
+			pool.kept = KeptOtherReason
+			if !isNewest {
+				pool.kept = KeptOwnReason
+			}
 
 			continue
 		}

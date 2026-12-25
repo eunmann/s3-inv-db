@@ -692,15 +692,15 @@ func (c *Catalog) Get(id ID) (Info, bool) {
 
 // LoadedBytes is the on-disk size of every loaded index: the disk-budget
 // tracker's "used" figure, derived from catalog state on each call so it
-// cannot drift as runs load, unload or get evicted. Bytes reserved for a
-// loaded run are left out of its size.
-func (c *Catalog) LoadedBytes(reserved map[ID]uint64) uint64 {
+// cannot drift as runs load, unload or get evicted. The runs in
+// except are left out.
+func (c *Catalog) LoadedBytes(except map[ID]bool) uint64 {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	var total uint64
 	for id, inv := range c.inventories {
-		if inv.info.State == StateLoaded {
-			total += inv.info.IndexBytes - min(inv.info.IndexBytes, reserved[id])
+		if inv.info.State == StateLoaded && !except[id] {
+			total += inv.info.IndexBytes
 		}
 	}
 

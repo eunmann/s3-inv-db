@@ -47,7 +47,9 @@ func summarizeBuildError(raw string) string {
 		return "An inventory data file is missing from S3. The inventory may have been deleted or moved."
 	case isAccessDenied(lower):
 		return accessDeniedSummary(raw)
-	case strings.Contains(raw, budget.KeptRunsReason):
+	case strings.Contains(raw, budget.KeptOwnReason):
+		return "Not enough room in the index disk budget, and auto-load does not unload a newer run of the same configuration. Unload a run, or raise --max-index-disk."
+	case strings.Contains(raw, budget.KeptOtherReason):
 		return "Not enough room in the index disk budget, and auto-load does not unload another configuration's newest run. Unload a run, or raise --max-index-disk."
 	case containsAny(lower, "disk-budget", "disk budget"):
 		return "Not enough room in the index disk budget. Unload a run, or raise --max-index-disk."

@@ -45,15 +45,21 @@ type Gate struct {
 	// retiring counts, per run, the in-flight loads that retire it once
 	// they succeed. Guarded by admit.
 	retiring map[inventory.ID]int
-	// inFlight holds the run of each admitted load until it settles or
-	// fails, by reservation token. Guarded by admit.
-	inFlight map[string]inventory.ID
+	// inFlight holds each admitted load until it settles or fails, by
+	// reservation token. Guarded by admit.
+	inFlight map[string]admitted
 	// measured holds the built size of each run retracted for not
 	// fitting, so loading it again reserves that, not the estimate that
 	// fell short, and is refused before it builds. Guarded by measuredMu,
 	// taken after admit.
 	measured   map[inventory.ID]uint64
 	measuredMu sync.Mutex
+}
+
+// admitted is a load being built.
+type admitted struct {
+	run    inventory.ID
+	claims []inventory.ID // what it evicts once built
 }
 
 // New constructs a Gate. The tracker's used bytes must come from the
@@ -64,16 +70,17 @@ func New(manager *inventory.Catalog, tracker *budget.Tracker, planner *budget.Pl
 		tracker:  tracker,
 		planner:  planner,
 		retiring: make(map[inventory.ID]int),
-		inFlight: make(map[string]inventory.ID),
+		inFlight: make(map[string]admitted),
 		measured: make(map[inventory.ID]uint64),
 	}
 }
 
-// Load plans, evicts, reserves, builds, settles at the built size,
-// then retires the runs past retention the load didn't need the disk
-// of. Returns *BudgetRefusedError when the planner refuses, before the
-// build or once the built index proves too big, and opts.Force is
-// false.
+// Load plans, reserves, builds, settles at the built size, then retires
+// the runs past retention the load didn't need the disk of. A pinned
+// load evicts for its disk before it builds; an auto-load only once its
+// index is built, so a run that can't be built never costs a loaded one.
+// Returns *BudgetRefusedError when the planner refuses, before the build
+// or once the built index proves too big, and opts.Force is false.
 func (g *Gate) Load(ctx context.Context, id inventory.ID, build inventory.BuildFunc, opts inventory.GatedLoadOptions) error {
 	plan, token, err := g.admitLoad(ctx, id, opts)
 	if err != nil {
@@ -94,7 +101,7 @@ func (g *Gate) Load(ctx context.Context, id inventory.ID, build inventory.BuildF
 	if loadErr != nil {
 		return fmt.Errorf("load %s: %w", id, loadErr)
 	}
-	if err := g.settle(ctx, id, token, opts); err != nil {
+	if err := g.settle(ctx, id, token, plan, opts); err != nil {
 		return err
 	}
 	// Retention evictions wait for a successful load, so a failed build
@@ -144,9 +151,11 @@ func (g *Gate) setMeasured(id inventory.ID, size uint64) {
 	g.measured[id] = size
 }
 
-// admitLoad plans, evicts what the load needs the disk of, and
-// reserves the estimate, all under one lock. It returns the plan and
-// the reservation token to release after the build.
+// admitLoad plans, evicts what a pinned load needs the disk of, and
+// reserves the estimate, all under one lock. An auto-load claims the runs
+// instead and reserves only what their disk doesn't cover: they count
+// until it evicts them. It returns the plan and the reservation token to
+// release after the build.
 func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.GatedLoadOptions) (budget.Plan, string, error) {
 	g.admit.Lock()
 	defer g.admit.Unlock()
@@ -160,6 +169,7 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 		Auto:          !opts.Pin,
 		Retiring:      g.retiringLocked(),
 		InFlight:      g.inFlightLocked(),
+		Claimed:       g.claimedLocked(),
 	})
 	if refused, ok := errors.AsType[*budget.PlannerRefusedError](err); ok {
 		if !opts.Force {
@@ -169,14 +179,20 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 		return plan, "", fmt.Errorf("plan: %w", err)
 	}
 
-	for _, victim := range plan.Evict {
-		if err := g.evict(ctx, victim); err != nil {
-			return plan, "", err
+	load, reserve := admitted{run: id}, opts.EstimateBytes
+	if opts.Pin {
+		for _, victim := range plan.Evict {
+			if err := g.evict(ctx, victim); err != nil {
+				return plan, "", err
+			}
 		}
+	} else {
+		load.claims = plan.Evict
+		reserve -= min(reserve, plan.FreedBytes)
 	}
 
 	token := fmt.Sprintf("%s-%d", id, tokenCounter.Add(1))
-	if err := g.tracker.Reserve(token, id, opts.EstimateBytes); err != nil {
+	if err := g.tracker.Reserve(token, id, reserve); err != nil {
 		if errors.Is(err, budget.ErrOverBudget) && !opts.Force {
 			return plan, "", &BudgetRefusedError{Plan: plan}
 		}
@@ -188,7 +204,7 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 	for _, victim := range plan.AfterLoad {
 		g.retiring[victim]++
 	}
-	g.inFlight[token] = id
+	g.inFlight[token] = load
 
 	return plan, token, nil
 }
@@ -207,50 +223,100 @@ func (g *Gate) retiringLocked() map[inventory.ID]bool {
 // inFlightLocked returns the runs being built. Caller holds admit.
 func (g *Gate) inFlightLocked() map[inventory.ID]bool {
 	runs := make(map[inventory.ID]bool, len(g.inFlight))
-	for _, id := range g.inFlight {
-		runs[id] = true
+	for _, load := range g.inFlight {
+		runs[load.run] = true
 	}
 
 	return runs
 }
 
+// claimedLocked returns the runs in-flight loads evict once built. Caller
+// holds admit.
+func (g *Gate) claimedLocked() map[inventory.ID]bool {
+	claimed := map[inventory.ID]bool{}
+	for _, load := range g.inFlight {
+		for _, id := range load.claims {
+			claimed[id] = true
+		}
+	}
+
+	return claimed
+}
+
 // settle swaps the load's reservation for its built index, which the
-// catalog now counts at its measured size, and evicts for whatever an
-// estimate that fell short leaves over the cap. An index that can't be
-// made to fit is retracted, unless forced.
-func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, opts inventory.GatedLoadOptions) error {
+// catalog now counts at its measured size, and evicts for the disk it
+// takes: what an auto-load planned to evict, and whatever an estimate
+// that fell short leaves over the cap. An index that can't be made to fit
+// under the cap is retracted, unless forced.
+func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, admission budget.Plan, opts inventory.GatedLoadOptions) error {
 	g.admit.Lock()
 	defer g.admit.Unlock()
 	g.tracker.Release(token)
 	delete(g.inFlight, token)
 	g.setMeasured(id, 0)
 	over := g.tracker.Over()
+	if !opts.Pin && len(admission.Evict) > 0 {
+		info, _ := g.manager.Get(id)
+		// The headroom absorbs what the index outgrew its estimate by.
+		outgrown := info.IndexBytes - min(info.IndexBytes, admission.EstimateBytes)
+		short := g.tracker.Short()
+		if need := max(over, short-min(short, outgrown)); need > over {
+			// Refused, the index may still fit in the headroom.
+			if plan, err := g.planSettled(id, need, opts); err == nil {
+				g.evictSettled(ctx, plan)
+
+				return nil
+			}
+		}
+	}
 	if over == 0 {
 		return nil
 	}
-	// Disk only, as for a pinned load: the run's retention was planned
-	// at admission.
-	plan, err := g.planner.Plan(budget.Input{
-		Target:        id,
-		EstimateBytes: over,
-		All:           g.manager.List(),
-		Pinned:        true,
-		Auto:          !opts.Pin,
-		Retiring:      g.retiringLocked(),
-		InFlight:      g.inFlightLocked(),
-	})
+	plan, err := g.planSettled(id, over, opts)
 	if _, refused := errors.AsType[*budget.PlannerRefusedError](err); refused && !opts.Force {
 		return g.retract(ctx, id, over, plan)
 	} else if err != nil && !refused {
 		return fmt.Errorf("plan: %w", err)
 	}
-	for _, victim := range plan.Evict {
-		if err := g.evict(ctx, victim); err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Stringer("id", victim).Msg("evict for an index over its estimate")
-		}
-	}
+	g.evictSettled(ctx, plan)
 
 	return nil
+}
+
+// planSettled plans the evictions that free need bytes for id's built
+// index: disk only, as its retention was planned at admission, but runs
+// past it go first. Caller holds admit.
+func (g *Gate) planSettled(id inventory.ID, need uint64, opts inventory.GatedLoadOptions) (budget.Plan, error) {
+	all := g.manager.List()
+	retiring := g.retiringLocked()
+	if !opts.Pin {
+		for _, victim := range g.planner.Retire(id, all) {
+			retiring[victim] = true
+		}
+	}
+	plan, err := g.planner.Plan(budget.Input{
+		Target:        id,
+		EstimateBytes: need,
+		All:           all,
+		Pinned:        true,
+		Auto:          !opts.Pin,
+		Retiring:      retiring,
+		InFlight:      g.inFlightLocked(),
+		Claimed:       g.claimedLocked(),
+	})
+	if err != nil {
+		return plan, fmt.Errorf("settle %s: %w", id, err)
+	}
+
+	return plan, nil
+}
+
+func (g *Gate) evictSettled(ctx context.Context, plan budget.Plan) {
+	for _, victim := range plan.Evict {
+		if err := g.evict(ctx, victim); err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).Stringer("id", victim).Msg("evict for a built index")
+		}
+	}
 }
 
 // retract unloads id, whose built index is over the cap by over bytes
