@@ -242,9 +242,9 @@ lifecycle rule does. `two_classes` and `many_classes` spread the objects
 over two storage classes and over every one, so most prefixes hold
 several.
 Unique_dirs (`uploads/<user>/<uuid>/<file>`, a directory per object)
-is in the gate only with `versions=all`; it sizes scratch and index disk for prefix-heavy
-inventories (docs/operations.md). An A/B across a seeder change
-builds different fixtures on each side, so its pipeline numbers are a
+is in the gate only with `versions=all`; it sizes scratch and index
+disk for prefix-heavy inventories (docs/operations.md). An A/B across a
+seeder change builds different fixtures on each side, so its pipeline numbers are a
 new baseline, not a regression signal.
 
 Data structures / query (`bench/suite/query.txt`):
@@ -260,6 +260,8 @@ Data structures / query (`bench/suite/query.txt`):
 - `internal/handlers` `BenchmarkGate*`: one browse or compare API
   request over a prefix with 200k children, sorted by name, size or
   cost (cost prices every child's tier mix).
+- `internal/handlers` `Benchmark(Browse|Compare)LevelPartialHTML`: one
+  HTML level partial, what a click in the UI loads.
 
 Scale (`bench/suite/scale.txt`, `make bench-scale BASE=<ref>`,
 `SCALE_ROUNDS=4` by default, `S3INV_LONG_BENCH=1` set for you):

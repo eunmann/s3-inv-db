@@ -11,3 +11,6 @@
 
 # Browse/compare API over a 200k-child prefix (one request per op).
 - internal/handlers ^BenchmarkGate 2s
+
+# The same pages as HTML: one level partial, what a click in the UI loads.
+- internal/handlers ^Benchmark(Browse|Compare)LevelPartialHTML$ 2s
