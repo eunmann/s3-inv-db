@@ -282,6 +282,7 @@ func TestPlanner_AutoLoadKeepsOthersNewest(t *testing.T) {
 		{"other's newest, by hand", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-01T00-00Z")}, true, "a/i/2026-01-01T00-00Z", ""},
 		{"other's older", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-02T00-00Z"), run("a/i/2026-01-01T00-00Z")}, false, "a/i/2026-01-01T00-00Z", ""},
 		{"other's older, for a second run", "b/i/2026-01-04T00-00Z", []inventory.Info{run("a/i/2026-01-02T00-00Z"), run("a/i/2026-01-01T00-00Z"), run("b/i/2026-01-05T00-00Z")}, false, "", budget.KeptOwnReason},
+		{"other's newest, behind its own pinned", "b/i/2026-01-04T00-00Z", []inventory.Info{loaded("b/i/2026-01-05T00-00Z", 100, now, now, true), run("a/i/2026-01-01T00-00Z")}, false, "", budget.KeptOtherReason},
 		{"own newer", "b/i/2026-01-04T00-00Z", []inventory.Info{run("b/i/2026-01-05T00-00Z")}, false, "", budget.KeptOwnReason},
 		{"own older", "b/i/2026-01-05T00-00Z", []inventory.Info{run("b/i/2026-01-04T00-00Z"), run("a/i/2026-01-01T00-00Z")}, false, "b/i/2026-01-04T00-00Z", ""},
 	}

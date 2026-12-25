@@ -34,7 +34,7 @@ func TestTracker_UsedFollowsSource(t *testing.T) {
 func TestTracker_Over(t *testing.T) {
 	var loaded uint64 = 500
 	tr := budget.New(1000, 300, func(map[inventory.ID]bool) uint64 { return loaded })
-	if err := tr.Reserve("load", "src/inv/run", 150); err != nil {
+	if err := tr.Reserve("load", "src/inv/run", 150, budget.Claim{}); err != nil {
 		t.Fatal(err)
 	}
 	loaded = 800
@@ -52,7 +52,7 @@ func TestTracker_Over(t *testing.T) {
 
 func TestTracker_ReserveRelease(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(0))
-	if err := tr.Reserve("load-1", "src/inv/run", 400); err != nil {
+	if err := tr.Reserve("load-1", "src/inv/run", 400, budget.Claim{}); err != nil {
 		t.Fatalf("Reserve: %v", err)
 	}
 	if got := tr.Reserved(); got != 400 {
@@ -69,7 +69,7 @@ func TestTracker_ReserveRelease(t *testing.T) {
 
 func TestTracker_OverBudget(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(800))
-	if err := tr.Reserve("load-1", "src/inv/run", 300); !errors.Is(err, budget.ErrOverBudget) {
+	if err := tr.Reserve("load-1", "src/inv/run", 300, budget.Claim{}); !errors.Is(err, budget.ErrOverBudget) {
 		t.Errorf("Reserve over budget = %v, want budget.ErrOverBudget", err)
 	}
 }
@@ -79,10 +79,10 @@ func TestTracker_HeadroomShrinksAvailable(t *testing.T) {
 	if got := tr.Available(); got != 800 {
 		t.Errorf("Available with 200 headroom = %d, want 800", got)
 	}
-	if err := tr.Reserve("ok", "src/inv/run", 800); err != nil {
+	if err := tr.Reserve("ok", "src/inv/run", 800, budget.Claim{}); err != nil {
 		t.Errorf("Reserve up to Available should succeed, got %v", err)
 	}
-	if err := tr.Reserve("eats-headroom", "src/inv/run", 1); !errors.Is(err, budget.ErrOverBudget) {
+	if err := tr.Reserve("eats-headroom", "src/inv/run", 1, budget.Claim{}); !errors.Is(err, budget.ErrOverBudget) {
 		t.Errorf("Reserve past headroom must fail, got %v", err)
 	}
 }
@@ -91,7 +91,7 @@ func TestTracker_ZeroCapPassesThrough(t *testing.T) {
 	// No --max-index-disk: the tracker becomes a no-op so manual
 	// loads aren't blocked by an unconfigured budget.
 	tr := budget.New(0, 0, fixedUsed(0))
-	if err := tr.Reserve("anything", "src/inv/run", 1); err != nil {
+	if err := tr.Reserve("anything", "src/inv/run", 1, budget.Claim{}); err != nil {
 		t.Errorf("Zero-cap tracker should pass reservations through, got %v", err)
 	}
 	tr.Release("anything")
@@ -102,10 +102,10 @@ func TestTracker_ZeroCapPassesThrough(t *testing.T) {
 
 func TestTracker_DuplicateReservationErrors(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(0))
-	if err := tr.Reserve("dup", "src/inv/run", 100); err != nil {
+	if err := tr.Reserve("dup", "src/inv/run", 100, budget.Claim{}); err != nil {
 		t.Fatalf("first Reserve: %v", err)
 	}
-	if err := tr.Reserve("dup", "src/inv/run", 100); err == nil {
+	if err := tr.Reserve("dup", "src/inv/run", 100, budget.Claim{}); err == nil {
 		t.Error("duplicate Reserve must error")
 	}
 }
@@ -131,7 +131,7 @@ func TestTracker_CountsARunBeingSettledOnce(t *testing.T) {
 
 			return indexBytes
 		})
-		if err := tr.Reserve("load", run, reserve); err != nil {
+		if err := tr.Reserve("load", run, reserve, budget.Claim{}); err != nil {
 			t.Fatal(err)
 		}
 		indexBytes = size
@@ -153,6 +153,37 @@ func TestTracker_Short(t *testing.T) {
 		tr := budget.New(tc.capBytes, 200, fixedUsed(tc.used))
 		if short, over := tr.Short(), tr.Over(); short != tc.short || over != tc.over {
 			t.Errorf("cap %d, used %d: Short = %d, Over = %d; want %d, %d", tc.capBytes, tc.used, short, over, tc.short, tc.over)
+		}
+	}
+}
+
+// A claimed run's disk stays the claimer's when the run goes early, and
+// what it leaves over is no one else's.
+func TestTracker_ReserveClaim(t *testing.T) {
+	const victim = inventory.ID("src/inv/old")
+	for _, tc := range []struct{ bytes, available uint64 }{{150, 50}, {40, 100}} {
+		held := map[inventory.ID]uint64{victim: 100, "src/inv/other": 800}
+		tr := budget.New(1000, 0, func(except map[inventory.ID]bool) uint64 {
+			var used uint64
+			for id, n := range held {
+				if !except[id] {
+					used += n
+				}
+			}
+
+			return used
+		})
+		if err := tr.Reserve("big", "src/inv/new", 201, budget.Claim{Runs: []inventory.ID{victim}, Bytes: 100}); !errors.Is(err, budget.ErrOverBudget) {
+			t.Fatalf("Reserve past the claim = %v, want ErrOverBudget", err)
+		}
+		if err := tr.Reserve("load", "src/inv/new", tc.bytes, budget.Claim{Runs: []inventory.ID{victim}, Bytes: 100}); err != nil {
+			t.Fatal(err)
+		}
+		for _, when := range []string{"held", "gone"} {
+			if got := tr.Available(); got != tc.available {
+				t.Errorf("reserved %d, victim %s: Available = %d, want %d", tc.bytes, when, got, tc.available)
+			}
+			delete(held, victim)
 		}
 	}
 }

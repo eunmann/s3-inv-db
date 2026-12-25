@@ -900,8 +900,8 @@ func TestGate_Load_OlderRunDoesNotEvictOthersWhileItsNewestBuilds(t *testing.T) 
 }
 
 // budgetedRuns loads the given runs with no budget, then returns a gate
-// whose cap holds just them, and the size of one.
-func budgetedRuns(t *testing.T, mgr *inventory.Catalog, ok inventory.BuildFunc, loaded []inventory.ID, others ...inventory.ID) (*loadcontrol.Gate, *budget.Tracker, uint64) {
+// whose cap holds just them beside headroom more, and the size of one.
+func budgetedRuns(t *testing.T, mgr *inventory.Catalog, ok inventory.BuildFunc, headroom uint64, loaded []inventory.ID, others ...inventory.ID) (*loadcontrol.Gate, *budget.Tracker, uint64) {
 	t.Helper()
 	mgr.SetIndexRemover(func(inventory.ID) error { return nil })
 	setup := budget.New(0, 0, mgr.LoadedBytes)
@@ -917,7 +917,8 @@ func budgetedRuns(t *testing.T, mgr *inventory.Catalog, ok inventory.BuildFunc, 
 		}
 	}
 	info, _ := mgr.Get(loaded[0])
-	tracker := budget.New(uint64(len(loaded))*info.IndexBytes, 0, mgr.LoadedBytes)
+	n := uint64(len(loaded))
+	tracker := budget.New((n+headroom)*info.IndexBytes, headroom*info.IndexBytes, mgr.LoadedBytes)
 
 	return loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, inventory.Policies{})), tracker, info.IndexBytes
 }
@@ -932,7 +933,7 @@ func TestGate_Load_OverlappingAutoLoadsReplaceDifferentRuns(t *testing.T) {
 	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
 	a1, a2, b1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("a/inv/2026-01-02T00-00Z"), inventory.ID("b/inv/2026-01-01T00-00Z")
 	c1, d1 := inventory.ID("c/inv/2026-01-01T00-00Z"), inventory.ID("d/inv/2026-01-01T00-00Z")
-	gate, tracker, size := budgetedRuns(t, mgr, ok, []inventory.ID{a1, a2, b1}, c1, d1)
+	gate, tracker, size := budgetedRuns(t, mgr, ok, 0, []inventory.ID{a1, a2, b1}, c1, d1)
 	opts := inventory.GatedLoadOptions{EstimateBytes: size}
 	var second error
 	if err := gate.Load(ctx, c1, func(context.Context, inventory.Info) (string, error) {
@@ -965,7 +966,7 @@ func TestGate_Load_ManualLoadEvictsBeforeBuilding(t *testing.T) {
 	dir := buildIndexDir(t)
 	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
 	a1, c1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("c/inv/2026-01-01T00-00Z")
-	gate, _, size := budgetedRuns(t, mgr, ok, []inventory.ID{a1}, c1)
+	gate, _, size := budgetedRuns(t, mgr, ok, 0, []inventory.ID{a1}, c1)
 	if err := gate.Load(t.Context(), c1, func(context.Context, inventory.Info) (string, error) {
 		if got, _ := mgr.Get(a1); got.State != inventory.StateNotLoaded {
 			t.Errorf("%s is %s during the build, want not_loaded", a1, got.State)
@@ -974,5 +975,111 @@ func TestGate_Load_ManualLoadEvictsBeforeBuilding(t *testing.T) {
 		return dir, nil
 	}, inventory.GatedLoadOptions{EstimateBytes: size, Pin: true}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The headroom isn't there to be filled: an auto-load that fits in it
+// still evicts what it planned to, and only what an index outgrew its
+// estimate by stays in it.
+func TestGate_Load_AutoLoadKeepsTheHeadroomFree(t *testing.T) {
+	a1, a2, c1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("a/inv/2026-01-02T00-00Z"), inventory.ID("c/inv/2026-01-01T00-00Z")
+	for _, tc := range []struct {
+		name   string
+		shrink uint64 // the estimate falls short of the index by this
+	}{{"estimate right", 0}, {"index over its estimate", 10}} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := inventory.NewCatalog(nil)
+			defer mgr.Close()
+			dir := buildIndexDir(t)
+			ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+			// Two runs of a fill the cap up to a headroom of one index.
+			gate, _, size := budgetedRuns(t, mgr, ok, 1, []inventory.ID{a1, a2}, c1)
+			if err := gate.Load(t.Context(), c1, ok, inventory.GatedLoadOptions{EstimateBytes: size - tc.shrink}); err != nil {
+				t.Fatal(err)
+			}
+			for id, want := range map[inventory.ID]inventory.State{a1: inventory.StateNotLoaded, a2: inventory.StateLoaded, c1: inventory.StateLoaded} {
+				if got, _ := mgr.Get(id); got.State != want {
+					t.Errorf("%s state = %s, want %s", id, got.State, want)
+				}
+			}
+		})
+	}
+}
+
+// The runs an auto-load planned to evict were loaded by hand while it
+// built: its index stays, in the headroom.
+func TestGate_Load_AutoLoadFallsBackToTheHeadroom(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	defer mgr.Close()
+	dir := buildIndexDir(t)
+	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+	a1, a2, c1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("a/inv/2026-01-02T00-00Z"), inventory.ID("c/inv/2026-01-01T00-00Z")
+	gate, tracker, size := budgetedRuns(t, mgr, ok, 1, []inventory.ID{a1, a2}, c1)
+	if err := gate.Load(t.Context(), c1, func(ctx context.Context, _ inventory.Info) (string, error) {
+		return dir, reloadByHand(ctx, mgr, a1, dir)
+	}, inventory.GatedLoadOptions{EstimateBytes: size}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []inventory.ID{a1, a2, c1} {
+		if got, _ := mgr.Get(id); got.State != inventory.StateLoaded {
+			t.Errorf("%s state = %s, want loaded", id, got.State)
+		}
+	}
+	if over := tracker.Over(); over != 0 {
+		t.Errorf("%d bytes over the cap", over)
+	}
+}
+
+// The disk an auto-load claimed stays its own when the claimed run goes
+// before it is built, and Fit says what a load by hand is then told.
+func TestGate_Load_ClaimedDiskIsNotGivenAway(t *testing.T) {
+	ctx := t.Context()
+	mgr := inventory.NewCatalog(nil)
+	defer mgr.Close()
+	dir := buildIndexDir(t)
+	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+	a1, a2, c1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("a/inv/2026-01-02T00-00Z"), inventory.ID("c/inv/2026-01-01T00-00Z")
+	gate, _, size := budgetedRuns(t, mgr, ok, 0, []inventory.ID{a1}, a2, c1)
+	if err := gate.Load(ctx, a2, func(context.Context, inventory.Info) (string, error) {
+		if fit, err := gate.Fit(c1, size); err != nil || fit.Fits {
+			t.Errorf("fit while the only run is claimed = %+v, %v; want a refusal", fit, err)
+		}
+		if err := mgr.Unload(ctx, a1); err != nil {
+			t.Error(err)
+		}
+		err := gate.Load(ctx, c1, ok, inventory.GatedLoadOptions{EstimateBytes: size, Pin: true})
+		if _, refused := errors.AsType[*loadcontrol.BudgetRefusedError](err); !refused {
+			t.Errorf("load %s = %v, want a refusal", c1, err)
+		}
+
+		return dir, nil
+	}, inventory.GatedLoadOptions{EstimateBytes: size}); err != nil {
+		t.Fatalf("load %s: %v", a2, err)
+	}
+}
+
+// With the headroom in use, a load by hand is refused before it evicts
+// anything unless evicting makes enough room.
+func TestGate_Load_ManualLoadCountsHeadroomInUse(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	defer mgr.Close()
+	dir := buildIndexDir(t)
+	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+	a1, b1, c1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("b/inv/2026-01-01T00-00Z"), inventory.ID("c/inv/2026-01-01T00-00Z")
+	_, _, size := budgetedRuns(t, mgr, ok, 0, []inventory.ID{a1, b1}, c1)
+	if err := reloadByHand(t.Context(), mgr, b1, dir); err != nil {
+		t.Fatal(err)
+	}
+	tracker := budget.New(2*size, size/2, mgr.LoadedBytes)
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, inventory.Policies{}))
+	if fit, err := gate.Fit(c1, size); err != nil || fit.Fits || fit.FreeBytes != 2*size-size/2-size {
+		t.Errorf("fit = %+v, %v; want a refusal with what a would leave free", fit, err)
+	}
+	err := gate.Load(t.Context(), c1, ok, inventory.GatedLoadOptions{EstimateBytes: size, Pin: true})
+	if refused, isRefusal := errors.AsType[*loadcontrol.BudgetRefusedError](err); !isRefusal || refused.Plan.Refusal == "" {
+		t.Errorf("load = %v, want a refusal with its reason", err)
+	}
+	if got, _ := mgr.Get(a1); got.State != inventory.StateLoaded {
+		t.Errorf("%s state = %s, want loaded: nothing is evicted for a refused load", a1, got.State)
 	}
 }

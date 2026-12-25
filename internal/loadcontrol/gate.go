@@ -123,8 +123,17 @@ func (g *Gate) Load(ctx context.Context, id inventory.ID, build inventory.BuildF
 // would be admitted now.
 func (g *Gate) Fit(id inventory.ID, estimate uint64) (inventory.LoadFit, error) {
 	estimate = max(estimate, g.measuredSize(id))
-	plan, err := g.planner.Plan(budget.Input{Target: id, EstimateBytes: estimate, All: g.manager.List(), Pinned: true})
-	fit := inventory.LoadFit{NeedBytes: estimate, FreeBytes: g.tracker.Available() + plan.FreedBytes, Fits: plan.Fits()}
+	g.admit.Lock()
+	defer g.admit.Unlock()
+	plan, err := g.planner.Plan(budget.Input{
+		Target:        id,
+		EstimateBytes: estimate,
+		All:           g.manager.List(),
+		Pinned:        true,
+		InFlight:      g.inFlightLocked(),
+		Claimed:       g.claimedLocked(),
+	})
+	fit := inventory.LoadFit{NeedBytes: estimate, FreeBytes: plan.FreeBytes, Fits: plan.Fits()}
 	if _, refused := errors.AsType[*budget.PlannerRefusedError](err); err != nil && !refused {
 		return fit, fmt.Errorf("plan: %w", err)
 	}
@@ -153,9 +162,8 @@ func (g *Gate) setMeasured(id inventory.ID, size uint64) {
 
 // admitLoad plans, evicts what a pinned load needs the disk of, and
 // reserves the estimate, all under one lock. An auto-load claims the runs
-// instead and reserves only what their disk doesn't cover: they count
-// until it evicts them. It returns the plan and the reservation token to
-// release after the build.
+// instead. It returns the plan and the reservation token to release after
+// the build.
 func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.GatedLoadOptions) (budget.Plan, string, error) {
 	g.admit.Lock()
 	defer g.admit.Unlock()
@@ -179,7 +187,8 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 		return plan, "", fmt.Errorf("plan: %w", err)
 	}
 
-	load, reserve := admitted{run: id}, opts.EstimateBytes
+	load := admitted{run: id}
+	var claim budget.Claim
 	if opts.Pin {
 		for _, victim := range plan.Evict {
 			if err := g.evict(ctx, victim); err != nil {
@@ -188,11 +197,11 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 		}
 	} else {
 		load.claims = plan.Evict
-		reserve -= min(reserve, plan.FreedBytes)
+		claim = budget.Claim{Runs: plan.Evict, Bytes: plan.FreedBytes}
 	}
 
 	token := fmt.Sprintf("%s-%d", id, tokenCounter.Add(1))
-	if err := g.tracker.Reserve(token, id, reserve); err != nil {
+	if err := g.tracker.Reserve(token, id, opts.EstimateBytes, claim); err != nil {
 		if errors.Is(err, budget.ErrOverBudget) && !opts.Force {
 			return plan, "", &BudgetRefusedError{Plan: plan}
 		}
@@ -299,6 +308,7 @@ func (g *Gate) planSettled(id inventory.ID, need uint64, opts inventory.GatedLoa
 		EstimateBytes: need,
 		All:           all,
 		Pinned:        true,
+		Settling:      true,
 		Auto:          !opts.Pin,
 		Retiring:      retiring,
 		InFlight:      g.inFlightLocked(),
