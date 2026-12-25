@@ -41,7 +41,7 @@ flowchart LR
    holding its totals and its one tier, its last segment, its
    hash-table slot and the spill's scratch, plus, for the 5% of
    prefixes with objects in more than one storage class, 48 bytes for
-   two classes and up to about 80 per class for more. A class's
+   two classes and up to about 55 per class for more. A class's
    noncurrent versions are a second count and byte total beside its own.
 3. **Spill.** An aggregator walks its prefixes in order and writes them
    to a zstd-compressed run file when any of these holds: the

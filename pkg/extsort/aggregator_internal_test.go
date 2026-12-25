@@ -94,7 +94,8 @@ func TestAggregatorEstimateCountsEachPrefix(t *testing.T) {
 	want += 2 * class
 	check("second class", want)
 	agg.AddObject("top3", 1, tiers.DeepArchive)
-	want += 4 * class
+	// A block of three; the one of two is free.
+	want += 3 * class
 	check("third class", want)
 
 	agg.StartSegment()
@@ -105,8 +106,9 @@ func TestAggregatorEstimateCountsEachPrefix(t *testing.T) {
 
 	agg.AddObject("a/a/x", 1, tiers.Standard)
 	// Mapping merges the three into the main tree's: the root takes a
-	// fourth class, "a/" and "a/b/" a block each. Then "a/a/" is new.
-	want += 2*2*class + node + (h + 2)
+	// block of four, "a/" and "a/b/" one of two each, the first of them
+	// the root's old one. Then "a/a/" is new.
+	want += (4+2)*class + node + (h + 2)
 	check("mapped segment", want)
 	if got := agg.PrefixCount(); got != 5 {
 		t.Errorf("PrefixCount = %d, want 5", got)
@@ -375,6 +377,40 @@ func TestAggregatorBytesPerPrefix(t *testing.T) {
 		{"mixed tiers, 2-3 objects per directory", mixed},
 	} {
 		checkEstimateTracksHeap(t, c.name, c.objs)
+	}
+}
+
+// TestAggregatorReusesOutgrownBlocks: prefixes that take many classes one
+// by one use the blocks others outgrew, again after a spill, and hold what was
+// added.
+func TestAggregatorReusesOutgrownBlocks(t *testing.T) {
+	const dirs, classes = 500, 9
+	rng := rand.New(rand.NewPCG(9, 9))
+	agg := NewAggregator(0, 0)
+	for range 2 {
+		objs := make([]estimateObject, 0, dirs*classes*2)
+		for i := range cap(objs) {
+			objs = append(objs, estimateObject{key: fmt.Sprintf("d%03d/x", i%dirs), size: uint64(i), tier: tiers.ID(i / dirs % classes)})
+		}
+		rng.Shuffle(len(objs), func(i, j int) { objs[i], objs[j] = objs[j], objs[i] })
+		for _, o := range objs {
+			agg.AddObject(o.key, o.size, o.tier)
+		}
+		checkAggregatorAccounting(t, agg)
+		if held := (dirs + 1) * classes; agg.blocksUsed > held*5/2 {
+			t.Errorf("%d block entries for %d classes held", agg.blocksUsed, held)
+		}
+		rows := agg.Drain()
+		if len(rows) != dirs+1 {
+			t.Fatalf("%d rows, want %d", len(rows), dirs+1)
+		}
+		for _, r := range rows[1:] {
+			for id := range tiers.ID(classes) {
+				if count, _ := r.Tier(id); count != 2 {
+					t.Fatalf("%q holds %d objects of class %d, want 2", r.Prefix, count, id)
+				}
+			}
+		}
 	}
 }
 
