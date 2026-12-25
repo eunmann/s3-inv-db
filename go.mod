@@ -13,7 +13,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.2
 	// Held at v0.5: v0.6 queues each download's writes in up to 112 buffers
 	// of 8 MiB (TestDownloadToReader_MemoryIsBounded).
-	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.1
+	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.15
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
 	github.com/chromedp/cdproto v0.162.4
 	github.com/chromedp/chromedp v0.24.8

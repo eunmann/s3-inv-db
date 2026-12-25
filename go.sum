@@ -20,8 +20,8 @@ github.com/aws/aws-sdk-go-v2/credentials v1.22.2 h1:UlcYB+/AwazPm4zOwD2kedrXbQbD
 github.com/aws/aws-sdk-go-v2/credentials v1.22.2/go.mod h1:89m7HVKwlEL1YhF3BYr+1bM13ebx/hCLJhD25U7gTGY=
 github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.16 h1:M1gO03xPm7Z4wgpFEO9gPcAuCLrCtWFQtJw+92y9AO4=
 github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.16/go.mod h1:eNmWP5ICifC4D3pKjTETGuBLnC30+8dNbvGUvTDihus=
-github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.1 h1:CFZKZOJ6wpWVbbGJMci7Km4je6FK6BoUS7YB4QdHm0I=
-github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.1/go.mod h1:OlPj5gel8LM22b01hP/i8gSr/gS7TFbcHFX0P+Yo3T4=
+github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.15 h1:3MCNsEG24onTwi6v9CgJvwxrE9oCkwtwgFY+TWjGdxE=
+github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.15/go.mod h1:SRODStAL9X0YCuEaz8Ct44HzNwvC3d6+ghNsWDYall8=
 github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.19 h1:0h578JRG5NDQyPnrjh+PcoNdRIL98WyQFT7EJvSMM3o=
 github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.19/go.mod h1:XINjT1iAu96/uiMtXIYo3RnkySkKcRXx5TVAozZLstc=
 github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.19 h1:FUzXHjsc4tzvrPRCoYFqTnZXR2eYw+LCRU5V9SjWGls=
@@ -56,6 +56,8 @@ github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
+github.com/eunmann/s3-inv-db/client v0.3.1 h1:cdh3THJH/aV5jYyS4Gbe8ixuVkzSFwfZraDZ8LKVIm8=
+github.com/eunmann/s3-inv-db/client v0.3.1/go.mod h1:URtEMQpPEkINmmJzYwwfQHN29bx255k9yzSLMWY+dDs=
 github.com/go-chi/chi/v5 v5.5.0 h1:xdKQ1dJmVJsmgahrXSKhUx8NyVPzpwdlyrrQFpMPJgg=
 github.com/go-chi/chi/v5 v5.5.0/go.mod h1:d1IG7GtKPSjPyBP365PH8sAGVHk3qfB/IhjFNRH1wWM=
 github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 h1:XGPtjxqp0FS8jj1Z7QGcSOSgyq1fUPjNyJXvi3KfI4A=
