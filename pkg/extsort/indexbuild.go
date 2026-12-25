@@ -293,6 +293,10 @@ var ErrMissingParent = errors.New("prefix added without its parent")
 // depth its parent chain gives it.
 var ErrDepthMismatch = errors.New("prefix depth disagrees with its parent chain")
 
+// ErrTooDeep is returned for a prefix deeper than an S3 key can be: the
+// build's memory is bounded for at most that many depths.
+var ErrTooDeep = errors.New("prefix too deep")
+
 // ErrUnsortedInput is returned when a prefix doesn't sort strictly
 // after the one before it, or, in a run being merged, sorts before it.
 var ErrUnsortedInput = errors.New("prefix out of order")
@@ -321,12 +325,15 @@ func (b *IndexBuilder) Add(row *PrefixRow) error {
 			ErrDepthMismatch, row.Prefix, row.Depth, len(b.stack))
 	}
 
+	depth := len(b.stack)
+	if depth > maxPrefixDepth {
+		return fmt.Errorf("%w: %d levels, over the %d a 1024-byte key can have", ErrTooDeep, depth, maxPrefixDepth)
+	}
 	if b.posCount == 0 {
 		if err := b.startTierPlan(); err != nil {
 			return err
 		}
 	}
-	depth := len(b.stack)
 	for len(b.levelRows) <= depth+1 {
 		b.levelRows = append(b.levelRows, 0)
 	}
@@ -635,11 +642,12 @@ func (b *IndexBuilder) replayDepths(ctx context.Context, depthW *format.DepthInd
 	var row int64
 	var rec spoolRecord
 	var vals []uint64
+	r := newSpoolReader()
 	for depth := range len(b.spool.depths) {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("index build cancelled: %w", err)
 		}
-		r, err := b.spool.open(depth)
+		err := r.openDepth(b.spool, depth)
 		if err != nil {
 			return err
 		}
@@ -706,8 +714,9 @@ func (b *IndexBuilder) planChildStartTail(starts []uint64) error {
 	}
 	var rec spoolRecord
 	var vals []uint64
+	r := newSpoolReader()
 	for depth := len(b.spool.depths) - 1; depth >= 0 && starts[depth+2] >= from; depth-- {
-		r, err := b.spool.open(depth)
+		err := r.openDepth(b.spool, depth)
 		if err != nil {
 			return err
 		}

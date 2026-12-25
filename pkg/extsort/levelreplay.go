@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -192,7 +191,7 @@ type replayWorker struct {
 
 func (l *levelRanges) newWorker() *replayWorker {
 	w := &replayWorker{
-		in:    newSectionReader(),
+		in:    newSpoolReader(),
 		core:  l.core.NewRange(),
 		tree:  l.tree.NewRange(),
 		depth: l.depth.NewRange(),
@@ -204,10 +203,17 @@ func (l *levelRanges) newWorker() *replayWorker {
 	return w
 }
 
-// chunk decodes c from f, its depth's spool file, and writes its rows;
-// starts are the depths' first rows.
-func (w *replayWorker) chunk(f *os.File, starts []uint64, c *levelChunk, res *chunkResult) error {
-	w.in.section(f, c.depth, c.off, c.end)
+// chunk decodes c from its depth's spool file and writes its rows; starts
+// are the depths' first rows.
+func (w *replayWorker) chunk(s *levelSpool, starts []uint64, c *levelChunk, res *chunkResult) error {
+	if err := w.in.open(s, c.depth, c.off, c.end); err != nil {
+		return err
+	}
+
+	return errors.Join(w.replay(starts, c, res), w.in.close())
+}
+
+func (w *replayWorker) replay(starts []uint64, c *levelChunk, res *chunkResult) error {
 	row := starts[c.depth] + c.local
 	err := errors.Join(w.core.Start(row, &res.core), w.tree.Start(row, &res.tree), w.depth.Start(c.depth, c.local, &res.depth))
 	if w.tier != nil {
@@ -266,16 +272,15 @@ func (w *replayWorker) write(starts []uint64, row uint64, depth int, r *spoolRec
 	return nil
 }
 
-// chunkReplay is one parallel replay: the chunks, the spool files the
-// workers read them from, and the hand-off from the workers to the
-// merge. Results and done have a slot per chunk in flight, chunk i
+// chunkReplay is one parallel replay: the chunks, the spool the workers
+// read them from, and the hand-off from the workers to the merge. Results and done have a slot per chunk in flight, chunk i
 // using slot i%len(results); tokens holds one per free slot, so a
 // worker takes chunk i only once chunk i-len(results) is merged.
 type chunkReplay struct {
 	levels  *levelRanges
 	starts  []uint64
 	chunks  []levelChunk
-	files   []*os.File // per depth; nil once the depth's chunks are merged
+	spool   *levelSpool
 	results []chunkResult
 	done    []chan struct{}
 	tokens  chan struct{}
@@ -291,20 +296,11 @@ type chunkReplay struct {
 func (b *IndexBuilder) replayChunks(ctx context.Context, levels *levelRanges, starts []uint64, chunks []levelChunk, workers int) (replayBusy, error) {
 	window := replayWindow * workers
 	r := &chunkReplay{
-		levels: levels, starts: starts, chunks: chunks,
-		files:   make([]*os.File, len(b.spool.depths)),
+		levels: levels, starts: starts, chunks: chunks, spool: b.spool,
 		results: make([]chunkResult, window),
 		done:    make([]chan struct{}, window),
 		tokens:  make(chan struct{}, window),
 		stop:    make(chan struct{}),
-	}
-	defer r.closeFiles()
-	for d, sf := range b.spool.depths {
-		f, err := os.Open(sf.path)
-		if err != nil {
-			return replayBusy{}, fmt.Errorf("open level spool %d: %w", d, err)
-		}
-		r.files[d] = f
 	}
 	for i := range window {
 		r.done[i] = make(chan struct{}, 1)
@@ -349,7 +345,7 @@ func (r *chunkReplay) work(ctx context.Context, w *replayWorker) {
 		if err := ctx.Err(); err != nil {
 			res.err = fmt.Errorf("index build cancelled: %w", err)
 		} else {
-			res.err = w.chunk(r.files[c.depth], r.starts, c, res)
+			res.err = w.chunk(r.spool, r.starts, c, res)
 		}
 		res.busy = time.Since(began)
 		r.done[slot] <- struct{}{}
@@ -374,11 +370,6 @@ func (b *IndexBuilder) mergeChunks(r *chunkReplay, busy *replayBusy) error {
 		}
 		busy.work += res.busy
 		if i+1 == len(r.chunks) || r.chunks[i+1].depth != c.depth {
-			err := r.files[c.depth].Close()
-			r.files[c.depth] = nil
-			if err != nil {
-				return fmt.Errorf("close level spool %d: %w", c.depth, err)
-			}
 			if err := b.spool.remove(c.depth); err != nil {
 				return err
 			}
@@ -390,12 +381,4 @@ func (b *IndexBuilder) mergeChunks(r *chunkReplay, busy *replayBusy) error {
 	}
 
 	return nil
-}
-
-func (r *chunkReplay) closeFiles() {
-	for _, f := range r.files {
-		if f != nil {
-			_ = f.Close()
-		}
-	}
 }

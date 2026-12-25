@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
@@ -20,11 +21,14 @@ import (
 // arrive in key order (preorder) but the index stores them in level
 // order: every depth-0 row, then every depth-1 row, each depth in key
 // order. Each depth's records stream uncompressed to their own file
-// through a levelSpoolBufSize bufio writer; Finalize reads the depths
-// back, a run between two marks at a time on every core, and writes the
-// index files in level order, removing each depth's file once read.
-// Memory is one buffer per depth, whatever the prefix count, plus the
-// hand-off batches and the marks.
+// through a bufio writer; Finalize reads the depths back, a run between
+// two marks at a time on every core, and writes the index files in level
+// order, removing each depth's file once read. Memory is one buffer per
+// depth, whatever the prefix count, plus the hand-off batches and the
+// marks. The first bigSpoolDepths depths have levelSpoolBufSize buffers
+// and keep their files open; the at most maxPrefixDepth below them have
+// deepSpoolBufSize ones and open their file for each flush: 16 MiB and
+// bigSpoolDepths files at most.
 //
 // Add fills records (next, commit) in batches that three stage
 // goroutines take in turn, so the builder's serial loop does only the
@@ -240,7 +244,7 @@ func (s *levelSpool) stop() error {
 // spoolFile is one depth's record stream.
 type spoolFile struct {
 	path string
-	f    *os.File
+	f    *os.File // nil once finished, and past bigSpoolDepths
 	bw   *bufio.Writer
 	// marks holds a mark every markEvery rows, from the first.
 	marks []spoolMark
@@ -263,8 +267,29 @@ type spoolMark struct {
 // replay's last ones leave its workers idle a few milliseconds at most.
 const spoolMarkRows = 1 << 14
 
-// levelSpoolBufSize buffers each depth's records ahead of its file.
-const levelSpoolBufSize = 256 << 10
+// The buffers ahead of the depths' files: levelSpoolBufSize for the
+// first bigSpoolDepths depths, deepSpoolBufSize for the rest.
+const (
+	levelSpoolBufSize = 256 << 10
+	deepSpoolBufSize  = 8 << 10
+	bigSpoolDepths    = 32
+)
+
+// maxPrefixDepth is the most slashes an S3 key, at most 1024 bytes, has.
+const maxPrefixDepth = 1024
+
+// appendFile is a file opened for each Write, which appends to it.
+type appendFile string
+
+func (p appendFile) Write(b []byte) (int, error) {
+	f, err := os.OpenFile(string(p), os.O_CREATE|os.O_WRONLY|os.O_APPEND, format.FilePerm)
+	if err != nil {
+		return 0, err //nolint:wrapcheck // the caller names the spool
+	}
+	n, err := f.Write(b)
+
+	return n, errors.Join(err, f.Close())
+}
 
 // spoolRecord is one prefix as Finalize needs it. Child and parent are
 // indexes within their own depth (the next and the previous); Finalize
@@ -285,6 +310,11 @@ func (s *levelSpool) file(depth int) (*spoolFile, error) {
 	for len(s.depths) <= depth {
 		d := len(s.depths)
 		path := filepath.Join(s.dir, fmt.Sprintf("level_%03d.spool", d))
+		if d >= bigSpoolDepths {
+			s.depths = append(s.depths, &spoolFile{path: path, bw: bufio.NewWriterSize(appendFile(path), deepSpoolBufSize)})
+
+			continue
+		}
 		f, err := os.Create(path)
 		if err != nil {
 			return nil, fmt.Errorf("create level spool %d: %w", d, err)
@@ -342,12 +372,10 @@ func (s *levelSpool) finish() error {
 	}
 	for d, sf := range s.depths {
 		err := sf.bw.Flush()
-		if err == nil {
-			err = sf.f.Close()
-		} else {
+		if sf.f != nil {
 			err = errors.Join(err, sf.f.Close())
 		}
-		sf.f = nil
+		sf.f, sf.bw = nil, nil
 		if err != nil {
 			return fmt.Errorf("close level spool %d: %w", d, err)
 		}
@@ -356,36 +384,36 @@ func (s *levelSpool) finish() error {
 	return nil
 }
 
-// spoolReader reads one depth's records in the order they were added,
-// or the records of a section of a depth's file.
+// spoolReader reads sections of the depths' files, a depth's records in
+// the order they were added, all through one buffer.
 type spoolReader struct {
-	f     *os.File // nil for a section reader, whose files others own
+	f     *os.File
 	in    readWindow
 	depth int
 }
 
-// newSectionReader returns a reader, with its own buffer, for sections
-// of depth files.
-func newSectionReader() *spoolReader {
+func newSpoolReader() *spoolReader {
 	return &spoolReader{in: readWindow{r: bufio.NewReaderSize(nil, levelSpoolBufSize)}}
 }
 
-// section has r read depth's records in bytes [off, end) of f, which
-// must start and end on a record: io.EOF after the last.
-func (r *spoolReader) section(f *os.File, depth int, off, end uint64) {
-	r.in.r.Reset(io.NewSectionReader(f, int64(off), int64(end-off)))
-	r.in.buf, r.in.off = nil, 0
-	r.depth = depth
-}
-
-// open starts reading depth's records.
-func (s *levelSpool) open(depth int) (*spoolReader, error) {
+// open has r read depth's records in bytes [off, end) of its file, which
+// must start and end on a record: io.EOF after the last. Close it before
+// the next open.
+func (r *spoolReader) open(s *levelSpool, depth int, off, end uint64) error {
 	f, err := os.Open(s.depths[depth].path)
 	if err != nil {
-		return nil, fmt.Errorf("open level spool %d: %w", depth, err)
+		return fmt.Errorf("open level spool %d: %w", depth, err)
 	}
+	r.f, r.depth = f, depth
+	r.in.r.Reset(io.NewSectionReader(f, int64(off), int64(end-off)))
+	r.in.buf, r.in.off = nil, 0
 
-	return &spoolReader{f: f, in: readWindow{r: bufio.NewReaderSize(f, levelSpoolBufSize)}, depth: depth}, nil
+	return nil
+}
+
+// openDepth has r read all of depth's records.
+func (r *spoolReader) openDepth(s *levelSpool, depth int) error {
+	return r.open(s, depth, 0, s.depths[depth].size)
 }
 
 // next decodes the next record into rec, its tier values appended to
