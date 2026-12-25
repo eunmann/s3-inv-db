@@ -1,0 +1,37 @@
+name: Vulnerabilities
+
+# govulncheck on main every week: a new advisory fails this run, not
+# unrelated PRs, and GitHub emails the failure. PR Validation calls it
+# for dependency and Go version changes, and Release before it builds.
+on:
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check (default the caller's)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      # No cache: a release must not restore one.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: No reachable known vulnerabilities
+        run: make vuln

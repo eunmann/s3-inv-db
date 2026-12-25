@@ -4,7 +4,8 @@ name: PR Validation
 # PRs are validated too) and on pushes to main, which seed the caches PR
 # runs restore. There is deliberately no `paths:` filter: a required check
 # that never reports blocks the PR forever. Docs-only changes are detected
-# by the `changes` job instead, and the heavy jobs skip themselves.
+# by the `changes` job instead, and the heavy jobs skip themselves; it
+# also says whether the vulnerability check and the image build are needed.
 #
 # Branch protection requires only the `Gate` job. It aggregates the others,
 # so adding or renaming a job never strands a required context.
@@ -26,7 +27,8 @@ env:
 # Every heavy job carries:
 #   needs: changes
 #   if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.code == 'false') }}
-# It skips only on a successful docs-only verdict; a FAILED `changes` job
+# (`vuln` and `image` read their own output.) It skips only on a
+# successful verdict that nothing it checks changed; a FAILED `changes` job
 # runs everything rather than skipping (a skip would read as a pass).
 jobs:
   changes:
@@ -35,6 +37,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      vuln: ${{ steps.diff.outputs.vuln }}
+      image: ${{ steps.diff.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,21 +48,34 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          # Pushes to main always run everything (they seed caches).
-          if [ "$EVENT" != pull_request ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # Pushes to main run everything (they seed caches) but the
+          # vulnerability check, which has its own schedule there.
+          if [ "$EVENT" != pull_request ]; then
+            printf '%s\n' code=true vuln=false image=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # A pull_request checkout is the PR's merge commit; its first
           # parent is the base tip. --no-renames: a code file moved into
           # docs/ is still a code deletion.
           git rev-parse -q --verify HEAD^2 >/dev/null || { echo "::error::HEAD is not the PR merge commit"; exit 1; }
           git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
-          code=false
+          code=false vuln=false image=false
           while IFS= read -r -d '' f; do
             case "$f" in
               *.md | docs/* | .claude/* | LICENSE) ;;
               *) echo "code change: $f"; code=true ;;
             esac
+            case "$f" in
+              go.mod | go.sum | go.work | client/go.mod | client/go.sum | .github/workflows/vuln.yml) vuln=true ;;
+            esac
+            # What infra/Dockerfile copies and builds from.
+            case "$f" in
+              *_test.go | *.md) ;;
+              infra/Dockerfile | .dockerignore | go.mod | go.sum | go.work | LICENSE | \
+                client/* | cmd/* | internal/* | pkg/* | .github/workflows/pr-validation.yml) image=true ;;
+            esac
           done < "$RUNNER_TEMP/changed"
-          echo "code=$code" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "code=$code" "vuln=$vuln" "image=$image" | tee -a "$GITHUB_OUTPUT"
 
   lint:
     name: Lint
@@ -74,8 +91,6 @@ jobs:
           cache: true
       - name: go.mod / go.sum are tidy
         run: make tidy-check
-      - name: No reachable known vulnerabilities
-        run: make vuln
       # Only main saves the lint cache: a cancelled PR run can save a
       # partial cache that later reports spurious issues.
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
@@ -167,14 +182,55 @@ jobs:
       - name: UI tests in headless Chrome
         run: make test-browser
 
+  vuln:
+    name: Vulnerabilities
+    needs: changes
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.vuln == 'false') }}
+    uses: ./.github/workflows/vuln.yml
+
+  # The release workflow is otherwise the first to build this image.
+  image:
+    name: Server image
+    needs: changes
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Only main saves the cache; PRs could not share theirs.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/Dockerfile
+          load: true
+          tags: s3-inv-db-server:ci
+          cache-from: type=gha
+          cache-to: ${{ github.event_name == 'push' && 'type=gha' || '' }}
+      - name: The container serves and its own health check passes
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint s3-inv-db s3-inv-db-server:ci --version
+          docker run -d --name server --health-interval 1s -p 127.0.0.1:8080:8080 s3-inv-db-server:ci
+          for _ in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' server)" = healthy ]; then
+              curl -fsS http://127.0.0.1:8080/healthz
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs server
+          echo "::error::the server container did not become healthy"
+          exit 1
+
   gate:
     name: Gate
-    needs: [changes, lint, build, test, browser]
+    needs: [changes, lint, build, test, browser, vuln, image]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: All required jobs passed or were skipped as docs-only
+      - name: All required jobs passed or were skipped as not needed
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |

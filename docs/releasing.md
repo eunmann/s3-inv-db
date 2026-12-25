@@ -87,6 +87,9 @@ The `validate` job stops the run unless all of these hold:
   PR was up to date with `main`;
 - the head commit has a successful `PR Validation` run.
 
+The `vuln` job then runs `make vuln` on that commit, and nothing is
+built if it finds a reachable known vulnerability.
+
 The tag and the GitHub release are created last, at the validated
 commit, after the archives, checksums, provenance attestation and image
 all succeeded; the `client/` tag follows at the same commit, so no

@@ -34,7 +34,7 @@ State lives in `$(git rev-parse --git-dir)/review-loop/` (inside the git dir, so
 
 ## Final gate
 
-Only the fast checks run locally. PR Validation on GitHub is the full gate: lint, tidy, govulncheck, deadcode, actionlint, build, CSS freshness, the full suite with `-race` against a local S3 server, and the coverage floor.
+Only the fast checks run locally. PR Validation on GitHub is the full gate: lint, tidy, deadcode, actionlint, build, CSS freshness, the full suite with `-race` against a local S3 server and the coverage floor, plus govulncheck when dependencies or the Go version change and a server image build when its inputs do.
 
 1. `make test-unit`, plus `make test` when the branch touched S3-facing code (`pkg/s3fetch`, `internal/s3disco`, `internal/loader`, `internal/seeder`).
 2. Only if the branch (or a fixer's change) touched ingestion code: `make bench-ingest BASE=main`; index data structures or query code: `make bench-query BASE=main` (bench/README.md "When to run"). Nothing else is benchmarked. A regression beyond the thresholds blocks the merge unless justified; the numbers go in the PR's **Performance** section.

@@ -130,9 +130,18 @@ jobs:
             echo "- pre-release: $prerelease, dry run: $DRY_RUN"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  vuln:
+    name: Vulnerabilities
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/vuln.yml
+    with:
+      ref: ${{ needs.validate.outputs.sha }}
+
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
-    needs: validate
+    needs: [validate, vuln]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
