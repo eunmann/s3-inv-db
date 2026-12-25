@@ -25,6 +25,10 @@ var (
 	ErrUnavailable = errors.New("unavailable")
 )
 
+// ErrLoadFailed is returned by Load when the run's build failed or was
+// cancelled.
+var ErrLoadFailed = errors.New("client: load failed")
+
 // ErrorResponse is the JSON body of every non-2xx answer under /api.
 type ErrorResponse struct {
 	Error string `json:"error"`

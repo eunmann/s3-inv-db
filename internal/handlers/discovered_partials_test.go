@@ -2,6 +2,7 @@ package handlers_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
@@ -224,6 +226,87 @@ func TestLoadDiscoveredRun_AlreadyLoadedShortCircuits(t *testing.T) {
 	if !errors.Is(err, jobs.ErrStoreNotFound) {
 		t.Errorf("LatestForInventory err = %v, want ErrStoreNotFound (no job submitted)", err)
 	}
+}
+
+// loadAPI posts the JSON load of id and returns the status and answer.
+func loadAPI(t *testing.T, h *handlers.Handlers, id inventory.ID) (int, client.Inventory) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.LoadInventoryAPI(w, chiCtxWithParams(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/inventories/x/load", http.NoBody), "id", string(id)))
+	var out client.Inventory
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("%d %s: %v", w.Code, w.Body, err)
+	}
+
+	return w.Code, out
+}
+
+// TestLoadInventoryAPI_DiscoveredRun: a discovered run is built from S3
+// in the background, never opened as a folder, and the answer names the
+// job; a failed one gets the next attempt and a running one is joined.
+func TestLoadInventoryAPI_DiscoveredRun(t *testing.T) {
+	disc := inventory.Inventory{SourceBucket: "b", Name: "i", Run: "2026-05-13T03-00Z", ManifestKey: "k/2026-05-13T03-00Z/manifest.json"}
+	id := disc.CompositeID()
+
+	t.Run("builds, then conflicts", func(t *testing.T) {
+		dir := buildTestIndex(t, []costObj{{"x", 1, tiers.Standard}}, true)
+		h := newDiscoveredHandlers(t, &fakeDiscoverer{findResp: disc, bucket: "dst"}, &fakeBuilder{buildResp: dir})
+		code, inv := loadAPI(t, h, id)
+		if code != http.StatusAccepted || inv.Job == nil || inv.Job.ID == "" {
+			t.Fatalf("load = %d %+v, want 202 with a job", code, inv)
+		}
+		if done := waitForJobInState(t, h.JobStoreForTest(), id, jobs.StateSucceeded); string(done.ID) != inv.Job.ID {
+			t.Errorf("job %s succeeded, want %s", done.ID, inv.Job.ID)
+		}
+		if code, _ := loadAPI(t, h, id); code != http.StatusConflict {
+			t.Errorf("load of a loaded run = %d, want 409", code)
+		}
+		if got := getJSON[client.Inventory](t, h.GetInventoryAPI, "/api/inventories/x", "id", string(id)); got.Job == nil || got.Job.ID != inv.Job.ID || got.State != client.StateLoaded {
+			t.Errorf("inventory = %+v (job %+v), want it loaded by %s", got, got.Job, inv.Job.ID)
+		}
+	})
+	t.Run("joins a running build", func(t *testing.T) {
+		h := newDiscoveredHandlers(t, &fakeDiscoverer{findResp: disc, bucket: "dst"}, &fakeBuilder{})
+		seedInventoryRow(t, h.ManagerForTest(), id)
+		held := holdJob(t, h, id, jobs.Update{})
+		if code, inv := loadAPI(t, h, id); code != http.StatusAccepted || inv.Job == nil || inv.Job.ID != string(held.ID) || inv.Job.State != client.JobRunning {
+			t.Errorf("load = %d %+v, want 202 with job %s", code, inv.Job, held.ID)
+		}
+	})
+	t.Run("follows a failed build", func(t *testing.T) {
+		h := newDiscoveredHandlers(t, &fakeDiscoverer{findResp: disc, bucket: "dst"}, &fakeBuilder{buildErr: errFakeNetwork})
+		_, first := loadAPI(t, h, id)
+		failed := waitForJobInState(t, h.JobStoreForTest(), id, jobs.StateFailed)
+		if got := getJSON[client.Inventory](t, h.GetInventoryAPI, "/api/inventories/x", "id", string(id)); got.Job == nil || got.Job.State != client.JobFailed || !strings.Contains(got.Job.Error, errFakeNetwork.Error()) {
+			t.Errorf("job = %+v, want it failed with %v", got.Job, errFakeNetwork)
+		}
+		code, next := loadAPI(t, h, id)
+		if code != http.StatusAccepted || next.Job == nil || next.Job.ID == first.Job.ID || string(failed.ID) != first.Job.ID {
+			t.Errorf("second load = %d %+v, want a new job after %s", code, next.Job, first.Job.ID)
+		}
+	})
+	t.Run("refuses", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			disc *fakeDiscoverer
+			want int
+		}{
+			"a run S3 lacks":        {&fakeDiscoverer{findErr: inventory.ErrRunNotFound}, http.StatusNotFound},
+			"a run without results": {&fakeDiscoverer{findResp: inventory.Inventory{SourceBucket: "b", Name: "i"}}, http.StatusNotFound},
+			"when S3 fails":         {&fakeDiscoverer{findErr: errFakeS3Throttled}, http.StatusBadGateway},
+		} {
+			if code, _ := loadAPI(t, newDiscoveredHandlers(t, tc.disc, &fakeBuilder{}), id); code != tc.want {
+				t.Errorf("%s: load = %d, want %d", name, code, tc.want)
+			}
+		}
+		h := newWiredHandlers(t, nil)
+		seedInventoryRow(t, h.ManagerForTest(), id)
+		if code, _ := loadAPI(t, h, id); code != http.StatusServiceUnavailable {
+			t.Errorf("without a source: load = %d, want 503", code)
+		}
+		if info, _ := h.ManagerForTest().Get(id); info.State != inventory.StateNotLoaded {
+			t.Errorf("without a source the run ends %s, want it left not loaded", info.State)
+		}
+	})
 }
 
 func TestUnloadDiscoveredRun_NotFound(t *testing.T) {

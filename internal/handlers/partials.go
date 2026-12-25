@@ -18,49 +18,67 @@ import (
 // run is already loaded or building. A run whose last build failed or
 // was cancelled gets the new one as its next attempt.
 func (h *Handlers) LoadDiscoveredRun(w http.ResponseWriter, r *http.Request) {
-	src := pathParam(r, "src")
-	id := pathParam(r, "id")
-	run := pathParam(r, "run")
-
-	disc, err := h.discovery.Find(r.Context(), src, id, run)
-	if err != nil {
-		respondFindError(w, r, err, src+"/"+id+"/"+run, "failed to find inventory", textError)
-
-		return
-	}
-	if disc.ManifestKey == "" || disc.Run == "" {
-		http.Error(w, "no completed run for this inventory", http.StatusNotFound)
-
-		return
-	}
-
-	if err := h.discovery.PrepareDiscovered(r.Context(), disc); err != nil {
-		respondManagerError(w, r, err, "prepare discovered inventory", textError)
-
-		return
-	}
-	composite := disc.CompositeID()
-
-	if info, ok := h.manager.Get(composite); ok && info.State == inventory.StateLoaded {
-		w.WriteHeader(http.StatusNoContent)
-
-		return
-	}
-
-	var opts []jobs.SubmitOption
-	if last := h.latestJobOrNil(r.Context(), composite); retryable(last) {
-		opts = append(opts, jobs.WithFollowOn(*last))
-	}
-	// The job context is intentionally independent of the request — a
-	// build outlives the HTTP request that started it.
-	err = h.submitDiscoveredLoadJob(r.Context(), composite, disc, opts...)
-	switch {
-	case errors.Is(err, jobs.ErrDuplicateInventory):
+	id := inventory.ID(pathParam(r, "src") + "/" + pathParam(r, "id") + "/" + pathParam(r, "run"))
+	switch err := h.buildRun(r.Context(), id, nil); {
+	case errors.Is(err, errRunLoaded), errors.Is(err, jobs.ErrDuplicateInventory):
 		w.WriteHeader(http.StatusNoContent)
 	case err != nil:
-		respondManagerError(w, r, err, "submit load job", textError)
+		respondBuildRunError(w, r, err, id, textError)
 	default:
 		w.WriteHeader(http.StatusAccepted)
+	}
+}
+
+var (
+	// ErrRunLoaded: buildRun has nothing to do.
+	errRunLoaded = errors.New("the run is already loaded")
+	// ErrNoCompletedRun: S3 holds no manifest for the run.
+	errNoCompletedRun = errors.New("no completed run for this inventory")
+	errFindRun        = errors.New("find run")
+)
+
+// buildRun starts the background build of a run in S3, as the next
+// attempt after prev, or after the run's last build if that failed or was
+// cancelled. Jobs.ErrDuplicateInventory says one is already under way.
+// The build outlives the request that started it.
+func (h *Handlers) buildRun(ctx context.Context, id inventory.ID, prev *jobs.Job) error {
+	parts := id.Split()
+	disc, err := h.discovery.Find(ctx, parts.Source, parts.Inventory, parts.Run)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errFindRun, err)
+	}
+	if disc.ManifestKey == "" || disc.Run == "" {
+		return errNoCompletedRun
+	}
+	if err := h.discovery.PrepareDiscovered(ctx, disc); err != nil {
+		return fmt.Errorf("prepare discovered inventory: %w", err)
+	}
+	composite := disc.CompositeID()
+	if info, ok := h.manager.Get(composite); ok && info.State == inventory.StateLoaded {
+		return errRunLoaded
+	}
+	if prev == nil {
+		prev = h.latestJobOrNil(ctx, composite)
+	}
+	var opts []jobs.SubmitOption
+	if retryable(prev) {
+		opts = append(opts, jobs.WithFollowOn(*prev))
+	}
+
+	return h.submitDiscoveredLoadJob(ctx, composite, disc, opts...)
+}
+
+// respondBuildRunError answers buildRun's error through write.
+func respondBuildRunError(w http.ResponseWriter, r *http.Request, err error, id inventory.ID, write errorWriter) {
+	switch {
+	case errors.Is(err, errFindRun):
+		respondFindError(w, r, err, id.String(), "failed to find inventory", write)
+	case errors.Is(err, errNoCompletedRun):
+		write(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, errRunLoaded):
+		write(w, http.StatusConflict, err.Error())
+	default:
+		respondManagerError(w, r, err, "build discovered run", write)
 	}
 }
 

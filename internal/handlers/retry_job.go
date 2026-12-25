@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
 	"github.com/rs/zerolog"
 )
@@ -44,43 +43,14 @@ func (h *Handlers) RetryJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parts := prev.InventoryID.Split()
-	if !parts.OK {
+	if !prev.InventoryID.Split().OK {
 		WriteJSONError(w, http.StatusBadRequest, "inventory id is not a 3-part composite")
 
 		return
 	}
-	disc, err := h.discovery.Find(r.Context(), parts.Source, parts.Inventory, parts.Run)
-	if err != nil {
-		respondFindError(w, r, err, prev.InventoryID.String(), "rediscover inventory", WriteJSONError)
-
-		return
-	}
-	if disc.ManifestKey == "" || disc.Run == "" {
-		WriteJSONError(w, http.StatusNotFound, "no completed run for this inventory")
-
-		return
-	}
-	if err := h.discovery.PrepareDiscovered(r.Context(), disc); err != nil {
-		respondManagerError(w, r, err, "prepare discovered inventory", WriteJSONError)
-
-		return
-	}
-	composite := disc.CompositeID()
-	if info, ok := h.manager.Get(composite); ok && info.State == inventory.StateLoaded {
-		w.WriteHeader(http.StatusAccepted)
-
-		return
-	}
-
-	err = h.submitDiscoveredLoadJob(r.Context(), composite, disc, jobs.WithFollowOn(prev))
-	switch {
-	case errors.Is(err, jobs.ErrDuplicateInventory):
-		w.WriteHeader(http.StatusAccepted)
-
-		return
-	case err != nil:
-		respondManagerError(w, r, err, "submit retry job", WriteJSONError)
+	err = h.buildRun(r.Context(), prev.InventoryID, &prev)
+	if err != nil && !errors.Is(err, errRunLoaded) && !errors.Is(err, jobs.ErrDuplicateInventory) {
+		respondBuildRunError(w, r, err, prev.InventoryID, WriteJSONError)
 
 		return
 	}

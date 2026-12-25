@@ -61,7 +61,7 @@ Read-only:
 
 | Route | Notes |
 |---|---|
-| `GET /api/inventories/{id}` | One inventory's metadata, with `totals`: its objects by storage class as last loaded, at today's prices, kept after it is unloaded (includes `load_duration_ns`, the wall-clock time of the most recent successful load — present and non-zero only when `state == "loaded"`) |
+| `GET /api/inventories/{id}` | One inventory's metadata, with `totals`: its objects by storage class as last loaded, at today's prices, kept after it is unloaded (includes `load_duration_ns`, the wall-clock time of the most recent successful load — present and non-zero only when `state == "loaded"`), and a discovered run's newest build as `job` |
 | `GET /api/inventories/{id}/stats?prefix=…` | Per-prefix stats |
 | `GET /api/inventories/{id}/descendants?prefix=…&depth=…&limit=…&offset=…` | Depth-walk descendants, paged: `{"descendants":[…],"total":N,"limit":L,"offset":O}`. `limit` defaults to 1000 and is clamped to 10000; `offset` defaults to 0; `total` counts every match. Also accepts `min_count` / `min_bytes` |
 | `GET /api/inventories/{id}/top?prefix=&depth=&limit=&by=bytes\|count` | Top-N descendants ranked by metric (also at `/api/top?inventory_id=…`) |
@@ -81,7 +81,7 @@ Mutating:
 | Route | Method | Notes |
 |---|---|---|
 | `/api/inventories` | POST | Register a non-discovered inventory |
-| `/api/inventories/{id}/load` | POST | Synchronous load |
+| `/api/inventories/{id}/load` | POST | Load. A discovered run is built in the background: **202** with its `job` (`id`, `state`, `error`), also when it is already building; poll `GET /api/inventories/{id}` until the job ends. A registered index is loaded when it answers **200**. **409** when already loaded, 404 for a run S3 doesn't hold, 503 for a discovered run with no source configured |
 | `/api/inventories/{id}/unload` | POST | Unload; a discovered run's cache dir is deleted |
 | `/api/inventories/{id}` | DELETE | Remove; a discovered run's cache dir is deleted. **409** while the run is loading (cancel its job first) |
 | `/api/inventories/{id}/stats:batch` | POST | Body: `{"prefixes":[...],"show_tiers":bool,"estimate_cost":bool}`. Returns one row per prefix with `found=false` for misses. Cap defaults to 1000; override with `query_batch_max`. |
@@ -161,8 +161,9 @@ strings.
 
 ## Async load contract
 
-`POST /partials/discovered/{src}/{id}/{run}/load` returns **202** and
-starts a background build. The page's script (`/static/live.js`) follows
+`POST /partials/discovered/{src}/{id}/{run}/load` (or
+`/api/inventories/{id}/load`) returns **202** and starts a background
+build. The page's script (`/static/live.js`) follows
 `/api/jobs/stream`: it updates the run's stage, percent, time left and
 build log in place, and re-fetches what the page shows only when a job
 changes state, a run's catalog state changes or S3 lists other runs. `POST /api/jobs/{id}/cancel` signals the build context; the
