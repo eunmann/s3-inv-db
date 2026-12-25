@@ -171,6 +171,9 @@ func (m *Manifest) SizeColumnIndex() (int, error) {
 	return m.columnIndex("Size")
 }
 
+// ColumnCount is how many columns a CSV inventory's rows have.
+func (m *Manifest) ColumnCount() int { return strings.Count(m.FileSchema, ",") + 1 }
+
 // OptionalColumnIndex returns the index of a column by its S3 Inventory
 // name, such as "StorageClass" or "IsLatest", or -1 without it.
 func (m *Manifest) OptionalColumnIndex(name string) int {

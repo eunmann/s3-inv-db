@@ -61,14 +61,14 @@ var csvLayouts = []struct {
 }{
 	{
 		"quoted",
-		s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2), StorageCol: s3inventory.ColumnAt(3)},
+		s3inventory.CSVReaderConfig{NumCols: 4, KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2), StorageCol: s3inventory.ColumnAt(3)},
 		func(w io.Writer, i int) {
 			fmt.Fprintf(w, "\"example-bucket\",\"%s\",\"%d\",\"STANDARD\"\n", csvKeyShapes[1].key(i), 1024+i%4096)
 		},
 	},
 	{
 		"unquoted",
-		s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2), StorageCol: s3inventory.ColumnAt(3)},
+		s3inventory.CSVReaderConfig{NumCols: 4, KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2), StorageCol: s3inventory.ColumnAt(3)},
 		func(w io.Writer, i int) {
 			fmt.Fprintf(w, "example-bucket,%s,%d,STANDARD\n", csvKeyShapes[1].key(i), 1024+i%4096)
 		},
@@ -79,7 +79,7 @@ var csvLayouts = []struct {
 		// ReplicationStatus, EncryptionStatus, IntelligentTieringAccessTier,
 		// ChecksumAlgorithm, ObjectAccessControlList, ObjectOwner
 		"wide",
-		s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(5), StorageCol: s3inventory.ColumnAt(8), AccessTierCol: s3inventory.ColumnAt(12), DeleteMarkerCol: s3inventory.ColumnAt(4)},
+		s3inventory.CSVReaderConfig{NumCols: 16, KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(5), StorageCol: s3inventory.ColumnAt(8), AccessTierCol: s3inventory.ColumnAt(12), DeleteMarkerCol: s3inventory.ColumnAt(4)},
 		func(w io.Writer, i int) {
 			h := mix(i)
 			storage, tier := "STANDARD", ""
@@ -135,7 +135,7 @@ func countRows(b *testing.B, r s3inventory.Reader) int {
 // gunzip.
 func BenchmarkCSVReader(b *testing.B) {
 	const n = 200_000
-	cfg := s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2), StorageCol: s3inventory.ColumnAt(3)}
+	cfg := s3inventory.CSVReaderConfig{NumCols: 4, KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2), StorageCol: s3inventory.ColumnAt(3)}
 	for _, shape := range csvKeyShapes {
 		data := csvInventory(n, shape.key)
 		b.Run("keys="+shape.name, func(b *testing.B) {

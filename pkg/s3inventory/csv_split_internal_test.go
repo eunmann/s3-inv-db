@@ -38,23 +38,54 @@ func readAll(read func() ([]string, error)) ([][]string, bool) {
 // handoff to encoding/csv, and the real one.
 var lineBufferSizes = []int{16, csvLineBuffer}
 
+// cutOff reports whether data ends inside a quoted field, by reading it
+// with one more line: that is one more record unless a field takes it in.
+func cutOff(data []byte) bool {
+	records := func(data []byte) int {
+		recs, _ := readAll(newFallbackCSV(bytes.NewReader(data)).Read)
+
+		return len(recs)
+	}
+
+	return records(append(slices.Clone(data), "\nz"...)) == records(data)
+}
+
 // checkRecordsMatch: the CSVReader returns exactly encoding/csv's
 // records (and fails exactly when it does), whether lines are split in
 // place or handed to encoding/csv, at every line buffer size. Lines
 // split in place keep only their first maxFields fields, so records
-// are compared up to that many.
+// are compared up to that many, and their field counts, 0 for one that
+// is cut off.
 func checkRecordsMatch(t *testing.T, data []byte) {
 	t.Helper()
 	want, wantErr := readAll(newFallbackCSV(bytes.NewReader(data)).Read)
+	wantCounts := make([]int, 0, len(want))
+	for i, rec := range want {
+		if i == len(want)-1 && cutOff(data) {
+			rec = nil
+		}
+		wantCounts = append(wantCounts, len(rec))
+	}
 	for _, size := range lineBufferSizes {
 		for _, maxFields := range []int{1, 3, math.MaxInt} {
 			r := &CSVReader{lines: bufio.NewReaderSize(bytes.NewReader(data), size), maxFields: maxFields}
-			got, gotErr := readAll(r.record)
+			var counts []int
+			got, gotErr := readAll(func() ([]string, error) {
+				rec, err := r.record()
+				if err == nil {
+					counts = append(counts, r.numFields)
+				}
+
+				return rec, err
+			})
 			kept := func(rec []string) []string { return rec[:min(len(rec), maxFields)] }
 			same := func(g, w []string) bool { return slices.Equal(kept(g), kept(w)) }
 			if gotErr != wantErr || !slices.EqualFunc(got, want, same) {
 				t.Fatalf("buffer %d, %d fields, input %q:\n got %q (error %v)\nwant %q (error %v)",
 					size, maxFields, data, got, gotErr, want, wantErr)
+			}
+			if !slices.Equal(counts, wantCounts) {
+				t.Fatalf("buffer %d, %d fields, input %q: field counts %v, want %v", size, maxFields, data, counts, wantCounts)
 			}
 		}
 	}
@@ -106,21 +137,23 @@ func TestSplitPlainCSVKeepsMaxFields(t *testing.T) {
 	for _, c := range []struct {
 		line string
 		want []string
+		n    int
 		ok   bool
 	}{
-		{"b,k,1,S,t1,t2", []string{"b", "k", "1"}, true},
-		{`"b","k","1","S","t1"`, []string{"b", "k", "1"}, true},
-		{`"b",k,"1",S,"t1",t2`, []string{"b", "k", "1"}, true},
-		{"b,k", []string{"b", "k"}, true},
-		{`"b","k",`, []string{"b", "k", ""}, true},
-		{`b,k,1,S,"x,y",z`, []string{"b", "k", "1"}, true},
-		{`b,k,1,S,"x""y"`, nil, false},
-		{`b,k,1,S,x"y`, nil, false},
-		{`b,k,1,S,"open`, nil, false},
+		{"b,k,1,S,t1,t2", []string{"b", "k", "1"}, 6, true},
+		{`"b","k","1","S","t1"`, []string{"b", "k", "1"}, 5, true},
+		{`"b",k,"1",S,"t1",t2`, []string{"b", "k", "1"}, 6, true},
+		{"b,k", []string{"b", "k"}, 2, true},
+		{"b,k,1", []string{"b", "k", "1"}, 3, true},
+		{`"b","k",`, []string{"b", "k", ""}, 3, true},
+		{`b,k,1,S,"x,y",z`, []string{"b", "k", "1"}, 6, true},
+		{`b,k,1,S,"x""y"`, nil, 0, false},
+		{`b,k,1,S,x"y`, nil, 0, false},
+		{`b,k,1,S,"open`, nil, 0, false},
 	} {
 		got, ok := splitPlainCSV([]byte(c.line), nil, 3)
-		if ok != c.ok || !slices.Equal(got, c.want) {
-			t.Errorf("splitPlainCSV(%q, 3) = %q, %v; want %q, %v", c.line, got, ok, c.want, c.ok)
+		if ok != c.ok || got.n != c.n || !slices.Equal(got.kept, c.want) {
+			t.Errorf("splitPlainCSV(%q, 3) = %q, %d, %v; want %q, %d, %v", c.line, got.kept, got.n, ok, c.want, c.n, c.ok)
 		}
 	}
 }
@@ -135,8 +168,8 @@ func FuzzCSVRecordsMatchEncodingCSV(f *testing.F) {
 // rowConfigs are a current-version layout and a versioned one whose
 // delete-marker and access-tier columns sit around the others.
 var rowConfigs = []CSVReaderConfig{
-	{KeyCol: ColumnAt(1), SizeCol: ColumnAt(2), StorageCol: ColumnAt(3)},
-	{KeyCol: ColumnAt(0), SizeCol: ColumnAt(1), AccessTierCol: ColumnAt(3), DeleteMarkerCol: ColumnAt(2)},
+	{NumCols: 4, KeyCol: ColumnAt(1), SizeCol: ColumnAt(2), StorageCol: ColumnAt(3)},
+	{NumCols: 4, KeyCol: ColumnAt(0), SizeCol: ColumnAt(1), AccessTierCol: ColumnAt(3), DeleteMarkerCol: ColumnAt(2)},
 }
 
 // referenceRows reads data as the CSVReader did before it split lines
@@ -144,26 +177,19 @@ var rowConfigs = []CSVReaderConfig{
 // strconv.ParseUint sizes. It reports whether reading stopped on an
 // error.
 func referenceRows(data []byte, cfg CSVReaderConfig) ([]Row, Anomalies, bool) {
-	csvr := newFallbackCSV(bytes.NewReader(data))
+	recs, failed := readAll(newFallbackCSV(bytes.NewReader(data)).Read)
 	var rows []Row
 	var a Anomalies
 	field := func(rec []string, col int) string {
-		if col >= 0 && len(rec) > col {
-			return strings.Clone(rec[col])
+		if col >= 0 {
+			return rec[col]
 		}
 
 		return ""
 	}
-	for {
-		rec, err := csvr.Read()
-		if errors.Is(err, io.EOF) {
-			return rows, a, false
-		}
-		if err != nil {
-			return rows, a, true
-		}
-		if len(rec) <= cfg.KeyCol.Index() || len(rec) <= cfg.SizeCol.Index() {
-			a.ShortRows++
+	for i, rec := range recs {
+		if len(rec) != cfg.NumCols || (i == len(recs)-1 && cutOff(data)) {
+			a.ColumnCounts++
 
 			continue
 		}
@@ -192,6 +218,8 @@ func referenceRows(data []byte, cfg CSVReaderConfig) ([]Row, Anomalies, bool) {
 			AccessTier:   field(rec, cfg.AccessTierCol.Index()),
 		})
 	}
+
+	return rows, a, failed
 }
 
 // checkRowsMatch: Next returns referenceRows' rows and anomalies for
@@ -229,18 +257,21 @@ func checkRowsMatch(t *testing.T, data []byte) {
 
 // rowCases cover the fields Next reads: keys URL encoded, quoted, with
 // commas, escaped quotes or newlines; empty, padded, overlong and
-// malformed sizes; delete markers; short rows; and trailing columns
-// before and after the ones read.
+// malformed sizes; delete markers; and rows cut off or with too few or
+// too many columns.
 var rowCases = []string{
-	`"b","a%2Cb+c%2Fd","12","STANDARD",""` + "\n",
+	`"b","a%2Cb+c%2Fd","12","STANDARD"` + "\n",
 	`"b","a,b/c","1","STANDARD"` + "\n",
 	`"b","a""b","1","S"` + "\n",
 	`"b","multi` + "\n" + `line","1","S"` + "\n" + `"b","k2","2","S"` + "\n",
 	"b,bad%zz,5,S\nb,%E2%9C%93/x,6,GLACIER\nb,+lead+,7,S\n",
 	"b,,1,S\nb,k,,S\n,,,\n\"\",\"\",\"\",\"\"\nb,k,1,\n",
-	"b, 12 ,S\nb,0012,S\nb,9999999999999999999,S\nb,18446744073709551615,S\nb,18446744073709551616,S\n",
-	"b,+5,S\nb,-1,S\nb,1_000,S\nb,0x10,S\nb,1e3,S\nb,٣,S\n",
+	"b, 12 ,S,\nb,0012,S,\nb,9999999999999999999,S,\nb,18446744073709551615,S,\nb,18446744073709551616,S,\n",
+	"b,+5,S,\nb,-1,S,\nb,1_000,S,\nb,0x10,S,\nb,1e3,S,\nb,٣,S,\n",
 	"b\nb,k\nb,k,1\n",
+	`b,k,1,S` + "\n" + `"b","k2","2","S`,
+	`b,k,1,"`,
+	"k,5,false,FREQUENT\nk,5,true\n",
 	"k,5,true,X\nk,5,TRUE ,X\nk,5,false,FREQUENT\nk,5\n",
 	"b,k,1,S,t1,t2,t3,t4\n",
 	`"b","k","1","S","x,y","x""y"` + "\n" + `b,k2,2,S,"open` + "\n" + `still",x` + "\nb,k3,3,S\n",

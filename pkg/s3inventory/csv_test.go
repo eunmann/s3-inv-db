@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/internal/benchutil"
@@ -26,6 +27,7 @@ const (
 func TestCSVInventoryReader(t *testing.T) {
 	csv := testKeyABC + ",100,STANDARD,\n" + testKeyDE + ",200,GLACIER,\n"
 	r := mustCSVReader(t, bytes.NewReader([]byte(csv)), s3inventory.CSVReaderConfig{
+		NumCols:       4,
 		KeyCol:        s3inventory.ColumnAt(0),
 		SizeCol:       s3inventory.ColumnAt(1),
 		StorageCol:    s3inventory.ColumnAt(2),
@@ -60,7 +62,7 @@ func TestCSVInventoryReader_MalformedRowCount(t *testing.T) {
 		"k2,100,STANDARD,\n" +
 		"k3,not-a-number,GLACIER,\n"
 	r := mustCSVReader(t, bytes.NewReader([]byte(csvData)), s3inventory.CSVReaderConfig{
-		KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), StorageCol: s3inventory.ColumnAt(2),
+		NumCols: 4, KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), StorageCol: s3inventory.ColumnAt(2),
 	})
 	defer r.Close()
 
@@ -84,7 +86,7 @@ func TestCSVReader_OmittedOptionalColumnsAreAbsent(t *testing.T) {
 	csvData := "true,k1,100\n" +
 		"true,k2,200\n"
 	r := mustCSVReader(t, bytes.NewReader([]byte(csvData)), s3inventory.CSVReaderConfig{
-		KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2),
+		NumCols: 3, KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2),
 	})
 	defer r.Close()
 
@@ -111,8 +113,8 @@ func TestCSVReader_OmittedOptionalColumnsAreAbsent(t *testing.T) {
 func TestCSVReader_RequiresKeyAndSizeColumns(t *testing.T) {
 	cases := map[string]s3inventory.CSVReaderConfig{
 		"zero":    {},
-		"no_key":  {SizeCol: s3inventory.ColumnAt(1)},
-		"no_size": {KeyCol: s3inventory.ColumnAt(0), StorageCol: s3inventory.ColumnAt(2)},
+		"no_key":  {NumCols: 2, SizeCol: s3inventory.ColumnAt(1)},
+		"no_size": {NumCols: 3, KeyCol: s3inventory.ColumnAt(0), StorageCol: s3inventory.ColumnAt(2)},
 	}
 	for name, cfg := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -125,6 +127,66 @@ func TestCSVReader_RequiresKeyAndSizeColumns(t *testing.T) {
 			}
 			if stream.closes != 1 {
 				t.Errorf("stream closed %d times, want 1", stream.closes)
+			}
+		})
+	}
+}
+
+// TestCSVReader_RefusesColumnsPastTheSchema: a config must say how many
+// columns a row has, and name none past them.
+func TestCSVReader_RefusesColumnsPastTheSchema(t *testing.T) {
+	key, size := s3inventory.ColumnAt(0), s3inventory.ColumnAt(1)
+	for name, cfg := range map[string]s3inventory.CSVReaderConfig{
+		"no count":  {KeyCol: key, SizeCol: size},
+		"storage":   {NumCols: 2, KeyCol: key, SizeCol: size, StorageCol: s3inventory.ColumnAt(2)},
+		"versionID": {NumCols: 2, KeyCol: key, SizeCol: size, VersionIDCol: s3inventory.ColumnAt(2)},
+	} {
+		if _, err := s3inventory.NewCSVReader(bytes.NewReader(nil), cfg); !errors.Is(err, s3inventory.ErrCSVColumnRange) {
+			t.Errorf("%s: NewCSVReader error = %v, want %v", name, err, s3inventory.ErrCSVColumnRange)
+		}
+	}
+}
+
+// TestCSVReader_WrongColumnCountIsAnAnomaly: a row that is cut off, or
+// has more or fewer columns than the schema, is counted and never read as
+// a STANDARD object; empty columns, as S3 writes them, are fine.
+func TestCSVReader_WrongColumnCountIsAnAnomaly(t *testing.T) {
+	cfg := s3inventory.CSVReaderConfig{
+		NumCols: 5, KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2), StorageCol: s3inventory.ColumnAt(3),
+	}
+	const good = `"b","ok","5","GLACIER",""` + "\n"
+	for name, tc := range map[string]struct {
+		data string
+		bad  uint64
+		rows int
+	}{
+		"complete":                     {good + good, 0, 2},
+		"no newline at the end":        {good + `"b","k","5","GLACIER",""`, 0, 2},
+		"unquoted":                     {"b,k,5,GLACIER,\n", 0, 1},
+		"CRLF":                         {`"b","k","5","GLACIER",""` + "\r\n", 0, 1},
+		"escaped quote":                {`"b","k","5","GLACIER","x""y"` + "\n" + good, 0, 2},
+		"after the size":               {`"b","k","5"` + "\n" + good, 1, 1},
+		"after the class":              {`"b","k","5","STANDARD_IA"` + "\n" + good, 1, 1},
+		"unquoted, after the size":     {"b,k,5\n" + good, 1, 1},
+		"unquoted, one too many":       {"b,k,5,GLACIER,,\n" + good, 1, 1},
+		"one too many":                 {`"b","k","5","GLACIER","",""` + "\n" + good, 1, 1},
+		"at the end, in the class":     {good + `"b","k","5","STANDARD`, 1, 1},
+		"at the end, opening the last": {good + `"b","k","5","GLACIER","`, 1, 1},
+		"at the end, in the last":      {good + `"b","k","5","GLACIER","x` + "\n", 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := mustCSVReader(t, strings.NewReader(tc.data), cfg)
+			rows := readAllRows(t, r)
+			if len(rows) != tc.rows {
+				t.Errorf("rows = %+v, want %d", rows, tc.rows)
+			}
+			for _, row := range rows {
+				if row.StorageClass != "GLACIER" {
+					t.Errorf("row %+v, want GLACIER", row)
+				}
+			}
+			if a := r.Anomalies(); a != (s3inventory.Anomalies{ColumnCounts: tc.bad}) {
+				t.Errorf("anomalies = %s, want %d wrong column counts", a, tc.bad)
 			}
 		})
 	}
@@ -317,7 +379,7 @@ func TestCSVAndParquetEquivalence(t *testing.T) {
 	// Read CSV
 	csvReader := mustCSVReader(t,
 		bytes.NewReader(csvBuf.Bytes()),
-		s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), StorageCol: s3inventory.ColumnAt(2)},
+		s3inventory.CSVReaderConfig{NumCols: 4, KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), StorageCol: s3inventory.ColumnAt(2)},
 	)
 	defer csvReader.Close()
 
@@ -581,12 +643,12 @@ func BenchmarkCSVInventoryReader(b *testing.B) {
 	for _, n := range benchutil.BenchmarkSizes() {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
 			benchCSVReader(b, benchCSVPayload(tm, benchInventoryRows(n)), n, s3inventory.CSVReaderConfig{
-				KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), StorageCol: s3inventory.ColumnAt(2), AccessTierCol: s3inventory.ColumnAt(3),
+				NumCols: 4, KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), StorageCol: s3inventory.ColumnAt(2), AccessTierCol: s3inventory.ColumnAt(3),
 			})
 		})
 		b.Run(fmt.Sprintf("n=%d/quoted", n), func(b *testing.B) {
 			benchCSVReader(b, benchQuotedCSVPayload(tm, benchInventoryRows(n)), n, s3inventory.CSVReaderConfig{
-				KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2), StorageCol: s3inventory.ColumnAt(3), AccessTierCol: s3inventory.ColumnAt(4),
+				NumCols: 5, KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2), StorageCol: s3inventory.ColumnAt(3), AccessTierCol: s3inventory.ColumnAt(4),
 			})
 		})
 	}

@@ -71,7 +71,7 @@ func TestCSVReader_DecodesURLEncodedKeys(t *testing.T) {
 		records = append(records, []string{encodeCSVKey(k), "1"})
 	}
 	r := mustCSVReader(t, bytes.NewReader(csvBytes(t, records)),
-		s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1)})
+		s3inventory.CSVReaderConfig{NumCols: 2, KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1)})
 
 	rows := readAllRows(t, r)
 	if len(rows) != len(specialKeys) {
@@ -87,7 +87,7 @@ func TestCSVReader_DecodesURLEncodedKeys(t *testing.T) {
 func TestCSVReader_KeepsUndecodableKeyVerbatim(t *testing.T) {
 	data := csvBytes(t, [][]string{{"bad%zz/key", "5"}, {"ok%20key", "6"}})
 	r := mustCSVReader(t, bytes.NewReader(data),
-		s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1)})
+		s3inventory.CSVReaderConfig{NumCols: 2, KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1)})
 
 	rows := readAllRows(t, r)
 	if len(rows) != 2 || rows[0].Key != "bad%zz/key" || rows[1].Key != "ok key" {
@@ -107,7 +107,7 @@ func TestCSVReader_SkipsDeleteMarkers(t *testing.T) {
 		{"a/gone2.txt", "", "false", "TRUE"},
 	})
 	r := mustCSVReader(t, bytes.NewReader(data),
-		s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), DeleteMarkerCol: s3inventory.ColumnAt(3)})
+		s3inventory.CSVReaderConfig{NumCols: 4, KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), DeleteMarkerCol: s3inventory.ColumnAt(3)})
 
 	rows := readAllRows(t, r)
 	if len(rows) != 2 || rows[0].Key != "a/live.txt" || rows[1].Key != "a/old.txt" {
@@ -185,7 +185,7 @@ func TestCSVAndParquet_SameKeysForSpecialCharacters(t *testing.T) {
 		pq = append(pq, S3InventoryRecord{Key: k, Size: int64(i + 1)})
 	}
 	csvRows := readAllRows(t, mustCSVReader(t, bytes.NewReader(csvBytes(t, records)),
-		s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1)}))
+		s3inventory.CSVReaderConfig{NumCols: 2, KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1)}))
 	pqRows := readAllRows(t, openParquet(t, pq))
 
 	if len(csvRows) != len(pqRows) {
@@ -208,13 +208,13 @@ func TestCSVReader_CountsEveryAnomaly(t *testing.T) {
 		{"a/bad-size.txt", "12x"},
 	})
 	r := mustCSVReader(t, bytes.NewReader(data),
-		s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1)})
+		s3inventory.CSVReaderConfig{NumCols: 2, KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1)})
 
 	rows := readAllRows(t, r)
 	if len(rows) != 2 || rows[0].Key != "a/ok.txt" || rows[1].Key != "a/bad-size.txt" || rows[1].Size != 0 {
 		t.Fatalf("rows = %+v", rows)
 	}
-	want := s3inventory.Anomalies{ShortRows: 1, MissingKeys: 1, BadSizes: 1}
+	want := s3inventory.Anomalies{ColumnCounts: 1, MissingKeys: 1, BadSizes: 1}
 	if got := r.Anomalies(); got != want {
 		t.Errorf("Anomalies() = %+v, want %+v", got, want)
 	}
@@ -278,7 +278,7 @@ func TestNoncurrentVersions(t *testing.T) {
 		}
 
 		return mustCSVReader(t, bytes.NewReader(csvBytes(t, records)), s3inventory.CSVReaderConfig{
-			KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), IsLatestCol: s3inventory.ColumnAt(2),
+			NumCols: 3, KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), IsLatestCol: s3inventory.ColumnAt(2),
 		})
 	}
 	for name, tc := range map[string]struct {
@@ -310,17 +310,6 @@ func TestNoncurrentVersions(t *testing.T) {
 	}
 }
 
-// TestShortRowWithoutIsLatest: a CSV row that ends before IsLatest
-// doesn't say either.
-func TestShortRowWithoutIsLatest(t *testing.T) {
-	r := mustCSVReader(t, strings.NewReader("k,1\n"), s3inventory.CSVReaderConfig{
-		KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), IsLatestCol: s3inventory.ColumnAt(5),
-	})
-	if rows := readAllRows(t, r); len(rows) != 1 || rows[0].Noncurrent || r.Anomalies().BadIsLatest != 1 {
-		t.Errorf("rows %+v, anomalies %s", rows, r.Anomalies())
-	}
-}
-
 // TestColumnsOfACurrentInventory: without a version column nothing
 // claims to list versions.
 func TestColumnsOfACurrentInventory(t *testing.T) {
@@ -329,7 +318,7 @@ func TestColumnsOfACurrentInventory(t *testing.T) {
 		t.Errorf("columns = %+v", c)
 	}
 	csvReader := mustCSVReader(t, strings.NewReader(""), s3inventory.CSVReaderConfig{
-		KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), VersionIDCol: s3inventory.ColumnAt(2),
+		NumCols: 3, KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), VersionIDCol: s3inventory.ColumnAt(2),
 	})
 	if c := csvReader.Columns(); c != (s3inventory.Columns{AllVersions: true}) {
 		t.Errorf("columns with only VersionId = %+v", c)

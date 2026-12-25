@@ -514,6 +514,7 @@ func TestEncodeParquet_MatchesCSVColumns(t *testing.T) {
 func TestEncodeParquet_ReaderMatchesCSVReader(t *testing.T) {
 	objects := parquetObjects()
 	csvReader, err := s3inventory.NewCSVReader(strings.NewReader(encodeCSV(t, 7, objects)), s3inventory.CSVReaderConfig{
+		NumCols:       7,
 		KeyCol:        s3inventory.ColumnAt(1),
 		SizeCol:       s3inventory.ColumnAt(2),
 		StorageCol:    s3inventory.ColumnAt(5),

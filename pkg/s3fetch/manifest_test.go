@@ -114,6 +114,9 @@ func TestManifestColumnIndex(t *testing.T) {
 	if sizeIdx != 2 {
 		t.Errorf("SizeColumnIndex = %d, want 2", sizeIdx)
 	}
+	if got := manifest.ColumnCount(); got != 5 {
+		t.Errorf("ColumnCount = %d, want 5", got)
+	}
 }
 
 func TestManifestColumnIndex_CaseInsensitive(t *testing.T) {
