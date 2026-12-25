@@ -17,7 +17,7 @@ import (
 //	Magic:    4 bytes  (0x45585453 = "EXTS")
 //	Version:  4 bytes
 //	Count:    8 bytes  (records)
-//	Checksum: 4 bytes  (CRC-32C of the records)
+//	Checksum: 4 bytes  (CRC-32C of the records, then the count)
 //
 // then the records in sorted order, each in the varint layout
 // encodeRunRecord writes (types.go). They are not compressed: zstd halved
@@ -32,6 +32,11 @@ const (
 
 //nolint:gochecknoglobals // constant table
 var runFileTable = crc32.MakeTable(crc32.Castagnoli)
+
+// runFileSum is a run file's checksum, for count records summing to crc.
+func runFileSum(crc uint32, count uint64) uint32 {
+	return crc32.Update(crc, runFileTable, binary.LittleEndian.AppendUint64(nil, count))
+}
 
 // DefaultRunBufferSize is the default I/O buffer for run-file reader
 // and writer instances when the caller passes 0. Big enough to
@@ -257,7 +262,7 @@ func (w *RunWriter) Close() error {
 	header = binary.LittleEndian.AppendUint32(header, runFileMagic)
 	header = binary.LittleEndian.AppendUint32(header, runFileVersion)
 	header = binary.LittleEndian.AppendUint64(header, w.enc.count)
-	header = binary.LittleEndian.AppendUint32(header, w.crc)
+	header = binary.LittleEndian.AppendUint32(header, runFileSum(w.crc, w.enc.count))
 	if _, err := w.file.WriteAt(header, 0); err != nil {
 		return errors.Join(fmt.Errorf("write header: %w", err), w.closeFile())
 	}
@@ -373,8 +378,8 @@ func (r *RunReader) end() error {
 	if _, err := io.Copy(io.Discard, r.body); err != nil {
 		return fmt.Errorf("read to the end of the run: %w", err)
 	}
-	if r.body.crc != r.want {
-		return fmt.Errorf("%w: checksum %08x, want %08x", errRunRecordCorrupt, r.body.crc, r.want)
+	if sum := runFileSum(r.body.crc, r.count); sum != r.want {
+		return fmt.Errorf("%w: checksum %08x, want %08x", errRunRecordCorrupt, sum, r.want)
 	}
 
 	return io.EOF

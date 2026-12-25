@@ -259,7 +259,7 @@ func TestRunFileSize(t *testing.T) {
 	}
 }
 
-// TestRunFileRefusesDamage: a run with any byte changed, cut short or
+// TestRunFileRefusesDamage: a run with any bit changed, cut short or
 // added to does not read to a clean end.
 func TestRunFileRefusesDamage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "damaged.run")
@@ -279,12 +279,12 @@ func TestRunFileRefusesDamage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read file: %v", err)
 	}
+	path = filepath.Join(t.TempDir(), "copy.run")
 	readToEnd := func(data []byte) error {
-		path := filepath.Join(t.TempDir(), "damaged.run")
 		if err := os.WriteFile(path, data, 0o600); err != nil { //nolint:gosec // a file in the test's own directory
 			t.Fatalf("write file: %v", err)
 		}
-		reader, err := extsort.OpenRunFile(path, 0)
+		reader, err := extsort.OpenRunFile(path, 4096)
 		if err != nil {
 			return err //nolint:wrapcheck // the test only looks for io.EOF
 		}
@@ -300,10 +300,12 @@ func TestRunFileRefusesDamage(t *testing.T) {
 		t.Fatalf("whole run: %v, want io.EOF", err)
 	}
 	for i := range whole {
-		bad := bytes.Clone(whole)
-		bad[i] ^= 1
-		if err := readToEnd(bad); errors.Is(err, io.EOF) {
-			t.Errorf("byte %d of %d changed, and the run read to a clean end", i, len(whole))
+		for bit := range 8 {
+			bad := bytes.Clone(whole)
+			bad[i] ^= 1 << bit
+			if err := readToEnd(bad); errors.Is(err, io.EOF) {
+				t.Errorf("bit %d of byte %d of %d changed, and the run read to a clean end", bit, i, len(whole))
+			}
 		}
 	}
 	for _, bad := range [][]byte{whole[:len(whole)-1], append(bytes.Clone(whole), 0)} {
