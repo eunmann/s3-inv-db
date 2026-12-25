@@ -94,7 +94,7 @@ type RunView struct {
 	// Date and LongDate name the run among its configuration's.
 	Date, LongDate       string
 	AutoLoadBackoffUntil string
-	// NoRoom says why the disk budget refuses to load the run.
+	// NoRoom says why a load by hand would be refused.
 	NoRoom string
 	// PrevLoaded is the loaded run of the configuration before this one.
 	PrevLoaded           inventory.ID
@@ -241,8 +241,8 @@ func (h *Handlers) runView(v inventory.MergedInventory, job *jobs.Job) RunView {
 	return run
 }
 
-// addFit says on a run that could be loaded whether the disk budget lets
-// it.
+// addFit says on a run that could be loaded whether a load by hand would
+// be admitted.
 func (h *Handlers) addFit(ctx context.Context, run *RunView) {
 	if !run.CanLoad() {
 		return
