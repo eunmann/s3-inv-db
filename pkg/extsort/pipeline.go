@@ -437,6 +437,7 @@ func manifestColumns(manifest *s3fetch.Manifest, chunkFormat s3fetch.InventoryFo
 	}
 
 	return s3inventory.CSVReaderConfig{
+		NumCols:         manifest.ColumnCount(),
 		KeyCol:          s3inventory.ColumnAt(key),
 		SizeCol:         s3inventory.ColumnAt(size),
 		StorageCol:      s3inventory.ColumnAt(manifest.OptionalColumnIndex("StorageClass")),

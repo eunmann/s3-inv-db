@@ -99,6 +99,25 @@ A prefix spread evenly over very many children has few parts or none;
 `Inventory` and `Configurations` give each run's `Totals`, also after it
 is unloaded.
 
+## Loading a run
+
+`Load` takes the ID of any run `Configurations` lists, builds it if need
+be and returns once it is loaded:
+
+```go
+inv, err := c.Load(ctx, "my-bucket/daily/2026-10-24T01-00Z")
+switch {
+case errors.Is(err, client.ErrLoadFailed):
+    // the build failed or was cancelled; err says why
+    err = c.RetryJob(ctx, inv.Job.ID)
+case errors.Is(err, client.ErrConflict):
+    // it is already loaded
+}
+```
+
+When `ctx` ends first the build goes on: `inv.Job.ID` cancels it
+(`CancelJob`), and `Inventory` gives its state.
+
 ## Errors
 
 A non-2xx answer is a `*client.Error` with the status code and the
@@ -109,7 +128,7 @@ apart:
 | Sentinel | Status | For example |
 |---|---|---|
 | `client.ErrNotFound` | 404 | no such inventory, prefix or running job |
-| `client.ErrConflict` | 409 | the inventory is not loaded, or is loading |
+| `client.ErrConflict` | 409 | the inventory is not loaded, or `Load` finds it loaded |
 | `client.ErrTooLarge` | 413 | a `BatchStats` body over the server's limit |
 | `client.ErrTooManyRequests` | 429 | a proxy in front of the server is rate limiting |
 | `client.ErrUnavailable` | 503 | the server has no S3 or index source for a route that needs one |

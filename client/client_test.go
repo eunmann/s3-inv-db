@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/eunmann/s3-inv-db/client"
 )
@@ -446,5 +447,77 @@ func TestMalformedResponse(t *testing.T) {
 	c, _ := newRecordingClient(t, http.StatusOK, `{"cap_bytes":`)
 	if _, err := c.DiskBudget(t.Context()); err == nil {
 		t.Error("a truncated body decoded without error")
+	}
+}
+
+// loadServer answers the load with the first of answers and each poll
+// with the next, the last one over and over.
+func loadServer(t *testing.T, answers ...string) (*client.Client, *atomic.Int64) {
+	t.Helper()
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if wantLoad := n == 1; wantLoad != (r.Method == http.MethodPost) {
+			t.Errorf("call %d is a %s %s", n, r.Method, r.URL.Path)
+		}
+		if n == 1 {
+			w.WriteHeader(http.StatusAccepted)
+		}
+		_, _ = io.WriteString(w, answers[min(int(n), len(answers))-1])
+	}))
+	t.Cleanup(srv.Close)
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return c, &calls
+}
+
+// TestLoad_WaitsForTheBuild: Load returns once the job it started ends,
+// and a build that didn't succeed is an error saying why.
+func TestLoad_WaitsForTheBuild(t *testing.T) {
+	const (
+		queued  = `{"state":"not_loaded","job":{"id":"j1","state":"queued"}}`
+		running = `{"state":"loading","job":{"id":"j1","state":"running"}}`
+	)
+	for name, tc := range map[string]struct {
+		answers []string
+		err     string
+		calls   int64
+	}{
+		"loaded":    {[]string{queued, running, `{"state":"loaded","job":{"id":"j1","state":"succeeded"}}`}, "", 3},
+		"at once":   {[]string{`{"state":"loaded","job":{"id":"j1","state":"succeeded"}}`}, "", 1},
+		"no job":    {[]string{`{"state":"loaded"}`}, "", 1},
+		"failed":    {[]string{queued, `{"state":"error","job":{"id":"j1","state":"failed","error":"no space"}}`}, "failed: no space", 2},
+		"cancelled": {[]string{queued, `{"state":"not_loaded","job":{"id":"j1","state":"cancelled"}}`}, "cancelled", 2},
+		"aborted":   {[]string{queued, `{"state":"not_loaded","job":{"id":"j1","state":"aborted","error":"restart"}}`}, "restart", 2},
+		"job lost":  {[]string{queued, `{"state":"not_loaded"}`}, "lost job j1", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, calls := loadServer(t, tc.answers...)
+			got, err := c.Load(t.Context(), runID)
+			switch {
+			case tc.err == "" && (err != nil || got.State != client.StateLoaded):
+				t.Errorf("Load = %+v, %v; want it loaded", got, err)
+			case tc.err != "" && (!errors.Is(err, client.ErrLoadFailed) || !strings.Contains(err.Error(), tc.err)):
+				t.Errorf("Load error = %v, want ErrLoadFailed with %q", err, tc.err)
+			}
+			if calls.Load() != tc.calls {
+				t.Errorf("%d calls, want %d", calls.Load(), tc.calls)
+			}
+		})
+	}
+}
+
+// TestLoad_StopsWaitingWithTheContext: the build goes on without Load,
+// and its job is known.
+func TestLoad_StopsWaitingWithTheContext(t *testing.T) {
+	c, _ := loadServer(t, `{"state":"loading","job":{"id":"j1","state":"running"}}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	got, err := c.Load(ctx, runID)
+	if !errors.Is(err, context.DeadlineExceeded) || got.Job == nil || got.Job.ID != "j1" {
+		t.Errorf("Load = %+v, %v; want the deadline and job j1", got, err)
 	}
 }

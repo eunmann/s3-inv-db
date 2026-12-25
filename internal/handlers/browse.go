@@ -284,6 +284,7 @@ func (h *Handlers) addBefore(level *BrowseLevel, other *indexread.Index, opts br
 		return &a
 	}
 	level.Before.Prefix = held(level.Prefix)
+	level.Before.UnpricedTiers = h.prices.Unpriced(buf)
 	if pos, ok := other.Lookup(level.Prefix); ok && opts.direct {
 		direct, err := h.levels.DirectObjects(other, pos)
 		if err != nil {

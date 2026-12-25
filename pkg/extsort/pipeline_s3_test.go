@@ -487,6 +487,22 @@ func TestPipelineRun_CSVGzipDetectedByContent(t *testing.T) {
 	}
 }
 
+// A CSV row cut off before its storage class fails the build: read as
+// STANDARD it would put its bytes in the wrong class.
+func TestPipelineRun_FailsOnCutOffRow(t *testing.T) {
+	fc := s3test.FetchClient(t)
+	manifest := uploadCSVInventory(t, fc, "Bucket, Key, Size, StorageClass",
+		[][]string{
+			{"src", "a/ok.txt", "100", "GLACIER"},
+			{"src", "a/cut.txt", "100"},
+		})
+
+	_, err := extsort.NewPipeline(extsort.DefaultConfig(), fc).Run(t.Context(), manifest, filepath.Join(t.TempDir(), "index"))
+	if !errors.Is(err, extsort.ErrInventoryAnomalies) || !strings.Contains(err.Error(), "1 rows with a wrong column count") {
+		t.Fatalf("Run error = %v, want ErrInventoryAnomalies counting the row", err)
+	}
+}
+
 // A row that can't be read exactly fails the build (exact answers):
 // here a size that doesn't parse. AllowAnomalies accepts it, indexed as 0.
 func TestPipelineRun_FailsOnAnomalousRows(t *testing.T) {

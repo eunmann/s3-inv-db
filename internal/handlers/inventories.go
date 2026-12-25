@@ -11,6 +11,7 @@ import (
 
 	"github.com/eunmann/s3-inv-db/client"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
+	"github.com/eunmann/s3-inv-db/internal/jobs"
 	"github.com/rs/zerolog"
 )
 
@@ -250,14 +251,56 @@ func (h *Handlers) GetInventoryAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, h.inventoryJSON(&info))
+	WriteJSON(w, http.StatusOK, h.inventoryWithJobJSON(r.Context(), &info))
 }
 
-// LoadInventoryAPI loads an inventory index. Build runs under
+// inventoryWithJobJSON is inventoryJSON with a discovered run's newest
+// build.
+func (h *Handlers) inventoryWithJobJSON(ctx context.Context, info *inventory.Info) client.Inventory {
+	out := h.inventoryJSON(info)
+	if h.jobStore == nil || !info.ID.Split().OK {
+		return out
+	}
+	if j := h.latestJobOrNil(ctx, info.ID); j != nil && j.Kind == jobs.KindBuild {
+		out.Job = &client.Job{ID: string(j.ID), State: client.JobState(j.State), Error: j.Error}
+	}
+
+	return out
+}
+
+// loadRunAPI starts a discovered run's build, or joins the one under way,
+// and answers 202 with its job.
+func (h *Handlers) loadRunAPI(w http.ResponseWriter, r *http.Request, id inventory.ID) {
+	if err := h.buildRun(r.Context(), id, nil); err != nil && !errors.Is(err, jobs.ErrDuplicateInventory) {
+		respondBuildRunError(w, r, err, id, WriteJSONError)
+
+		return
+	}
+	info, ok := h.manager.Get(id)
+	if !ok {
+		WriteJSONError(w, http.StatusGone, "inventory was removed concurrently")
+
+		return
+	}
+	WriteJSON(w, http.StatusAccepted, h.inventoryWithJobJSON(r.Context(), &info))
+}
+
+// LoadInventoryAPI loads an inventory: a discovered run in the
+// background, a registered index before it answers. That runs under
 // WithoutCancel so a navigate-away or htmx-side cancellation doesn't
 // poison the state with "context canceled".
 func (h *Handlers) LoadInventoryAPI(w http.ResponseWriter, r *http.Request) {
 	id := inventory.ID(pathParam(r, "id"))
+	if id.Split().OK && h.discovery.Enabled() {
+		h.loadRunAPI(w, r, id)
+
+		return
+	}
+	if info, ok := h.manager.Get(id); ok && strings.HasPrefix(info.Path, "s3://") {
+		WriteJSONError(w, http.StatusServiceUnavailable, "this run is built from S3 (start the server with --s3-source or --index-source)")
+
+		return
+	}
 	loadCtx := context.WithoutCancel(r.Context())
 	h.runInventoryOp(w, r, id, "load", func(_ context.Context) error {
 		return h.manager.Load(loadCtx, id)

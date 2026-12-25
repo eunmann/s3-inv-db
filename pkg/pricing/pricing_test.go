@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/pricing"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
+	"github.com/google/go-cmp/cmp"
 )
 
 // TestComputeMonthlyCost_NegativePriceDoesNotWrap guards against a
@@ -488,6 +490,60 @@ func TestLoadPriceTable_InvalidJSON(t *testing.T) {
 	_, err := pricing.LoadPriceTable(path)
 	if err == nil {
 		t.Error("expected error for invalid JSON")
+	}
+}
+
+// TestLoadPriceTable_Refuses: anything in the file that would leave a
+// price out or make one up is refused, by name.
+func TestLoadPriceTable_Refuses(t *testing.T) {
+	for name, tc := range map[string]struct{ data, names string }{
+		"unknown field":         {`{"per_gb_month":{"STANDARD":0.023},"monitoring_per_1000":0.1}`, "monitoring_per_1000"},
+		"misspelt price map":    {`{"per_gb_mnth":{"STANDARD":0.023}}`, "per_gb_mnth"},
+		"unknown storage class": {`{"per_gb_month":{"STANDARD":0.023,"STANDRAD_IA":0.0125}}`, "STANDRAD_IA"},
+		"lower-case class":      {`{"per_gb_month":{"standard":0.023}}`, "standard"},
+		"negative price":        {`{"per_gb_month":{"STANDARD":0.023,"GLACIER":-0.0036}}`, "GLACIER"},
+		"null price":            {`{"per_gb_month":{"STANDARD":null}}`, "STANDARD"},
+		"price out of range":    {`{"per_gb_month":{"STANDARD":1e999}}`, "1e999"},
+		"negative monitoring":   {`{"per_gb_month":{"STANDARD":0.023},"monitoring_per_1000_objects":-1}`, "monitoring_per_1000_objects"},
+		"negative PUT":          {`{"per_gb_month":{"STANDARD":0.023},"put_per_1000_requests":-1}`, "put_per_1000_requests"},
+		"negative overhead":     {`{"per_gb_month":{"STANDARD":0.023},"standard_price_per_gb":-1}`, "standard_price_per_gb"},
+		"no prices":             {`{"name":"mine"}`, "per_gb_month"},
+		"empty price map":       {`{"per_gb_month":{}}`, "per_gb_month"},
+		"trailing value":        {`{"per_gb_month":{"STANDARD":0.023}} {}`, "after"},
+		"trailing garbage":      {`{"per_gb_month":{"STANDARD":0.023}}]`, "after"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "prices.json")
+			if err := os.WriteFile(path, []byte(tc.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			pt, err := pricing.LoadPriceTable(path)
+			if err == nil || !strings.Contains(err.Error(), tc.names) {
+				t.Errorf("LoadPriceTable = %+v, %v; want an error naming %q", pt, err, tc.names)
+			}
+		})
+	}
+}
+
+// TestLoadPriceTable_AcceptsTheDefault: the built-in table, written out as
+// a starting point, loads as itself.
+func TestLoadPriceTable_AcceptsTheDefault(t *testing.T) {
+	want := pricing.DefaultUSEast1Prices()
+	want.PerGBMonth["SNOW"] = 0
+	data, err := json.MarshalIndent(want, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "prices.json")
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := pricing.LoadPriceTable(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("loaded table (-want +got):\n%s", diff)
 	}
 }
 

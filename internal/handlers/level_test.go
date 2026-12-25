@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,6 +203,46 @@ func TestLevelPages_UnpricedTiers(t *testing.T) {
 	for name, want := range map[string]string{"Outposts": "not priced", "a/": "not priced", "Standard": "$0.03", "b/": "$0.03"} {
 		if rows[name] != want {
 			t.Errorf("%s costs %q, want %q", name, rows[name], want)
+		}
+	}
+}
+
+// TestUnpricedClassesAreNamed: every total that leaves out a class without
+// a price names it, also when only the run compared with holds it.
+func TestUnpricedClassesAreNamed(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	t.Cleanup(func() { _ = mgr.Close() })
+	registerCostIndex(t, mgr, levelID, []costObj{{"a/x", 9 * gib, tiers.Outposts}, {"b/x", gib, tiers.Standard}})
+	registerCostIndex(t, mgr, levelNext, []costObj{{"b/x", gib, tiers.Standard}, {"b/y", gib, tiers.Snow}})
+	h := newWiredHandlers(t, mgr)
+
+	from, to := url.QueryEscape(levelID), url.QueryEscape(levelNext)
+	compared := getJSON[client.CompareResponse](t, h.CompareLevelAPI, "/api/compare?from="+from+"&to="+to)
+	space := getJSON[client.SpaceResponse](t, h.SpaceAPI, "/api/space?inventory_id="+from)
+	priced := getJSON[client.SpaceResponse](t, h.SpaceAPI, "/api/space?prefix=b%2F&inventory_id="+from)
+	browse := getJSON[client.BrowseResponse](t, h.BrowseLevelAPI, "/api/browse?inventory_id="+to+"&compare_with="+from)
+	for name, c := range map[string]struct{ got, want []string }{
+		"compare":       {compared.UnpricedTiers, []string{"OUTPOSTS", "SNOW"}},
+		"space":         {space.UnpricedTiers, []string{"OUTPOSTS"}},
+		"priced prefix": {priced.UnpricedTiers, nil},
+		"browse before": {browse.Before.UnpricedTiers, []string{"OUTPOSTS"}},
+	} {
+		if !slices.Equal(c.got, c.want) {
+			t.Errorf("%s API: unpriced_tiers = %q, want %q", name, c.got, c.want)
+		}
+	}
+
+	const note = "Without Outposts, Snow: not priced."
+	browsed := serveLevel(t, h.BrowsePage, "/browse?inventory=logs/inv&since="+url.QueryEscape("2026-01-01T00-00Z"), true)
+	pages := map[string]*goquery.Document{
+		"browse":   parseHTMLFragment(t, browsed.Body.String()),
+		"compare":  parseHTMLFragment(t, levelPages["compare"](t, h, url.Values{}, true).Body.String()),
+		"overview": getOverview(t, h),
+		"runs":     getRuns(t, h, "logs/inv", ""),
+	}
+	for name, doc := range pages {
+		if got := squash(doc.Text()); !strings.Contains(got, note) {
+			t.Errorf("%s page doesn't say %q: %s", name, note, got)
 		}
 	}
 }

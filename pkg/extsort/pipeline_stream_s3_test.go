@@ -135,7 +135,7 @@ type prefixTotals struct{ objects, bytes uint64 }
 func downloadedTotals(t *testing.T, fc *s3fetch.Client, bucket string, chunks []csvChunk) map[string]prefixTotals {
 	t.Helper()
 	want := map[string]prefixTotals{}
-	cols := s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2)}
+	cols := s3inventory.CSVReaderConfig{NumCols: 3, KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2)}
 	for _, chunk := range chunks {
 		obj, _, err := fc.DownloadObject(t.Context(), bucket, chunk.key)
 		if err != nil {

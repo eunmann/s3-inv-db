@@ -171,9 +171,7 @@ func printQueryText(r queryOutput, showTiers, estimateCost, hasClasses bool) {
 		if showTiers {
 			printPerTierCosts(r.CostEstimate.PerTierMicrodollars)
 		}
-		for _, tier := range r.CostEstimate.UnpricedTiers {
-			fmt.Fprintf(os.Stdout, "  %s: not priced\n", tier)
-		}
+		printUnpriced(r.CostEstimate.UnpricedTiers)
 	}
 }
 

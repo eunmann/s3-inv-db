@@ -70,7 +70,6 @@ type BrowseLevelView struct {
 	Change      *RunChange
 	AvgObject   templates.Quantity
 	Coverage    string
-	Unpriced    []string
 	ClassLine   string
 	Classes     []ClassRow
 	Space       *SpaceView
@@ -454,9 +453,7 @@ func (t *browseTarget) rootLabel() string { return rootLabel(t.inventoryID) }
 
 func (h *Handlers) fillLevel(view *BrowseLevelView, idx, before *indexread.Index, pos uint64, t *browseTarget) error {
 	classes := idx.TierBreakdown(pos)
-	cost := pricing.ComputeMonthlyCost(classes, h.priceTable)
 	view.RunFigures = h.figuresOf(idx, idx.Stats(pos), classes)
-	view.Unpriced = cost.Unpriced
 	if view.Objects > 0 {
 		view.AvgObject = templates.Bytes(view.Bytes / view.Objects)
 	}
@@ -468,6 +465,7 @@ func (h *Handlers) fillLevel(view *BrowseLevelView, idx, before *indexread.Index
 			was = h.figuresOf(before, before.Stats(p), classesBefore)
 		}
 		view.Change = new(changeSince(&was, &view.RunFigures))
+		view.Unpriced = unpricedIn(&view.RunFigures, &was)
 		view.CompareHref = h.base.CompareLink(string(t.compareWith), string(t.inventoryID), t.prefix, "", false)
 	}
 	view.Coverage = h.coverageText(idx, pos, classes)
@@ -500,6 +498,7 @@ func (h *Handlers) figuresOf(idx *indexread.Index, s indexread.Stats, classes []
 	return RunFigures{
 		Objects: s.ObjectCount, Bytes: s.TotalBytes, NoClasses: idx.NoStorageClass(),
 		CostMicro: h.prices.MonthlyTotal(classes), CostKnown: s.ObjectCount == 0 || h.prices.Priced(classes),
+		Unpriced: h.prices.Unpriced(classes),
 	}
 }
 

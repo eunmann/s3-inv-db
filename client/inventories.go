@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 )
@@ -47,7 +48,32 @@ type Inventory struct {
 	// Totals is what the run held when last loaded, kept when it is
 	// unloaded; nil before its first load.
 	Totals *RunTotals `json:"totals,omitempty"`
+	// Job is a discovered run's newest build; nil when it has none.
+	Job *Job `json:"job,omitempty"`
 }
+
+// JobState is where a Job is.
+type JobState string
+
+// Job states. JobAborted is a job a server restart cut off.
+const (
+	JobQueued    JobState = "queued"
+	JobRunning   JobState = "running"
+	JobSucceeded JobState = "succeeded"
+	JobFailed    JobState = "failed"
+	JobCancelled JobState = "cancelled"
+	JobAborted   JobState = "aborted"
+)
+
+// Job is a background build of a run. CancelJob and RetryJob take its ID.
+type Job struct {
+	ID    string   `json:"id"`
+	State JobState `json:"state"`
+	// Error is why it failed.
+	Error string `json:"error,omitempty"`
+}
+
+func (j *Job) live() bool { return j.State == JobQueued || j.State == JobRunning }
 
 // RunTotals is a whole run's objects, by storage class, at the server's
 // current prices.
@@ -183,15 +209,43 @@ func (c *Client) Register(ctx context.Context, req RegisterInventoryRequest) (In
 	return out, err
 }
 
-// Load loads an inventory and waits for it: POST
-// /api/inventories/{id}/load. ErrConflict when it is not in a state
-// that loads.
+// Load loads an inventory and waits until it is loaded: POST
+// /api/inventories/{id}/load. A discovered run is built in the
+// background, or joined when it is being built: ErrLoadFailed when that
+// fails or is cancelled. When ctx ends first the build goes on; the
+// returned Inventory's Job says which it is. ErrNotFound for a run S3
+// doesn't hold, ErrConflict when it is already loaded.
 func (c *Client) Load(ctx context.Context, id string) (Inventory, error) {
 	var out Inventory
-	err := c.do(ctx, request{method: http.MethodPost, path: inventoryPath(id) + "/load", out: &out})
+	if err := c.do(ctx, request{method: http.MethodPost, path: inventoryPath(id) + "/load", out: &out}); err != nil || out.Job == nil {
+		return out, err
+	}
+	for wait := firstLoadPoll; out.Job.live(); wait = min(2*wait, maxLoadPoll) {
+		select {
+		case <-ctx.Done():
+			return out, fmt.Errorf("client: wait for %s to load: %w", id, ctx.Err())
+		case <-time.After(wait):
+		}
+		now, err := c.Inventory(ctx, id)
+		if err != nil {
+			return out, err
+		}
+		if now.Job == nil {
+			return now, fmt.Errorf("%w: %s: the server lost job %s", ErrLoadFailed, id, out.Job.ID)
+		}
+		out = now
+	}
+	if out.Job.State != JobSucceeded {
+		return out, fmt.Errorf("%w: %s: build %s: %s", ErrLoadFailed, id, out.Job.State, out.Job.Error)
+	}
 
-	return out, err
+	return out, nil
 }
+
+const (
+	firstLoadPoll = 100 * time.Millisecond
+	maxLoadPoll   = 2 * time.Second
+)
 
 // Unload unloads an inventory; a discovered run's index is deleted from
 // disk: POST /api/inventories/{id}/unload.

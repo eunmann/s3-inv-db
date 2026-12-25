@@ -68,9 +68,9 @@ func TestLevelSpoolWritesEveryRecordInOrder(t *testing.T) {
 // at depth i%4 for every i below n, each depth in order.
 func checkSpoolTestDepths(t *testing.T, s *levelSpool, n int) {
 	t.Helper()
+	r := newSpoolReader()
 	for depth := range 4 {
-		r, err := s.open(depth)
-		if err != nil {
+		if err := r.openDepth(s, depth); err != nil {
 			t.Fatal(err)
 		}
 		i := depth
@@ -114,23 +114,19 @@ func TestLevelSpoolMarks(t *testing.T) {
 		if err := s.finish(); err != nil {
 			t.Fatal(err)
 		}
-		r := newSectionReader()
-		for depth, sf := range s.depths {
-			checkDepthMarks(t, r, sf, depth, every)
+		r := newSpoolReader()
+		for depth := range s.depths {
+			checkDepthMarks(t, r, s, depth, every)
 		}
 	}
 }
 
-// checkDepthMarks reads sf, a depth of the spool TestLevelSpoolMarks
+// checkDepthMarks reads a depth of s, the spool TestLevelSpoolMarks
 // filled, from each of its marks.
-func checkDepthMarks(t *testing.T, r *spoolReader, sf *spoolFile, depth int, every uint64) {
+func checkDepthMarks(t *testing.T, r *spoolReader, s *levelSpool, depth int, every uint64) {
 	t.Helper()
-	f, err := os.Open(sf.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if info, err := f.Stat(); err != nil || uint64(info.Size()) != sf.size {
+	sf := s.depths[depth]
+	if info, err := os.Stat(sf.path); err != nil || uint64(info.Size()) != sf.size {
 		t.Fatalf("depth %d: file %v (%v), %d bytes counted", depth, info.Size(), err, sf.size)
 	}
 	if want := (sf.rows + every - 1) / every; uint64(len(sf.marks)) != want {
@@ -145,7 +141,9 @@ func checkDepthMarks(t *testing.T, r *spoolReader, sf *spoolFile, depth int, eve
 		if j+1 < len(sf.marks) {
 			end = sf.marks[j+1].off
 		}
-		r.section(f, depth, m.off, end)
+		if err := r.open(s, depth, m.off, end); err != nil {
+			t.Fatal(err)
+		}
 		var got spoolRecord
 		for {
 			if _, err := r.next(&got, nil); errors.Is(err, io.EOF) {
@@ -161,6 +159,9 @@ func checkDepthMarks(t *testing.T, r *spoolReader, sf *spoolFile, depth int, eve
 				stored += k - 1
 			}
 			local++
+		}
+		if err := r.close(); err != nil {
+			t.Fatal(err)
 		}
 		if want := min(uint64(j+1)*every, sf.rows); local != want {
 			t.Fatalf("depth %d: read up to row %d from mark %d, want %d", depth, local, j, want)
@@ -516,8 +517,9 @@ func BenchmarkLevelSpoolRead(b *testing.B) {
 	var vals []uint64
 	b.ReportAllocs()
 	b.ResetTimer()
+	r := newSpoolReader()
 	for range b.N {
-		r, err := s.open(0)
+		err := r.openDepth(s, 0)
 		if err != nil {
 			b.Fatal(err)
 		}

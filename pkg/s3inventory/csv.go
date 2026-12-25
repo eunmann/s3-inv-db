@@ -71,8 +71,9 @@ type Columns struct {
 // direct scan of the inventory, so the pipeline fails on any of them
 // unless told to accept them.
 type Anomalies struct {
-	// ShortRows: CSV rows without the key or size column. Skipped.
-	ShortRows uint64
+	// ColumnCounts: CSV rows with more or fewer columns than the schema,
+	// or cut off inside a quoted one. Skipped.
+	ColumnCounts uint64
 	// MissingKeys: rows whose key is empty (CSV) or null (Parquet). Skipped.
 	MissingKeys uint64
 	// BadSizes: sizes that don't parse (CSV) or are null (Parquet).
@@ -88,26 +89,28 @@ type Anomalies struct {
 
 // Total is the number of anomalous rows.
 func (a Anomalies) Total() uint64 {
-	return a.ShortRows + a.MissingKeys + a.BadSizes + a.UndecodableKeys + a.BadIsLatest
+	return a.ColumnCounts + a.MissingKeys + a.BadSizes + a.UndecodableKeys + a.BadIsLatest
 }
 
 func (a Anomalies) String() string {
-	return fmt.Sprintf("%d short rows, %d missing keys, %d bad sizes, %d undecodable keys, %d bad IsLatest values",
-		a.ShortRows, a.MissingKeys, a.BadSizes, a.UndecodableKeys, a.BadIsLatest)
+	return fmt.Sprintf("%d rows with a wrong column count, %d missing keys, %d bad sizes, %d undecodable keys, %d bad IsLatest values",
+		a.ColumnCounts, a.MissingKeys, a.BadSizes, a.UndecodableKeys, a.BadIsLatest)
 }
 
 // CSVReader reads S3 inventory records from CSV streams. S3 writes each
 // record on one line with every field plain or quoted, and keys are URL
 // encoded, so no field holds a quote, comma or newline: such lines are
 // split in place, the fields viewing the line, and only the fields up to
-// the last configured column are kept. The first line that is not of
-// that shape (an escaped or stray quote, a quoted field running over
-// the line end, a line longer than the buffer) hands that line and
-// everything after it to encoding/csv, configured as before, so the
-// records are what encoding/csv alone would return.
+// the last configured column are kept; the rest are counted. The first
+// line that is not of that shape (an escaped or stray quote, a quoted
+// field running over the line end, a line longer than the buffer) hands
+// that line and everything after it to encoding/csv, configured as
+// before, so the records are what encoding/csv alone would return.
 type CSVReader struct {
 	lines           *bufio.Reader // nil once encoding/csv took over
 	fields          []string
+	numFields       int // the current record's fields, kept or not; 0 when cut off
+	numCols         int
 	maxFields       int // fields kept per line split in place
 	csvReader       *csv.Reader
 	stream          io.Closer      // the stream NewCSVReaderFromStream read
@@ -127,6 +130,10 @@ type CSVReader struct {
 // ErrCSVColumnUnset is returned for a CSVReaderConfig without its key
 // or size column.
 var ErrCSVColumnUnset = errors.New("required CSV column not set")
+
+// ErrCSVColumnRange is returned for a CSVReaderConfig that names a column
+// past NumCols.
+var ErrCSVColumnRange = errors.New("CSV column past the schema's last")
 
 // Column is an inventory column: a CSV field or a Parquet leaf
 // column. The zero Column is no column, so a config
@@ -150,6 +157,11 @@ func (c Column) Index() int { return c.pos - 1 }
 
 // CSVReaderConfig names the columns the CSV reader reads.
 type CSVReaderConfig struct {
+	// NumCols is the schema's column count (required). S3 writes every
+	// column in every row, empty ones too, so a row with another count is
+	// an anomaly.
+	NumCols int
+
 	// KeyCol is the object key's column (required).
 	KeyCol Column
 
@@ -181,12 +193,21 @@ func (c CSVReaderConfig) allVersions() bool {
 	return c.VersionIDCol.Index() >= 0 || c.IsLatestCol.Index() >= 0 || c.DeleteMarkerCol.Index() >= 0
 }
 
+// lastRead is the index of the last column the reader reads.
+func (c CSVReaderConfig) lastRead() int {
+	return max(c.KeyCol.Index(), c.SizeCol.Index(), c.StorageCol.Index(), c.AccessTierCol.Index(),
+		c.DeleteMarkerCol.Index(), c.IsLatestCol.Index())
+}
+
 func (c CSVReaderConfig) validate() error {
 	if c.KeyCol.Index() < 0 {
 		return fmt.Errorf("%w: key", ErrCSVColumnUnset)
 	}
 	if c.SizeCol.Index() < 0 {
 		return fmt.Errorf("%w: size", ErrCSVColumnUnset)
+	}
+	if last := max(c.lastRead(), c.VersionIDCol.Index()); last >= c.NumCols {
+		return fmt.Errorf("%w: index %d of %d columns", ErrCSVColumnRange, last, c.NumCols)
 	}
 
 	return nil
@@ -205,20 +226,16 @@ func NewCSVReader(r io.Reader, cfg CSVReaderConfig) (*CSVReader, error) {
 
 // newCSVReader reads lines with the columns of cfg, which is valid.
 func newCSVReader(lines *bufio.Reader, cfg CSVReaderConfig) *CSVReader {
-	key, size := cfg.KeyCol.Index(), cfg.SizeCol.Index()
-	storage, accessTier, deleteMarker := cfg.StorageCol.Index(), cfg.AccessTierCol.Index(), cfg.DeleteMarkerCol.Index()
-
-	isLatest := cfg.IsLatestCol.Index()
-
 	return &CSVReader{
 		lines:           lines,
-		maxFields:       1 + max(key, size, storage, accessTier, deleteMarker, isLatest),
-		keyCol:          key,
-		sizeCol:         size,
-		storageCol:      storage,
-		accessTierCol:   accessTier,
-		deleteMarkerCol: deleteMarker,
-		isLatestCol:     isLatest,
+		numCols:         cfg.NumCols,
+		maxFields:       1 + cfg.lastRead(),
+		keyCol:          cfg.KeyCol.Index(),
+		sizeCol:         cfg.SizeCol.Index(),
+		storageCol:      cfg.StorageCol.Index(),
+		accessTierCol:   cfg.AccessTierCol.Index(),
+		deleteMarkerCol: cfg.DeleteMarkerCol.Index(),
+		isLatestCol:     cfg.IsLatestCol.Index(),
 		allVersions:     cfg.allVersions(),
 	}
 }
@@ -317,10 +334,10 @@ func newFallbackCSV(r io.Reader) *csv.Reader {
 
 // record returns the next record's fields, valid until the next call:
 // all of them from encoding/csv, the first maxFields from a line split
-// in place.
+// in place. It sets numFields.
 func (r *CSVReader) record() ([]string, error) {
 	if r.csvReader != nil {
-		return r.csvReader.Read() //nolint:wrapcheck // Next wraps it
+		return r.fallbackRecord()
 	}
 	for {
 		line, err := r.lines.ReadSlice('\n')
@@ -336,18 +353,42 @@ func (r *CSVReader) record() ([]string, error) {
 				// encoding/csv skips empty lines.
 				continue
 			}
-			if fields, ok := splitPlainCSV(body, r.fields[:0], r.maxFields); ok {
-				r.fields = fields
+			if f, ok := splitPlainCSV(body, r.fields[:0], r.maxFields); ok {
+				r.fields, r.numFields = f.kept, f.n
 
-				return fields, nil
+				return r.fields, nil
 			}
 		}
 		// Not a plain line: encoding/csv reads it and the rest.
-		r.csvReader = newFallbackCSV(io.MultiReader(bytes.NewReader(slices.Clone(line)), r.lines))
+		r.csvReader = newFallbackCSV(io.MultiReader(bytes.NewReader(slices.Clone(line)), r.lines, strings.NewReader("\n"+endOfInput)))
 		r.lines = nil
 
-		return r.csvReader.Read() //nolint:wrapcheck // Next wraps it
+		return r.fallbackRecord()
 	}
+}
+
+// endOfInput follows the input encoding/csv reads as a line of its own:
+// it is a record unless the input ends inside a quoted field, which then
+// takes it in. The csv package itself reads such a field as complete.
+const endOfInput = "\x00end of input\x00"
+
+// fallbackRecord is record once encoding/csv took over.
+func (r *CSVReader) fallbackRecord() ([]string, error) {
+	fields, err := r.csvReader.Read()
+	if err != nil {
+		return nil, err //nolint:wrapcheck // Next wraps it
+	}
+	last, cutOff := strings.CutSuffix(fields[len(fields)-1], "\n"+endOfInput)
+	switch {
+	case cutOff:
+		fields[len(fields)-1], r.numFields = last, 0
+	case len(fields) == 1 && last == endOfInput:
+		return nil, io.EOF
+	default:
+		r.numFields = len(fields)
+	}
+
+	return fields, nil
 }
 
 // trimLineEnd drops a line's "\n" or "\r\n", and the "\r" of a last line
@@ -358,47 +399,58 @@ func trimLineEnd(line []byte) []byte {
 	return bytes.TrimSuffix(line, []byte{'\r'})
 }
 
+// csvFields is a line's fields: the ones kept and how many there are.
+type csvFields struct {
+	kept []string
+	n    int
+}
+
 // splitPlainCSV splits a line whose fields are each either plain
 // (no '"') or wholly quoted with no '"' inside, appending its first
-// maxFields fields to dst as views of line; it reports false for any
-// other line. Knowing where the next quote is, plain fields are split
-// on commas alone, and once no quote is left the line needs no more
-// scanning than the fields still kept.
-func splitPlainCSV(line []byte, dst []string, maxFields int) ([]string, bool) {
+// maxFields fields to dst as views of line, and returns the line's field
+// count; it reports false for any other line. Knowing where the next
+// quote is, plain fields are split on commas alone, and once no quote is
+// left the fields past the ones kept are only counted.
+func splitPlainCSV(line []byte, dst []string, maxFields int) (csvFields, bool) {
+	f := csvFields{kept: dst}
 	quote := bytes.IndexByte(line, '"')
 	start := 0
 	for quote >= 0 {
 		if start < quote {
 			comma := bytes.IndexByte(line[start:quote], ',')
 			if comma < 0 {
-				return nil, false
+				return csvFields{}, false
 			}
-			if len(dst) < maxFields {
-				dst = append(dst, bytesView(line[start:start+comma]))
+			if len(f.kept) < maxFields {
+				f.kept = append(f.kept, bytesView(line[start:start+comma]))
 			}
+			f.n++
 			start += comma + 1
 
 			continue
 		}
 		end := bytes.IndexByte(line[start+1:], '"')
 		if end < 0 {
-			return nil, false
+			return csvFields{}, false
 		}
 		end += start + 1
 		if end+1 < len(line) && line[end+1] != ',' {
-			return nil, false
+			return csvFields{}, false
 		}
-		if len(dst) < maxFields {
-			dst = append(dst, bytesView(line[start+1:end]))
+		if len(f.kept) < maxFields {
+			f.kept = append(f.kept, bytesView(line[start+1:end]))
 		}
+		f.n++
 		if end+1 == len(line) {
-			return dst, true
+			return f, true
 		}
 		start = end + 2
 		quote = nextQuote(line, start)
 	}
 
-	return splitCommas(line[start:], dst, maxFields), true
+	f.splitCommas(line[start:], maxFields)
+
+	return f, true
 }
 
 // nextQuote returns the index of the first '"' in line at or after
@@ -414,19 +466,21 @@ func nextQuote(line []byte, start int) int {
 	return -1
 }
 
-// splitCommas appends the comma-separated fields of a line holding no
-// quote to dst, until dst holds maxFields.
-func splitCommas(line []byte, dst []string, maxFields int) []string {
-	for len(dst) < maxFields {
+// splitCommas adds the comma-separated fields of the rest of a line,
+// holding no quote.
+func (f *csvFields) splitCommas(line []byte, maxFields int) {
+	for len(f.kept) < maxFields {
+		f.n++
 		comma := bytes.IndexByte(line, ',')
 		if comma < 0 {
-			return append(dst, bytesView(line))
+			f.kept = append(f.kept, bytesView(line))
+
+			return
 		}
-		dst = append(dst, bytesView(line[:comma]))
+		f.kept = append(f.kept, bytesView(line[:comma]))
 		line = line[comma+1:]
 	}
-
-	return dst
+	f.n += 1 + bytes.Count(line, []byte{','})
 }
 
 // bytesView returns b as a string without copying; it is valid while b
@@ -452,13 +506,13 @@ func (r *CSVReader) Next() (Row, error) {
 			return Row{}, fmt.Errorf("read CSV row: %w", err)
 		}
 
-		if len(fields) <= r.keyCol || len(fields) <= r.sizeCol {
-			r.anomalies.ShortRows++
+		if r.numFields != r.numCols {
+			r.anomalies.ColumnCounts++
 
 			continue
 		}
 
-		if r.deleteMarkerCol >= 0 && len(fields) > r.deleteMarkerCol && isTrue(fields[r.deleteMarkerCol]) {
+		if r.deleteMarkerCol >= 0 && isTrue(fields[r.deleteMarkerCol]) {
 			continue // a delete marker is not an object and stores no bytes
 		}
 
@@ -489,18 +543,14 @@ func (r *CSVReader) Next() (Row, error) {
 			Size: size,
 		}
 
-		if r.storageCol >= 0 && len(fields) > r.storageCol {
+		if r.storageCol >= 0 {
 			row.StorageClass = fields[r.storageCol]
 		}
-		if r.accessTierCol >= 0 && len(fields) > r.accessTierCol {
+		if r.accessTierCol >= 0 {
 			row.AccessTier = fields[r.accessTierCol]
 		}
 		if r.isLatestCol >= 0 {
-			field := ""
-			if len(fields) > r.isLatestCol {
-				field = fields[r.isLatestCol]
-			}
-			row.Noncurrent = noncurrent(parseLatest(field), &r.anomalies)
+			row.Noncurrent = noncurrent(parseLatest(fields[r.isLatestCol]), &r.anomalies)
 		}
 
 		return row, nil

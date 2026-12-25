@@ -46,7 +46,7 @@ func (c *closeCounter) Close() error {
 	return nil
 }
 
-var streamCfg = s3inventory.CSVReaderConfig{KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), StorageCol: s3inventory.ColumnAt(2)}
+var streamCfg = s3inventory.CSVReaderConfig{NumCols: 3, KeyCol: s3inventory.ColumnAt(0), SizeCol: s3inventory.ColumnAt(1), StorageCol: s3inventory.ColumnAt(2)}
 
 // readStream reads data through NewCSVReaderFromStream until EOF or an
 // error, returning the rows as "key:size", and checks that Close closes
@@ -87,10 +87,10 @@ func TestCSVReaderFromStreamDetectsGzipByContent(t *testing.T) {
 	const csv = "a/x.txt,100,STANDARD\nb/y.txt,23,GLACIER\n"
 	want := []string{"a/x.txt:100", "b/y.txt:23"}
 	for _, c := range []struct {
-		name      string
-		data      []byte
-		want      []string
-		shortRows uint64
+		name     string
+		data     []byte
+		want     []string
+		cutShort uint64
 	}{
 		{"plain", []byte(csv), want, 0},
 		{"gzip", gzipMembers(t, csv), want, 0},
@@ -108,8 +108,8 @@ func TestCSVReaderFromStreamDetectsGzipByContent(t *testing.T) {
 			if !slices.Equal(rows, c.want) {
 				t.Errorf("rows = %q, want %q", rows, c.want)
 			}
-			if anomalies.ShortRows != c.shortRows {
-				t.Errorf("ShortRows = %d, want %d", anomalies.ShortRows, c.shortRows)
+			if anomalies.ColumnCounts != c.cutShort {
+				t.Errorf("ColumnCounts = %d, want %d", anomalies.ColumnCounts, c.cutShort)
 			}
 		})
 	}

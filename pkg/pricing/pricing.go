@@ -2,9 +2,13 @@
 package pricing
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -192,20 +196,78 @@ func DefaultUSEast1Prices() PriceTable {
 	}
 }
 
-// LoadPriceTable loads a price table from a JSON file.
+// ErrInvalidPriceTable is returned by LoadPriceTable for a file it can't
+// take every price from.
+var ErrInvalidPriceTable = errors.New("invalid price table")
+
+// priceFile is a price table's JSON, telling a null price from a zero one.
+type priceFile struct {
+	PriceTable
+
+	PerGBMonth map[string]*float64 `json:"per_gb_month"`
+}
+
+// LoadPriceTable loads a price table from a JSON file. It refuses what
+// would leave a price out unsaid: an unknown field or storage class, a
+// null or negative price, no prices, or anything after the table.
 func LoadPriceTable(path string) (PriceTable, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return PriceTable{}, fmt.Errorf("read price table: %w", err)
 	}
 
-	var pt PriceTable
-	if err := json.Unmarshal(data, &pt); err != nil {
+	var f priceFile
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil {
 		return PriceTable{}, fmt.Errorf("parse price table: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return PriceTable{}, fmt.Errorf("%w: more after the table's closing brace", ErrInvalidPriceTable)
+	}
+
+	return f.table()
+}
+
+func (f *priceFile) table() (PriceTable, error) {
+	pt := f.PriceTable
+	if len(f.PerGBMonth) == 0 {
+		return PriceTable{}, fmt.Errorf("%w: per_gb_month has no prices", ErrInvalidPriceTable)
+	}
+	known := map[string]bool{}
+	for _, info := range tiers.AllTiers() {
+		known[info.Name] = true
+	}
+	pt.PerGBMonth = make(map[string]float64, len(f.PerGBMonth))
+	for _, class := range slices.Sorted(maps.Keys(f.PerGBMonth)) {
+		price := f.PerGBMonth[class]
+		switch {
+		case !known[class]:
+			return PriceTable{}, fmt.Errorf("%w: per_gb_month has an unknown storage class %q (known: %s)",
+				ErrInvalidPriceTable, class, strings.Join(slices.Sorted(maps.Keys(known)), ", "))
+		case price == nil || !validPrice(*price):
+			return PriceTable{}, fmt.Errorf("%w: per_gb_month's %q is not a price of 0 or more", ErrInvalidPriceTable, class)
+		}
+		pt.PerGBMonth[class] = *price
+	}
+	for _, p := range []struct {
+		field string
+		price float64
+	}{
+		{"monitoring_per_1000_objects", pt.MonitoringPer1000Objects},
+		{"put_per_1000_requests", pt.PutPer1000Requests},
+		{"standard_price_per_gb", pt.StandardPricePerGB},
+	} {
+		if !validPrice(p.price) {
+			return PriceTable{}, fmt.Errorf("%w: %s is not a price of 0 or more", ErrInvalidPriceTable, p.field)
+		}
 	}
 
 	return pt, nil
 }
+
+// validPrice is false for a negative, infinite or NaN price.
+func validPrice(p float64) bool { return p >= 0 && !math.IsInf(p, 1) }
 
 // CostResult is an estimated monthly cost. The tiers' costs include
 // their surcharges and sum to the total; the surcharge fields say how
@@ -387,6 +449,21 @@ func (c *Compiled) MonthlyTotal(breakdown []format.TierBreakdown) uint64 {
 	}
 
 	return total
+}
+
+// Unpriced lists the breakdowns' tiers with objects that the table has no
+// price for, each once, in tier order: their totals leave those out.
+func (c *Compiled) Unpriced(breakdowns ...[]format.TierBreakdown) []string {
+	var names [tiers.NumTiers]string
+	for _, b := range breakdowns {
+		for _, tb := range b {
+			if tb.ObjectCount > 0 && int(tb.TierID) < len(c.tiers) && !c.tiers[tb.TierID].ok {
+				names[tb.TierID] = tb.TierName
+			}
+		}
+	}
+
+	return slices.DeleteFunc(names[:], func(n string) bool { return n == "" })
 }
 
 // Priced reports whether the table has a price for any of breakdown's

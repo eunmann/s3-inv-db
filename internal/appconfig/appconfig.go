@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -17,6 +18,10 @@ import (
 // ErrInventoryKeysRequired is returned by validate when an inventory
 // entry has a blank source or name.
 var ErrInventoryKeysRequired = errors.New("inventories[]: source and name are required")
+
+// ErrTrailingData is returned by Load for a file with anything after its
+// JSON object.
+var ErrTrailingData = errors.New("more after the closing brace")
 
 // ErrInvalidPrefix is returned by ParsePrefixes for an entry that is
 // neither a CIDR nor an IP address.
@@ -84,6 +89,9 @@ func Load(path string) (*Config, error) {
 	var c Config
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parse config %s: %w", path, ErrTrailingData)
 	}
 	for i := range c.Inventories {
 		e := &c.Inventories[i]

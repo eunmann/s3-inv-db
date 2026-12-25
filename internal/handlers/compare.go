@@ -199,8 +199,10 @@ type CompareLevelView struct {
 	HideUnchanged bool
 	// HasCost is set when both runs' storage classes are known; NoCost
 	// says which isn't otherwise.
-	HasCost  bool
-	NoCost   string
+	HasCost bool
+	NoCost  string
+	// Unpriced are the classes in either run the costs leave out.
+	Unpriced []string
 	NotFound bool
 }
 
@@ -340,14 +342,22 @@ func (h *Handlers) renderCompareLevelPartial(w http.ResponseWriter, r *http.Requ
 	h.renderHTMLPartial(w, r, "compare_level.html", "render compare level partial", level)
 }
 
+// compareLevel is a compared level and the classes at its prefix, in
+// either run, without a price.
+type compareLevel struct {
+	inventory.CompareLevelData
+
+	unpriced []string
+}
+
 // readCompareLevel reads the level opts asks for and returns the options
 // used: a typed prefix is resolved, and a sort by cost needs tier data
 // to price.
-func (h *Handlers) readCompareLevel(ctx context.Context, opts compareViewOptions) (inventory.CompareLevelData, compareViewOptions, error) {
+func (h *Handlers) readCompareLevel(ctx context.Context, opts compareViewOptions) (compareLevel, compareViewOptions, error) {
 	if err := ctx.Err(); err != nil {
-		return inventory.CompareLevelData{}, opts, fmt.Errorf("compare level: %w", err)
+		return compareLevel{}, opts, fmt.Errorf("compare level: %w", err)
 	}
-	var data inventory.CompareLevelData
+	var data compareLevel
 	err := h.manager.WithTwoIndexes(ctx, opts.from, opts.to, func(a, b *indexread.Index) error {
 		if opts.typed {
 			opts.prefix = inventory.ResolvePrefix(opts.prefix, opts.from.Split().Source, func(p string) bool {
@@ -361,10 +371,11 @@ func (h *Handlers) readCompareLevel(ctx context.Context, opts compareViewOptions
 			opts.sortBy, opts.dir = "", inventory.SortDirDesc
 		}
 		var err error
-		data, err = h.levels.CompareLevel(a, b, opts.prefix, opts.query(), h.compareCost())
+		data.CompareLevelData, err = h.levels.CompareLevel(a, b, opts.prefix, opts.query(), h.compareCost())
 		if err != nil {
 			return fmt.Errorf("compare level: %w", err)
 		}
+		data.unpriced = h.prices.Unpriced(classesAt(a, opts.prefix), classesAt(b, opts.prefix))
 
 		return nil
 	})
@@ -373,6 +384,16 @@ func (h *Handlers) readCompareLevel(ctx context.Context, opts compareViewOptions
 	}
 
 	return data, opts, nil
+}
+
+// classesAt is a prefix's storage classes, nil when idx doesn't have it.
+func classesAt(idx *indexread.Index, prefix string) []indexread.TierBreakdown {
+	pos, ok := idx.Lookup(prefix)
+	if !ok {
+		return nil
+	}
+
+	return idx.TierBreakdown(pos)
 }
 
 // computeCompareLevel reads one compare level and formats it.
@@ -388,13 +409,14 @@ func (h *Handlers) computeCompareLevel(ctx context.Context, opts compareViewOpti
 		Self:          buildCompareSelfView(data.Self),
 		HasCost:       !data.Self.NoStorageClassA && !data.Self.NoStorageClassB,
 		NoCost:        compareNoCost(data.Self),
+		Unpriced:      data.unpriced,
 		Status:        CompareStatusCounts(data.Counts),
 		HideUnchanged: opts.hideUnchanged,
 		TotalChildren: data.Total,
 		Pagination:    data.Pagination,
 		Children:      make([]CompareChildView, 0, len(data.Children)+1),
 	}
-	if direct, ok := h.compareDirectRow(data, opts.hideUnchanged); ok {
+	if direct, ok := h.compareDirectRow(data.CompareLevelData, opts.hideUnchanged); ok {
 		view.Children = append(view.Children, direct)
 	}
 	showUnchanged := !opts.hideUnchanged
@@ -674,7 +696,7 @@ func (h *Handlers) CompareLevelAPI(w http.ResponseWriter, r *http.Request) {
 // buildCompareAPIResponse turns a CompareLevelData into the JSON payload;
 // filtering, sorting and paging already happened in inventory.CompareLevel,
 // shared with the HTML view.
-func (h *Handlers) buildCompareAPIResponse(opts compareViewOptions, data inventory.CompareLevelData) client.CompareResponse {
+func (h *Handlers) buildCompareAPIResponse(opts compareViewOptions, data compareLevel) client.CompareResponse {
 	resp := client.CompareResponse{
 		From:               string(opts.from),
 		To:                 string(opts.to),
@@ -687,6 +709,7 @@ func (h *Handlers) buildCompareAPIResponse(opts compareViewOptions, data invento
 		NotFound:           data.Self.NotFoundInA && data.Self.NotFoundInB,
 		NoStorageClassFrom: data.Self.NoStorageClassA,
 		NoStorageClassTo:   data.Self.NoStorageClassB,
+		UnpricedTiers:      data.unpriced,
 		Breadcrumbs:        breadcrumbsJSON(inventory.Breadcrumbs(opts.prefix)),
 	}
 	resp.Self = h.buildCompareSelfJSON(data.Self)

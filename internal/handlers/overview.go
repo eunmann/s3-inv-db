@@ -227,6 +227,7 @@ func sumOverview(rows []OverviewRow) *OverviewTotal {
 		return nil
 	}
 	t := &OverviewTotal{}
+	var costs []*RunFigures
 	var before, after RunFigures
 	compared := false
 	for _, r := range counted {
@@ -236,6 +237,7 @@ func sumOverview(rows []OverviewRow) *OverviewTotal {
 			t.NoCost++
 		}
 		addFigures(&t.RunFigures, f, known)
+		costs = append(costs, f, r.before)
 		if r.before != nil {
 			compared = true
 			known = known && r.before.CostKnown && !r.before.NoClasses
@@ -246,6 +248,8 @@ func sumOverview(rows []OverviewRow) *OverviewTotal {
 	if compared {
 		t.Change = new(changeSince(&before, &after))
 	}
+
+	t.Unpriced = unpricedIn(costs...)
 
 	return t
 }

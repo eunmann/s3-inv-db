@@ -39,8 +39,9 @@ type spaceOutput struct {
 	Rest     amount      `json:"rest"`
 	Total    amount      `json:"total"`
 	MinBytes uint64      `json:"min_bytes"`
-	// NoStorageClass is as in queryOutput.
-	NoStorageClass bool `json:"no_storage_class,omitempty"`
+	// UnpricedTiers and NoStorageClass are as in queryOutput.
+	UnpricedTiers  []string `json:"unpriced_tiers,omitempty"`
+	NoStorageClass bool     `json:"no_storage_class,omitempty"`
 }
 
 // splitFlags are the flags space and changes share.
@@ -105,12 +106,14 @@ func runSpace(args []string) error {
 	if err != nil {
 		return fmt.Errorf("split space: %w", err)
 	}
+	classes := idx.TierBreakdown(pos)
 	resp := spaceOutput{
 		Prefix:         *flags.prefix,
 		Parts:          make([]spacePart, 0, len(split.Parts)),
 		Rest:           amountOf(split.Rest, split.RestTiers, pt),
-		Total:          amountOf(split.Total, idx.TierBreakdown(pos), pt),
+		Total:          amountOf(split.Total, classes, pt),
 		MinBytes:       split.MinBytes,
+		UnpricedTiers:  pricing.Compile(pt).Unpriced(classes),
 		NoStorageClass: idx.NoStorageClass(),
 	}
 	for i := range split.Parts {
@@ -137,6 +140,7 @@ func runSpace(args []string) error {
 	}
 	line("everything else", resp.Rest)
 	line("total", resp.Total)
+	printUnpriced(resp.UnpricedTiers)
 
 	return nil
 }
@@ -172,6 +176,8 @@ type changesOutput struct {
 	MinBytes  uint64 `json:"min_bytes"`
 	// HasCost is set when both indexes know storage classes.
 	HasCost bool `json:"has_cost"`
+	// UnpricedTiers are either index's, as in queryOutput.
+	UnpricedTiers []string `json:"unpriced_tiers,omitempty"`
 }
 
 func runChanges(args []string) error {
@@ -208,12 +214,15 @@ func runChanges(args []string) error {
 		return prefixNotFound(*flags.prefix, to, from)
 	}
 	own := func(s indexread.SideOwn) amount { return amountOf(s.Stats, s.Tiers, pt) }
+	statsFrom, classesFrom := totalAt(from, *flags.prefix)
+	statsTo, classesTo := totalAt(to, *flags.prefix)
 	resp := changesOutput{
 		From: *fromDir, To: *toDir, Prefix: *flags.prefix,
 		Parts:    make([]changesPart, 0, len(split.Parts)),
 		RestFrom: own(split.RestBefore), RestTo: own(split.RestAfter),
-		TotalFrom: totalAt(from, *flags.prefix, pt), TotalTo: totalAt(to, *flags.prefix, pt),
+		TotalFrom: amountOf(statsFrom, classesFrom, pt), TotalTo: amountOf(statsTo, classesTo, pt),
 		MinBytes: split.MinBytes, HasCost: !from.NoStorageClass() && !to.NoStorageClass(),
+		UnpricedTiers: pricing.Compile(pt).Unpriced(classesFrom, classesTo),
 	}
 	for i := range split.Parts {
 		p := &split.Parts[i]
@@ -234,13 +243,20 @@ func runChanges(args []string) error {
 	return nil
 }
 
-func totalAt(idx *indexread.Index, prefix string, pt pricing.PriceTable) amount {
+func totalAt(idx *indexread.Index, prefix string) (indexread.Stats, []format.TierBreakdown) {
 	pos, ok := idx.Lookup(prefix)
 	if !ok {
-		return amount{}
+		return indexread.Stats{}, nil
 	}
 
-	return amountOf(idx.Stats(pos), idx.TierBreakdown(pos), pt)
+	return idx.Stats(pos), idx.TierBreakdown(pos)
+}
+
+// printUnpriced names the storage classes the costs leave out.
+func printUnpriced(classes []string) {
+	for _, tier := range classes {
+		fmt.Fprintf(os.Stdout, "  %s: not priced\n", tier)
+	}
 }
 
 func printChangesText(r changesOutput) {
@@ -257,4 +273,7 @@ func printChangesText(r changesOutput) {
 	}
 	line("everything else", r.RestFrom, r.RestTo)
 	line("total", r.TotalFrom, r.TotalTo)
+	if r.HasCost {
+		printUnpriced(r.UnpricedTiers)
+	}
 }

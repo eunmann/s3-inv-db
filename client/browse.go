@@ -75,6 +75,9 @@ type BrowseBefore struct {
 	Direct *Amount `json:"direct,omitempty"`
 	// Coverage is what that run's inventory covers.
 	Coverage *Coverage `json:"coverage,omitempty"`
+	// UnpricedTiers is CostEstimate's for this run: its costs leave them
+	// out.
+	UnpricedTiers []string `json:"unpriced_tiers,omitempty"`
 	// NoStorageClass is as in BrowseStats.
 	NoStorageClass bool `json:"no_storage_class,omitempty"`
 }
@@ -208,6 +211,9 @@ type CompareResponse struct {
 	// compared.
 	NoStorageClassFrom bool `json:"no_storage_class_from,omitempty"`
 	NoStorageClassTo   bool `json:"no_storage_class_to,omitempty"`
+	// UnpricedTiers are the prefix's tiers in either run that the server's
+	// price table has no price for: costs leave them out.
+	UnpricedTiers []string `json:"unpriced_tiers,omitempty"`
 }
 
 // CompareSelf is the compared prefix's totals, before (From) and after
