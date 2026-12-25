@@ -35,9 +35,9 @@ type Plan struct {
 	// past the configuration's retention go first, since they leave
 	// anyway, then the least recently used.
 	Evict []inventory.ID
-	// AfterLoad comes out only once the load succeeded: runs past the
-	// configuration's retention whose disk the build doesn't need. A
-	// failed build leaves them loaded.
+	// AfterLoad is what the load is expected to retire once it succeeds:
+	// runs past the configuration's retention whose disk the build doesn't
+	// need. Planner.Retire picks the actual runs then.
 	AfterLoad []inventory.ID
 	// FreedBytes is what Evict frees.
 	FreedBytes    uint64

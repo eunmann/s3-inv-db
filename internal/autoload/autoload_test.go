@@ -785,3 +785,57 @@ func chanSeq(ch <-chan string) func(func(string) bool) {
 		}
 	}
 }
+
+// bucketOnly is a Discoverer that lists nothing.
+type bucketOnly struct{}
+
+func (bucketOnly) List(context.Context) ([]inventory.Inventory, error) { return nil, nil }
+func (bucketOnly) Find(context.Context, string, string, string) (inventory.Inventory, error) {
+	return inventory.Inventory{}, errBoom
+}
+func (bucketOnly) Bucket() string { return "dst" }
+
+// overlapBuilder's builds finish once two of them have started.
+type overlapBuilder struct {
+	both *sync.WaitGroup
+	dir  string
+}
+
+func (b overlapBuilder) BuildWith(ctx context.Context, _ inventory.CacheKey, _ string, _ events.ProgressFunc, _ *events.Bus) (string, error) {
+	b.both.Done()
+	met := make(chan struct{})
+	go func() { b.both.Wait(); close(met) }()
+	select {
+	case <-met:
+		return b.dir, nil
+	case <-time.After(5 * time.Second):
+		return "", errBoom
+	case <-ctx.Done():
+		return "", fmt.Errorf("build: %w", ctx.Err())
+	}
+}
+
+// Loads wait for those ahead only until they are admitted, so builds
+// overlap as the concurrency allows. Through the real Discovery and gate.
+func TestAutoLoader_BuildsOverlapOnceAdmitted(t *testing.T) {
+	mgr := newCatalog(t)
+	t.Cleanup(func() { _ = mgr.Close() })
+	idx := buildIndex(t)
+	tracker := budget.New(1<<30, 0, mgr.LoadedBytes)
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, keep(2)))
+	both := &sync.WaitGroup{}
+	both.Add(2)
+	loads := inventory.NewDiscovery(mgr,
+		inventory.WithBackend(bucketOnly{}, overlapBuilder{both: both, dir: idx.dir}), inventory.WithGate(gate.Load, nil))
+	sched := jobs.NewScheduler(nil, jobs.NewBus(0), jobs.WithMaxConcurrency(2))
+	t.Cleanup(func() { _ = sched.Shutdown(context.Background()) })
+	disc := &fakeDiscovery{enabled: true, catalog: mgr, views: []inventory.MergedInventory{view("a", "2026-01-02T00-00Z"), view("a", "2026-01-01T00-00Z")}}
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: loads.AutoLoadWith, Submitter: sched, History: noJobs{}, Manager: mgr}, nil)
+	a.Tick(t.Context())
+	waitIdle(t, sched)
+	for _, info := range mgr.List() {
+		if info.State != inventory.StateLoaded {
+			t.Errorf("%s is %s (%s), want loaded: the builds didn't overlap", info.ID, info.State, info.Error)
+		}
+	}
+}
