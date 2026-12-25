@@ -5,6 +5,7 @@ package budget
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
@@ -160,6 +161,13 @@ func (t *Tracker) Reserve(token string, run inventory.ID, bytes uint64, claim Cl
 		return ErrOverBudget
 	}
 	t.reserved += h.bytes
+	// A claimed run loaded anew is this load's: it counts again.
+	for other, o := range t.holds {
+		if other != token && slices.Contains(o.claims, run) {
+			o.claims = slices.DeleteFunc(slices.Clone(o.claims), func(id inventory.ID) bool { return id == run })
+			t.holds[other] = o
+		}
+	}
 
 	return nil
 }

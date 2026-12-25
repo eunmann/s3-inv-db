@@ -46,8 +46,10 @@ type Gate struct {
 	// they succeed. Guarded by admit.
 	retiring map[inventory.ID]int
 	// inFlight holds each admitted load until it settles or fails, by
-	// reservation token. Guarded by admit.
-	inFlight map[string]admitted
+	// reservation token. Guarded by inFlightMu, taken after admit, so
+	// pages asking Fit don't wait for the evictions admit covers.
+	inFlight   map[string]admitted
+	inFlightMu sync.Mutex
 	// measured holds the built size of each run retracted for not
 	// fitting, so loading it again reserves that, not the estimate that
 	// fell short, and is refused before it builds. Guarded by measuredMu,
@@ -123,19 +125,15 @@ func (g *Gate) Load(ctx context.Context, id inventory.ID, build inventory.BuildF
 // would be admitted now.
 func (g *Gate) Fit(id inventory.ID, estimate uint64) (inventory.LoadFit, error) {
 	estimate = max(estimate, g.measuredSize(id))
-	g.admit.Lock()
-	defer g.admit.Unlock()
-	plan, err := g.planner.Plan(budget.Input{
+	plan, err := g.plan(budget.Input{
 		Target:        id,
 		EstimateBytes: estimate,
 		All:           g.manager.List(),
 		Pinned:        true,
-		InFlight:      g.inFlightLocked(),
-		Claimed:       g.claimedLocked(),
 	})
 	fit := inventory.LoadFit{NeedBytes: estimate, FreeBytes: plan.FreeBytes, Fits: plan.Fits()}
 	if _, refused := errors.AsType[*budget.PlannerRefusedError](err); err != nil && !refused {
-		return fit, fmt.Errorf("plan: %w", err)
+		return fit, err
 	}
 
 	return fit, nil
@@ -169,22 +167,20 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 	defer g.admit.Unlock()
 
 	opts.EstimateBytes = max(opts.EstimateBytes, g.measuredSize(id))
-	plan, err := g.planner.Plan(budget.Input{
+	plan, err := g.plan(budget.Input{
 		Target:        id,
 		EstimateBytes: opts.EstimateBytes,
 		All:           g.manager.List(),
 		Pinned:        opts.Pin,
 		Auto:          !opts.Pin,
 		Retiring:      g.retiringLocked(),
-		InFlight:      g.inFlightLocked(),
-		Claimed:       g.claimedLocked(),
 	})
 	if refused, ok := errors.AsType[*budget.PlannerRefusedError](err); ok {
 		if !opts.Force {
 			return plan, "", &BudgetRefusedError{Plan: refused.Plan}
 		}
 	} else if err != nil {
-		return plan, "", fmt.Errorf("plan: %w", err)
+		return plan, "", err
 	}
 
 	load := admitted{run: id}
@@ -213,7 +209,7 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 	for _, victim := range plan.AfterLoad {
 		g.retiring[victim]++
 	}
-	g.inFlight[token] = load
+	g.setInFlight(token, load)
 
 	return plan, token, nil
 }
@@ -229,27 +225,36 @@ func (g *Gate) retiringLocked() map[inventory.ID]bool {
 	return retiring
 }
 
-// inFlightLocked returns the runs being built. Caller holds admit.
-func (g *Gate) inFlightLocked() map[inventory.ID]bool {
-	runs := make(map[inventory.ID]bool, len(g.inFlight))
+// plan plans in, knowing the runs being built and those they evict once
+// built.
+func (g *Gate) plan(in budget.Input) (budget.Plan, error) {
+	in.InFlight, in.Claimed = map[inventory.ID]bool{}, map[inventory.ID]bool{}
+	g.inFlightMu.Lock()
 	for _, load := range g.inFlight {
-		runs[load.run] = true
-	}
-
-	return runs
-}
-
-// claimedLocked returns the runs in-flight loads evict once built. Caller
-// holds admit.
-func (g *Gate) claimedLocked() map[inventory.ID]bool {
-	claimed := map[inventory.ID]bool{}
-	for _, load := range g.inFlight {
+		in.InFlight[load.run] = true
 		for _, id := range load.claims {
-			claimed[id] = true
+			in.Claimed[id] = true
 		}
 	}
+	g.inFlightMu.Unlock()
+	plan, err := g.planner.Plan(in)
+	if err != nil {
+		return plan, fmt.Errorf("plan: %w", err)
+	}
 
-	return claimed
+	return plan, nil
+}
+
+func (g *Gate) setInFlight(token string, load admitted) {
+	g.inFlightMu.Lock()
+	defer g.inFlightMu.Unlock()
+	g.inFlight[token] = load
+}
+
+func (g *Gate) endInFlight(token string) {
+	g.inFlightMu.Lock()
+	defer g.inFlightMu.Unlock()
+	delete(g.inFlight, token)
 }
 
 // settle swaps the load's reservation for its built index, which the
@@ -261,7 +266,7 @@ func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, admiss
 	g.admit.Lock()
 	defer g.admit.Unlock()
 	g.tracker.Release(token)
-	delete(g.inFlight, token)
+	g.endInFlight(token)
 	g.setMeasured(id, 0)
 	over := g.tracker.Over()
 	if !opts.Pin && len(admission.Evict) > 0 {
@@ -285,7 +290,7 @@ func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, admiss
 	if _, refused := errors.AsType[*budget.PlannerRefusedError](err); refused && !opts.Force {
 		return g.retract(ctx, id, over, plan)
 	} else if err != nil && !refused {
-		return fmt.Errorf("plan: %w", err)
+		return err
 	}
 	g.evictSettled(ctx, plan)
 
@@ -303,7 +308,7 @@ func (g *Gate) planSettled(id inventory.ID, need uint64, opts inventory.GatedLoa
 			retiring[victim] = true
 		}
 	}
-	plan, err := g.planner.Plan(budget.Input{
+	plan, err := g.plan(budget.Input{
 		Target:        id,
 		EstimateBytes: need,
 		All:           all,
@@ -311,8 +316,6 @@ func (g *Gate) planSettled(id inventory.ID, need uint64, opts inventory.GatedLoa
 		Settling:      true,
 		Auto:          !opts.Pin,
 		Retiring:      retiring,
-		InFlight:      g.inFlightLocked(),
-		Claimed:       g.claimedLocked(),
 	})
 	if err != nil {
 		return plan, fmt.Errorf("settle %s: %w", id, err)
@@ -346,7 +349,7 @@ func (g *Gate) retract(ctx context.Context, id inventory.ID, over uint64, plan b
 func (g *Gate) unmark(token string, victims []inventory.ID) {
 	g.admit.Lock()
 	defer g.admit.Unlock()
-	delete(g.inFlight, token)
+	g.endInFlight(token)
 	for _, victim := range victims {
 		g.retiring[victim]--
 		if g.retiring[victim] <= 0 {

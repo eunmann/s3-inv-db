@@ -283,6 +283,7 @@ func TestPlanner_AutoLoadKeepsOthersNewest(t *testing.T) {
 		{"other's older", "b/i/2026-01-05T00-00Z", []inventory.Info{run("a/i/2026-01-02T00-00Z"), run("a/i/2026-01-01T00-00Z")}, false, "a/i/2026-01-01T00-00Z", ""},
 		{"other's older, for a second run", "b/i/2026-01-04T00-00Z", []inventory.Info{run("a/i/2026-01-02T00-00Z"), run("a/i/2026-01-01T00-00Z"), run("b/i/2026-01-05T00-00Z")}, false, "", budget.KeptOwnReason},
 		{"other's newest, behind its own pinned", "b/i/2026-01-04T00-00Z", []inventory.Info{loaded("b/i/2026-01-05T00-00Z", 100, now, now, true), run("a/i/2026-01-01T00-00Z")}, false, "", budget.KeptOtherReason},
+		{"other's older, behind its own pinned", "b/i/2026-01-04T00-00Z", []inventory.Info{loaded("b/i/2026-01-05T00-00Z", 100, now, now, true), run("a/i/2026-01-01T00-00Z"), run("a/i/2026-01-02T00-00Z")}, false, "", budget.KeptOwnReason},
 		{"own newer", "b/i/2026-01-04T00-00Z", []inventory.Info{run("b/i/2026-01-05T00-00Z")}, false, "", budget.KeptOwnReason},
 		{"own older", "b/i/2026-01-05T00-00Z", []inventory.Info{run("b/i/2026-01-04T00-00Z"), run("a/i/2026-01-01T00-00Z")}, false, "b/i/2026-01-04T00-00Z", ""},
 	}
@@ -302,5 +303,18 @@ func TestPlanner_AutoLoadKeepsOthersNewest(t *testing.T) {
 				t.Errorf("evicts %v (%v), want %s", plan.Evict, err, tt.evict)
 			}
 		})
+	}
+}
+
+// A refusal while settling says how much of the need could be freed.
+func TestPlanner_SettlingRefusalSaysWhatCouldBeFreed(t *testing.T) {
+	now := time.Now()
+	tr := budget.New(1000, 0, fixedUsed(1050))
+	plan, err := budget.NewPlanner(tr, inventory.Policies{}).Plan(budget.Input{
+		Target: "b/i/2026-01-01T00-00Z", EstimateBytes: 50, Pinned: true, Settling: true,
+		All: []inventory.Info{loaded("a/i/2026-01-01T00-00Z", 45, now, now, false)},
+	})
+	if err == nil || !strings.Contains(plan.Refusal, "need 50 bytes but only 45 available") {
+		t.Errorf("refusal = %q (%v), want 45 of 50", plan.Refusal, err)
 	}
 }

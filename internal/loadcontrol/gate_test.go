@@ -986,14 +986,17 @@ func TestGate_Load_AutoLoadKeepsTheHeadroomFree(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		shrink uint64 // the estimate falls short of the index by this
-	}{{"estimate right", 0}, {"index over its estimate", 10}} {
+		inUse  uint64 // of the headroom, before the load
+	}{{"estimate right", 0, 0}, {"index over its estimate", 10, 5}} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := inventory.NewCatalog(nil)
 			defer mgr.Close()
 			dir := buildIndexDir(t)
 			ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
-			// Two runs of a fill the cap up to a headroom of one index.
-			gate, _, size := budgetedRuns(t, mgr, ok, 1, []inventory.ID{a1, a2}, c1)
+			_, _, size := budgetedRuns(t, mgr, ok, 0, []inventory.ID{a1, a2}, c1)
+			headroom := size * 3 / 2
+			tracker := budget.New(2*size+headroom-tc.inUse, headroom, mgr.LoadedBytes)
+			gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, inventory.Policies{}))
 			if err := gate.Load(t.Context(), c1, ok, inventory.GatedLoadOptions{EstimateBytes: size - tc.shrink}); err != nil {
 				t.Fatal(err)
 			}

@@ -44,7 +44,8 @@ type Plan struct {
 	AfterLoad []inventory.ID
 	// FreedBytes is what Evict frees.
 	FreedBytes uint64
-	// FreeBytes is what is free once Evict is out.
+	// FreeBytes is what is free once Evict is out, of the need when
+	// settling.
 	FreeBytes     uint64
 	EstimateBytes uint64
 }
@@ -157,7 +158,10 @@ func (p *Planner) Plan(in Input) (Plan, error) {
 		}
 	}
 
-	plan.FreeBytes = p.free(plan)
+	plan.FreeBytes = plan.FreedBytes
+	if !in.Settling {
+		plan.FreeBytes = p.free(plan)
+	}
 	if need > 0 {
 		// Couldn't make enough room out of evictable runs.
 		switch {
@@ -207,7 +211,6 @@ func (p *Planner) candidates(in Input) planPool {
 	var pool planPool
 	newest := newestLoaded(in.All, in.Target)
 	isNewest := in.Target.Split().Run > max(newest[configOf(in.Target)], newestInFlight(in))
-	var held, ownNewer, othersNewest bool
 	for i := range in.All {
 		info := &in.All[i]
 		if info.ID == in.Target {
@@ -229,19 +232,17 @@ func (p *Planner) candidates(in Input) planPool {
 			continue
 		}
 		if in.Auto && !autoMayEvict(in.Target, info.ID, isNewest, newest) {
-			held = true
-			ownNewer = ownNewer || cfg == configOf(in.Target)
-			othersNewest = othersNewest || info.ID.Split().Run == newest[cfg]
+			// Held for being newest elsewhere, or for the target not being
+			// its configuration's newest.
+			if cfg == configOf(in.Target) || info.ID.Split().Run != newest[cfg] {
+				pool.kept = KeptOwnReason
+			} else if pool.kept == "" {
+				pool.kept = KeptOtherReason
+			}
 
 			continue
 		}
 		pool.eligible = append(pool.eligible, *info)
-	}
-	switch {
-	case ownNewer, held && !othersNewest:
-		pool.kept = KeptOwnReason
-	case othersNewest:
-		pool.kept = KeptOtherReason
 	}
 
 	return pool

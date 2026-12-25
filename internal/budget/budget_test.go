@@ -188,6 +188,35 @@ func TestTracker_ReserveClaim(t *testing.T) {
 	}
 }
 
+// A claimed run loaded anew counts again, beside the claim.
+func TestTracker_ClaimedRunLoadedAnewCounts(t *testing.T) {
+	const old = inventory.ID("src/inv/old")
+	held := map[inventory.ID]uint64{old: 100}
+	tr := budget.New(300, 0, func(except map[inventory.ID]bool) uint64 {
+		if except[old] {
+			return 0
+		}
+
+		return held[old]
+	})
+	if err := tr.Reserve("claimer", "src/inv/new", 100, budget.Claim{Runs: []inventory.ID{old}, Bytes: 100}); err != nil {
+		t.Fatal(err)
+	}
+	held[old] = 0 // unloaded
+	if err := tr.Reserve("anew", old, 100, budget.Claim{}); err != nil {
+		t.Fatal(err)
+	}
+	held[old] = 100
+	tr.Release("anew")
+	if got := tr.Available(); got != 100 {
+		t.Errorf("Available = %d, want 100: the run and the claim both count", got)
+	}
+	tr.Release("claimer")
+	if got := tr.Available(); got != 200 {
+		t.Errorf("Available once the claimer ended = %d, want 200", got)
+	}
+}
+
 func TestMeasureDir(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "a.bin"), make([]byte, 1024), 0o600); err != nil {
