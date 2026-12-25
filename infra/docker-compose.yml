@@ -42,7 +42,7 @@ services:
   # exists from a previous run.
   s3-setup:
     profiles: [dev, seed]
-    image: curlimages/curl:8.23.0
+    image: curlimages/curl:8.24.0
     depends_on:
       s3:
         condition: service_healthy
