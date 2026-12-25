@@ -101,6 +101,8 @@ parent class. `OUTPOSTS` and `SNOW`
 have no default price: AWS bills them by provisioned capacity, not per
 GB, so their bytes add nothing to an estimate unless the table prices
 them. Such a tier is listed as not priced (`unpriced_tiers` in JSON).
+A table with an unknown field or storage class, a negative or null price,
+no prices, or anything after its closing brace is refused.
 
 When the inventory lists every version and says which are current, the
 output also says how much of the prefix is noncurrent versions.

@@ -101,6 +101,13 @@ func TestLoad_RejectsUnknownFields(t *testing.T) {
 	}
 }
 
+func TestLoad_RejectsTrailingData(t *testing.T) {
+	path := writeConfig(t, `{"addr": ":9000"} {"price_table": "p.json"}`)
+	if _, err := appconfig.Load(path); !errors.Is(err, appconfig.ErrTrailingData) {
+		t.Fatalf("Load = %v, want ErrTrailingData", err)
+	}
+}
+
 func TestLoad_RejectsBlankInventoryKeys(t *testing.T) {
 	path := writeConfig(t, `{"inventories": [{"source": "", "name": "x"}]}`)
 	_, err := appconfig.Load(path)
