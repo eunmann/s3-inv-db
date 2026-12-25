@@ -21,6 +21,9 @@ type RunFigures struct {
 	// CostsMost is the storage class that costs most and its share of the
 	// cost, "Standard 44%"; empty without a cost.
 	CostsMost string
+	// Unpriced are the classes with objects and no price, which the cost
+	// leaves out.
+	Unpriced  []string
 	Objects   uint64
 	Bytes     uint64
 	CostMicro uint64
@@ -51,7 +54,7 @@ func (h *Handlers) figures(t *inventory.RunTotals) *RunFigures {
 	}
 	f := &RunFigures{Objects: t.ObjectCount, Bytes: t.TotalBytes, NoClasses: t.ObjectCount > 0 && len(t.Tiers) == 0}
 	cost := pricing.ComputeMonthlyCost(t.Tiers, h.priceTable)
-	f.CostMicro = cost.TotalMicrodollars
+	f.CostMicro, f.Unpriced = cost.TotalMicrodollars, cost.Unpriced
 	f.CostKnown = t.ObjectCount == 0 || h.prices.Priced(t.Tiers)
 	top, most := "", uint64(0)
 	for _, b := range t.Tiers {
@@ -64,6 +67,19 @@ func (h *Handlers) figures(t *inventory.RunTotals) *RunFigures {
 	}
 
 	return f
+}
+
+// unpricedIn are the classes any of figures leaves out of its cost.
+func unpricedIn(figures ...*RunFigures) []string {
+	var out []string
+	for _, f := range figures {
+		if f != nil {
+			out = append(out, f.Unpriced...)
+		}
+	}
+	slices.Sort(out)
+
+	return slices.Compact(out)
 }
 
 // RunChange is how a run's figures moved since an earlier run's.

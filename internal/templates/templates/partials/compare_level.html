@@ -17,7 +17,7 @@
         {{template "compare_total" .Self.Size}}
         {{template "compare_total" .Self.Objects}}
     </div>
-    <p class="s">{{with .NoCost}}{{.}} {{end}}<a href="{{.SwapURL}}">Swap direction</a> &ensp;<a href="{{.BrowseURL}}">Browse this prefix</a></p>
+    <p class="s">{{with .NoCost}}{{.}} {{end}}{{if .HasCost}}{{with .Unpriced}}{{template "unpriced" .}} {{end}}{{end}}<a href="{{.SwapURL}}">Swap direction</a> &ensp;<a href="{{.BrowseURL}}">Browse this prefix</a></p>
 </section>
 
 <section class="p" aria-labelledby="children-title">

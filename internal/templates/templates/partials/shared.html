@@ -54,6 +54,9 @@
 {{define "run_unload"}}{{if and .State.IsLoaded (not .Busy)}}<span data-run="{{.CompositeID}}"><button type="button" id="{{.DomID}}-unload" hx-post="{{path "/partials/discovered/"}}{{.CompositeID}}/unload" hx-swap="none" hx-disabled-elt="this" class="lnk" aria-label="Unload {{.LongDate}}"
     hx-confirm="{{if .Gone}}Unload the {{.LongDate}} run? Its index is deleted from disk, and the run is no longer in S3, so it can't be loaded again.{{else}}Unload the {{.LongDate}} run? Its index is deleted from disk; loading it again rebuilds it.{{end}}">Unload</button></span>{{end}}{{end}}
 
+{{- /* The storage classes costs leave out. Takes their names. */}}
+{{define "unpriced"}}Without {{range $i, $t := .}}{{if $i}}, {{end}}{{tierLabel $t}}{{end}}: not priced.{{end}}
+
 {{- /* An amount and how it changed since another run, for the totals
        block: takes a templates.Change. */}}
 {{define "since"}}{{if .By}} {{.HTML}}{{end}}{{end}}

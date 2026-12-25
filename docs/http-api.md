@@ -105,6 +105,9 @@ storage classes changes no bytes, so it is in no part of its own: it is
 in `from` and `to`, by class, and `/api/compare` marks the children it
 touched.
 
+Costs leave out the storage classes the price table has no price for, and
+name them: `unpriced_tiers`, in `cost_estimate` or beside the totals.
+
 `limit` (default 20, at most 1000) is the most parts to list. Past it
 `min_bytes` rises, and prefixes of about one size (within a quarter)
 stay or go together, so a prefix spread evenly over very many children

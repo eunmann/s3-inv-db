@@ -47,6 +47,8 @@ type SpaceResponse struct {
 	// bytes are spread when there are no parts.
 	Children          uint64 `json:"children"`
 	LargestChildBytes uint64 `json:"largest_child_bytes"`
+	// UnpricedTiers is as in CostEstimate, for Total.
+	UnpricedTiers []string `json:"unpriced_tiers,omitempty"`
 	// NoStorageClass is as in StatsResponse.
 	NoStorageClass bool `json:"no_storage_class,omitempty"`
 }

@@ -32,6 +32,8 @@ type RunsData struct {
 	ToggleURL string
 	Disk      string
 	Rows      []RunRow
+	// Unpriced are the classes the rows' costs leave out.
+	Unpriced []string
 	// Hidden counts the runs left out; All is set when none may be.
 	Hidden int
 	All    bool
@@ -96,6 +98,7 @@ func (h *Handlers) runsData(ctx context.Context, c *configRuns, q url.Values) Ru
 		SelfURL: link(open, all), ToggleURL: link(open, !all), All: all, Disk: h.diskLine(),
 	}
 	var cost, size []*templates.Change
+	var figures []*RunFigures
 	for i := range c.Runs {
 		run := &c.Runs[i]
 		if !all && i >= runsShown && run.Run != open && !run.State.IsLoaded() && !run.Busy() && !run.Failed() {
@@ -106,6 +109,7 @@ func (h *Handlers) runsData(ctx context.Context, c *configRuns, q url.Values) Ru
 		h.addFit(ctx, run)
 		row := RunRow{RunView: run, LogToggle: link(run.Run, all)}
 		if run.Figures != nil {
+			figures = append(figures, run.Figures)
 			if prev := c.since(i); prev != nil {
 				row.Change = new(changeSince(prev.Figures, run.Figures))
 				cost, size = append(cost, &row.Change.Cost), append(size, &row.Change.Size)
@@ -123,6 +127,7 @@ func (h *Handlers) runsData(ctx context.Context, c *configRuns, q url.Values) Ru
 	}
 	markBig(cost)
 	markBig(size)
+	data.Unpriced = unpricedIn(figures...)
 
 	return data
 }

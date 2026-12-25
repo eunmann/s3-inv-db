@@ -21,7 +21,7 @@
         {{if .AvgObject.Short}}<span class="m">avg object {{.AvgObject.HTML}}</span>{{end}}
         {{with .Since}}<span class="m">changes since {{.}}</span>{{end}}
     </div>
-    <p class="s" data-coverage>{{.Coverage}}{{with .Unpriced}} Without {{range $i, $t := .}}{{if $i}}, {{end}}{{tierLabel $t}}{{end}}: not priced.{{end}}</p>
+    <p class="s" data-coverage>{{.Coverage}}{{with .Unpriced}} {{template "unpriced" .}}{{end}}</p>
     {{if .Classes}}
     <details>
         <summary>By storage class: {{.ClassLine}}</summary>

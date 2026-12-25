@@ -8,6 +8,7 @@
     {{if .CostKnown}}<span><b>{{.CostH.HTML}}</b> est./mo{{with .Change}}{{template "since" .Cost}}{{end}}{{with .NoCost}} <span class="m">without {{plural . "inventory" "inventories"}} whose cost is unknown</span>{{end}}</span>{{end}}
     <span><b>{{.SizeH.HTML}}</b>{{with .Change}}{{template "since" .Size}}{{end}}</span>
     {{with .Change}}{{if or .Cost.By .Size.By}}<span class="m">changes since the runs before</span>{{end}}{{end}}
+    {{with .Unpriced}}<span class="m">{{template "unpriced" .}}</span>{{end}}
     {{end}}
     <span class="m">{{.Scope}}</span>
 </section>

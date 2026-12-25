@@ -48,6 +48,7 @@
 </table>
 {{else}}<div class="foot m">No completed run yet.</div>{{end}}
 {{if .Hidden}}<div class="foot"><a id="runs-all" href="{{.ToggleURL}}" hx-get="{{.ToggleURL}}" hx-target="#runs" hx-swap="outerHTML" hx-replace-url="true" hx-sync="closest [data-run-group]:replace">Show {{plural .Hidden "older run" "older runs"}}</a></div>{{end}}
+{{with .Unpriced}}<div class="foot m">{{template "unpriced" .}}</div>{{end}}
 </section>
 <p class="s m">{{.Disk}}</p>
 </div>

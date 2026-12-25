@@ -106,14 +106,26 @@ func TestSpaceAndChanges(t *testing.T) {
 		}
 	}
 
+	unpriced := buildVersionedIndex(t, cliObject{"a/b/x", gib, tiers.Outposts}, cliObject{"a/b/y", gib, tiers.Standard})
+	for name, out := range map[string]any{
+		"space":   runJSON(t, "space", "--index", unpriced),
+		"changes": runJSON(t, "changes", "--from", unpriced, "--to", to),
+	} {
+		if got := field(t, out, "unpriced_tiers", 0); got != "OUTPOSTS" {
+			t.Errorf("%s: unpriced_tiers starts with %v, want OUTPOSTS", name, got)
+		}
+	}
+
 	for name, tc := range map[string]struct {
 		args []string
 		want []string
 	}{
-		"space":   {[]string{"space", "--index", from}, []string{"100.0%  a/b/: 5368709120 bytes, 2 objects, $0.12/month", "everything else: 0 bytes"}},
-		"changes": {[]string{"changes", "--from", from, "--to", to, "--limit", "1"}, []string{"[added] a/c/d/: +2147483648 bytes, +1 objects", "everything else: -1073741824 bytes", "total: +1073741824 bytes"}},
-		"query":   {[]string{"query", "--index", from, "--prefix", "a/", "--estimate-cost"}, []string{"Noncurrent versions among them: 1 objects, 1073741824 bytes, $0.03/month"}},
-		"stats":   {[]string{"stats", "--index", from}, []string{"bucket src, scanned 2026-10-01 00:00 UTC", "all versions, noncurrent ones told apart"}},
+		"unpriced space":   {[]string{"space", "--index", unpriced}, []string{"OUTPOSTS: not priced"}},
+		"unpriced changes": {[]string{"changes", "--from", unpriced, "--to", to}, []string{"OUTPOSTS: not priced"}},
+		"space":            {[]string{"space", "--index", from}, []string{"100.0%  a/b/: 5368709120 bytes, 2 objects, $0.12/month", "everything else: 0 bytes"}},
+		"changes":          {[]string{"changes", "--from", from, "--to", to, "--limit", "1"}, []string{"[added] a/c/d/: +2147483648 bytes, +1 objects", "everything else: -1073741824 bytes", "total: +1073741824 bytes"}},
+		"query":            {[]string{"query", "--index", from, "--prefix", "a/", "--estimate-cost"}, []string{"Noncurrent versions among them: 1 objects, 1073741824 bytes, $0.03/month"}},
+		"stats":            {[]string{"stats", "--index", from}, []string{"bucket src, scanned 2026-10-01 00:00 UTC", "all versions, noncurrent ones told apart"}},
 	} {
 		got := string(captureStdout(t, func() error { return cli.Run(tc.args) }))
 		for _, want := range tc.want {

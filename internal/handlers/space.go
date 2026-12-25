@@ -129,16 +129,18 @@ func (h *Handlers) space(idx *indexread.Index, prefix string, maxParts int) (cli
 	if err != nil {
 		return client.SpaceResponse{}, fmt.Errorf("split space: %w", err)
 	}
+	classes := idx.TierBreakdown(pos)
 	resp := client.SpaceResponse{
 		Prefix:   prefix,
 		Parts:    make([]client.SpacePart, 0, len(split.Parts)),
-		Total:    h.amount(split.Total, idx.TierBreakdown(pos)),
+		Total:    h.amount(split.Total, classes),
 		Rest:     h.amount(split.Rest, split.RestTiers),
 		MinBytes: split.MinBytes,
 
 		LargestChildBytes: split.LargestChild,
 		AllDirect:         true,
 		Children:          split.Children,
+		UnpricedTiers:     h.prices.Unpriced(classes),
 		NoStorageClass:    idx.NoStorageClass(),
 	}
 	for i := range split.Parts {
