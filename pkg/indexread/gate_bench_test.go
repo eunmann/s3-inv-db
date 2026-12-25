@@ -10,7 +10,9 @@ import (
 
 	"github.com/eunmann/s3-inv-db/internal/benchutil"
 	"github.com/eunmann/s3-inv-db/pkg/extsort"
+	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
+	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
 // BenchmarkGate* are the fixed-size read-path benchmarks `make bench-ab`
@@ -33,9 +35,11 @@ type gateFixture struct {
 }
 
 var (
-	gateOnce sync.Once
-	gateFix  *gateFixture
-	errGate  error
+	gateFix         = sync.OnceValues(func() (*gateFixture, error) { return buildGateFixture("index", false) })
+	gateVersionsFix = sync.OnceValues(func() (*gateFixture, error) { return buildGateFixture("versions", true) })
+
+	gateMu   sync.Mutex
+	gateOpen []*indexread.Index // closed by TestMain
 
 	benchRootOnce sync.Once
 	benchRoot     string
@@ -45,8 +49,8 @@ var (
 // the binary's tests and benchmarks are done.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if gateFix != nil {
-		_ = gateFix.idx.Close()
+	for _, idx := range gateOpen {
+		_ = idx.Close()
 	}
 	if benchRoot != "" {
 		_ = os.RemoveAll(benchRoot)
@@ -70,23 +74,40 @@ func gateTempRoot() string {
 
 func gate(b *testing.B) *gateFixture {
 	b.Helper()
-	gateOnce.Do(func() { gateFix, errGate = buildGateFixture() })
-	if gateFix == nil {
-		b.Fatalf("gate fixture: %v", errGate)
-	}
 
-	return gateFix
+	return fixture(b, gateFix)
 }
 
-func buildGateFixture() (*gateFixture, error) {
-	indexDir := filepath.Join(gateTempRoot(), "index")
-	if err := buildIndexAt(indexDir, gateObjects); err != nil {
+// gateVersions is gate's index with a noncurrent version of every object.
+func gateVersions(b *testing.B) *gateFixture {
+	b.Helper()
+
+	return fixture(b, gateVersionsFix)
+}
+
+func fixture(b *testing.B, build func() (*gateFixture, error)) *gateFixture {
+	b.Helper()
+	f, err := build()
+	if err != nil {
+		b.Fatalf("gate fixture: %v", err)
+	}
+
+	return f
+}
+
+func buildGateFixture(name string, versions bool) (*gateFixture, error) {
+	indexDir := filepath.Join(gateTempRoot(), name)
+	if err := buildIndexAt(indexDir, gateObjects, versions); err != nil {
 		return nil, err
 	}
 	idx, err := indexread.Open(indexDir)
 	if err != nil {
 		return nil, fmt.Errorf("open index: %w", err)
 	}
+
+	gateMu.Lock()
+	gateOpen = append(gateOpen, idx)
+	gateMu.Unlock()
 
 	f := &gateFixture{idx: idx}
 	// Sample in key order, walked through the API, so the sample is the
@@ -141,12 +162,16 @@ func keyOrderPositions(idx *indexread.Index) []uint64 {
 }
 
 // buildIndexAt builds an index of objects S3-realistic, multi-tier
-// objects in indexDir.
-func buildIndexAt(indexDir string, objects int) error {
+// objects in indexDir, with a noncurrent version of each when versions is
+// set.
+func buildIndexAt(indexDir string, objects int, versions bool) error {
 	objs := benchutil.NewGenerator(benchutil.S3RealisticConfig(objects)).Generate()
 	agg := extsort.NewAggregator(len(objs), 0)
 	for _, o := range objs {
 		agg.AddObject(o.Key, o.Size, o.TierID)
+		if versions {
+			agg.AddObject(o.Key, o.Size/2, tiers.Noncurrent(o.TierID))
+		}
 	}
 	rows := agg.Drain()
 	extsort.SortPrefixRows(rows)
@@ -157,6 +182,7 @@ func buildIndexAt(indexDir string, objects int) error {
 	if err := builder.SetPresentTiers(agg.PresentTiers()); err != nil {
 		return fmt.Errorf("set present tiers: %w", err)
 	}
+	builder.SetSource(format.Source{AllVersions: versions, IsLatest: versions, StorageClass: true})
 	for _, row := range rows {
 		if err := builder.Add(row); err != nil {
 			return fmt.Errorf("add row: %w", err)
@@ -203,6 +229,21 @@ func BenchmarkGateTierBreakdown(b *testing.B) {
 	for b.Loop() {
 		for _, pos := range f.positions {
 			_ = f.idx.TierBreakdown(pos)
+		}
+	}
+}
+
+// BenchmarkGateVersionsBreakdown: per-tier stats and noncurrent versions
+// for a position of an index that tells them apart.
+func BenchmarkGateVersionsBreakdown(b *testing.B) {
+	f := gateVersions(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		for _, pos := range f.positions {
+			_ = f.idx.TierBreakdown(pos)
+			if _, ok := f.idx.Noncurrent(pos); !ok {
+				b.Fatalf("position %d has no noncurrent versions told apart", pos)
+			}
 		}
 	}
 }

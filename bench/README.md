@@ -251,7 +251,8 @@ Data structures / query (`bench/suite/query.txt`):
 
 - `pkg/indexread` `BenchmarkGate*`: 100k lookups, prefix
   reconstructions or tier breakdowns, or 1k children + top-10 queries
-  per op, over one 1M-object multi-tier index.
+  per op, over one 1M-object multi-tier index; the breakdowns also over
+  one with a noncurrent version of every object.
 - `pkg/indexread` `BenchmarkOpenManySegments`: `Open` of an index with
   500k distinct path segments; reports what the open index holds on the
   Go heap after a GC (`retained_heap_B`) and how much of the heap the

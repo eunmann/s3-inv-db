@@ -80,7 +80,7 @@ func cacheFixtureFor(b *testing.B, objects int) *cacheFixture {
 
 func buildCacheFixtureIndex(objects int) (string, error) {
 	dir := filepath.Join(gateTempRoot(), fmt.Sprintf("cache-%d", objects))
-	if err := buildIndexAt(dir, objects); err != nil {
+	if err := buildIndexAt(dir, objects, false); err != nil {
 		return "", err
 	}
 
