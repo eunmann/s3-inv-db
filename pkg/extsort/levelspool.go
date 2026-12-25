@@ -72,7 +72,6 @@ type levelSpool struct {
 	keyed   chan *spoolBatch
 	free    chan *spoolBatch
 	depths  []*spoolFile // index = depth
-	rec     []byte       // the record add is encoding
 	stages  sync.WaitGroup
 	errOnce sync.Once
 	failed  atomic.Bool
@@ -262,6 +261,7 @@ type spoolFile struct {
 	buf  []byte // records not yet written
 	// crcAt is buf's first byte not in the last mark's checksum.
 	crcAt int
+	code  spoolCode
 	// marks holds a mark every markEvery rows, from the first.
 	marks []spoolMark
 	// The rows and bytes written, and those rows' tier counts.
@@ -279,6 +279,87 @@ type spoolMark struct {
 	crc uint32
 }
 
+// spoolCode is what a depth's next record is coded against, in the
+// writer and the reader: the rows since the last mark, which starts it
+// over.
+type spoolCode struct {
+	child, parent, mask, count uint64 // the last record's
+	seg                        uint32 // the highest segment ID
+	rows                       uint64
+}
+
+// A record is a control byte, then the fields it does not give:
+//
+//	bits 0-1  the first child's index less the last record's: 0, 1, or
+//	          spoolVarint for a uvarint
+//	bits 2-3  the parent's index less the last record's, likewise
+//	bit 4     the tier mask is the last record's
+//	bit 5     the count is the last record's
+//	bits 6-7  the segment ID: spoolSegNext, one over the highest yet;
+//	          spoolSegGap, further over it, by a uvarint;
+//	          spoolSegID, the uvarint itself
+//
+// Then the bytes, and the tier slots but the last.
+const (
+	spoolVarint    = 2
+	spoolSameMask  = 1 << 4
+	spoolSameCount = 1 << 5
+	spoolSegNext   = 0
+	spoolSegGap    = 1 << 6
+	spoolSegID     = 2 << 6
+	spoolSegBits   = 3 << 6
+	// MaxSpoolRecord is more than any record takes.
+	maxSpoolRecord = (8 + 2*int(tiers.NumSlots)) * binary.MaxVarintLen64
+)
+
+// append appends r's record to dst and moves on to it.
+func (c *spoolCode) append(dst []byte, r *spoolRecord) []byte {
+	at := len(dst)
+	dst = append(dst, 0)
+	var h byte
+	if d := r.childLocal - c.child; d < spoolVarint {
+		h = byte(d)
+	} else {
+		h = spoolVarint
+		dst = binary.AppendUvarint(dst, d)
+	}
+	if d := r.parentLocal - c.parent; d < spoolVarint {
+		h |= byte(d) << 2
+	} else {
+		h |= spoolVarint << 2
+		dst = binary.AppendUvarint(dst, d)
+	}
+	if r.tierMask == c.mask {
+		h |= spoolSameMask
+	} else {
+		dst = binary.AppendUvarint(dst, r.tierMask)
+	}
+	if r.count == c.count {
+		h |= spoolSameCount
+	} else {
+		dst = binary.AppendUvarint(dst, r.count)
+	}
+	switch {
+	case r.segID == c.seg+1:
+		c.seg = r.segID
+	case r.segID > c.seg:
+		h |= spoolSegGap
+		dst = binary.AppendUvarint(dst, uint64(r.segID-c.seg))
+		c.seg = r.segID
+	default:
+		h |= spoolSegID
+		dst = binary.AppendUvarint(dst, uint64(r.segID))
+	}
+	dst[at] = h
+	dst = binary.AppendUvarint(dst, r.bytes)
+	for _, v := range r.tiers[:max(len(r.tiers)-2, 0)] {
+		dst = binary.AppendUvarint(dst, v)
+	}
+	c.child, c.parent, c.mask, c.count = r.childLocal, r.parentLocal, r.tierMask, r.count
+
+	return dst
+}
+
 // spoolMarkRows is the rows between marks: 40 B of marks per 16Ki rows,
 // about 2.5 MiB at a billion prefixes, and runs short enough that the
 // replay's last ones leave its workers idle a few milliseconds at most.
@@ -291,9 +372,6 @@ const (
 	deepSpoolBufSize  = 8 << 10
 	bigSpoolDepths    = 32
 )
-
-// maxSpoolRecord is more than a record's length and fields take.
-const maxSpoolRecord = (8 + 2*int(tiers.NumSlots)) * binary.MaxVarintLen64
 
 // maxPrefixDepth is the most slashes an S3 key has.
 const maxPrefixDepth = maxKeyBytes
@@ -351,23 +429,10 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 	if err != nil {
 		return err
 	}
-	// A record is its length, then its fields, so the reader can decode
-	// it from one slice of its buffer. The last tier slot is left out: it
-	// is the totals less the others.
-	s.rec = s.rec[:0]
-	buf := binary.AppendUvarint(s.rec, r.count)
-	buf = binary.AppendUvarint(buf, r.bytes)
-	buf = binary.AppendUvarint(buf, r.childLocal)
-	buf = binary.AppendUvarint(buf, r.parentLocal)
-	buf = binary.AppendUvarint(buf, uint64(r.segID))
-	buf = binary.AppendUvarint(buf, r.tierMask)
-	for _, v := range r.tiers[:max(len(r.tiers)-2, 0)] {
-		buf = binary.AppendUvarint(buf, v)
-	}
-	s.rec = buf
 	if sf.rows%s.markEvery == 0 {
 		sf.checksum()
 		sf.marks = append(sf.marks, spoolMark{off: sf.size, tiers: sf.tiers})
+		sf.code = spoolCode{}
 	}
 	if cap(sf.buf)-len(sf.buf) < maxSpoolRecord {
 		if err := sf.flush(); err != nil {
@@ -375,7 +440,7 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 		}
 	}
 	start := len(sf.buf)
-	sf.buf = append(binary.AppendUvarint(sf.buf, uint64(len(buf))), buf...)
+	sf.buf = sf.code.append(sf.buf, r)
 	sf.rows++
 	sf.size += uint64(len(sf.buf) - start)
 	if s.tally != nil {
@@ -429,6 +494,8 @@ type spoolReader struct {
 	f     *os.File
 	in    readWindow
 	src   spoolSource
+	code  spoolCode
+	every uint64 // the rows between marks
 	depth int
 }
 
@@ -440,14 +507,10 @@ type spoolSource struct {
 	marks    []spoolMark // from off's
 	off, end uint64
 	crc      uint32
-	differs  bool
 }
 
 func (s *spoolSource) Read(b []byte) (int, error) {
-	switch {
-	case s.differs: // the first time, the reader may only have used what it had
-		return 0, errSpoolChecksum
-	case s.off == s.end:
+	if s.off == s.end {
 		return 0, io.EOF
 	}
 	stop := s.end
@@ -465,8 +528,6 @@ func (s *spoolSource) Read(b []byte) (int, error) {
 		return n, err
 	}
 	if s.crc != s.marks[0].crc {
-		s.differs = true
-
 		return 0, errSpoolChecksum
 	}
 	s.marks, s.crc = s.marks[1:], 0
@@ -491,7 +552,7 @@ func (r *spoolReader) open(s *levelSpool, depth int, off, end uint64) error {
 	}
 	marks := s.depths[depth].marks
 	first := sort.Search(len(marks), func(i int) bool { return marks[i].off >= off })
-	r.f, r.depth = f, depth
+	r.f, r.depth, r.code, r.every = f, depth, spoolCode{}, s.markEvery
 	r.src = spoolSource{f: f, marks: marks[first:], off: off, end: end}
 	r.in.r.Reset(&r.src)
 	r.in.buf, r.in.off = nil, 0
@@ -519,49 +580,25 @@ func (r *spoolReader) next(rec *spoolRecord, vals []uint64) ([]uint64, error) {
 // vals: io.EOF at a clean end of the stream, errSpoolTruncated inside a
 // record.
 func (r *spoolReader) read(rec *spoolRecord, vals []uint64) ([]uint64, error) {
-	b := r.in.rest()
-	n, k := binary.Uvarint(b)
-	if k <= 0 || n > uint64(len(b)-k) {
-		if err := r.refill(); err != nil {
+	if len(r.in.rest()) < maxSpoolRecord {
+		if err := r.in.refill(maxSpoolRecord); err != nil && !errors.Is(err, io.EOF) {
 			return vals, err
 		}
-		b = r.in.rest()
-		n, k = binary.Uvarint(b)
+		if len(r.in.rest()) == 0 {
+			return vals, io.EOF
+		}
 	}
-	end := k + int(n)
-	vals, err := decodeSpoolRecord(b[k:end], rec, vals)
+	if r.code.rows == r.every {
+		r.code = spoolCode{}
+	}
+	r.code.rows++
+	n, vals, err := r.code.decode(r.in.rest(), rec, vals)
 	if err != nil {
 		return vals, err
 	}
-	r.in.advance(end)
+	r.in.advance(n)
 
 	return vals, nil
-}
-
-// refill refills the window for the record that runs past it: io.EOF
-// at a clean end of the stream, errSpoolTruncated if it ends inside the
-// record.
-func (r *spoolReader) refill() error {
-	readErr := r.in.refill(r.in.r.Size())
-	b := r.in.rest()
-	if len(b) == 0 {
-		if errors.Is(readErr, io.EOF) {
-			return io.EOF
-		}
-
-		return readErr
-	}
-	n, k := binary.Uvarint(b)
-	switch {
-	case k < 0:
-		return fmt.Errorf("%w: record length overflows", errSpoolTruncated)
-	case k > 0 && n <= uint64(len(b)-k):
-		return nil
-	case readErr == nil:
-		return fmt.Errorf("%w: %d-byte record, longer than the read buffer", errSpoolTruncated, n)
-	}
-
-	return truncated(readErr)
 }
 
 func (r *spoolReader) close() error {
@@ -581,63 +618,79 @@ func (s *levelSpool) remove(depth int) error {
 // it.
 var errSpoolTruncated = errors.New("level spool record truncated")
 
-// decodeSpoolRecord decodes one record from buf, which holds exactly
-// it, appending its tier values to vals; r.tiers is them.
-func decodeSpoolRecord(buf []byte, r *spoolRecord, vals []uint64) ([]uint64, error) {
+// decode decodes the record at the start of buf, moves on to it and
+// returns its length, its tier values appended to vals; r.tiers is them.
+//
+//nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
+func (c *spoolCode) decode(buf []byte, r *spoolRecord, vals []uint64) (int, []uint64, error) {
+	at, bad := 1, false
 	next := func() uint64 {
-		// Most fields (small counts, segment IDs, masks) fit in a byte.
-		if len(buf) > 0 && buf[0] < 0x80 {
-			v := buf[0]
-			buf = buf[1:]
+		if at < len(buf) && buf[at] < 0x80 {
+			at++
 
-			return uint64(v)
+			return uint64(buf[at-1])
 		}
-		v, k := binary.Uvarint(buf)
+		v, k := binary.Uvarint(buf[min(at, len(buf)):])
 		if k <= 0 {
-			buf = nil
+			bad = true
 
 			return 0
 		}
-		buf = buf[k:]
+		at += k
 
 		return v
 	}
-	r.count, r.bytes, r.childLocal, r.parentLocal = next(), next(), next(), next()
-	segID := next()
-	if segID > math.MaxUint32 {
-		return vals, fmt.Errorf("%w: segment ID %d", errSpoolTruncated, segID)
+	h := buf[0]
+	child, parent := uint64(h&3), uint64(h>>2&3)
+	if child >= spoolVarint {
+		child = next()
 	}
-	r.segID = uint32(segID)
-	mask := next()
-	if mask>>tiers.NumSlots != 0 {
-		return vals, fmt.Errorf("%w: tier mask %#x", errSpoolTruncated, mask)
+	if parent >= spoolVarint {
+		parent = next()
 	}
-	r.tierMask = mask
+	c.child += child
+	c.parent += parent
+	if h&spoolSameMask == 0 {
+		c.mask = next()
+	}
+	if h&spoolSameCount == 0 {
+		c.count = next()
+	}
+	var seg uint64
+	switch h & spoolSegBits {
+	case spoolSegNext:
+		seg = uint64(c.seg) + 1
+	case spoolSegGap:
+		seg = uint64(c.seg) + next()
+	default:
+		seg = next()
+	}
+	if seg > math.MaxUint32 {
+		return 0, vals, fmt.Errorf("%w: segment ID %d", errSpoolTruncated, seg)
+	}
+	c.seg = max(c.seg, uint32(seg))
+	if c.mask>>tiers.NumSlots != 0 {
+		return 0, vals, fmt.Errorf("%w: tier mask %#x", errSpoolTruncated, c.mask)
+	}
+	r.count, r.bytes, r.childLocal, r.parentLocal = c.count, next(), c.child, c.parent
+	r.segID, r.tierMask = uint32(seg), c.mask
 	start := len(vals)
-	if mask != 0 {
+	if c.mask != 0 {
 		count, size := r.count, r.bytes
-		for range bits.OnesCount64(mask) - 1 {
-			c, b := next(), next()
-			count -= c
+		for range bits.OnesCount64(c.mask) - 1 {
+			n, b := next(), next()
+			count -= n
 			size -= b
-			vals = append(vals, c, b)
+			vals = append(vals, n, b)
 		}
 		vals = append(vals, count, size)
 	}
-	if buf == nil || len(buf) != 0 {
-		return vals[:start], errSpoolTruncated
+	if bad {
+		return 0, vals[:start], errSpoolTruncated
 	}
 	r.tiers = vals[start:len(vals):len(vals)]
 
-	return vals, nil
-}
-
-func truncated(err error) error {
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return errSpoolTruncated
-	}
-
-	return err
+	return at, vals, nil
 }
 
 // close stops the writer, closes every depth's file and removes it:

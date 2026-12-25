@@ -3,12 +3,12 @@ package extsort
 import (
 	"bufio"
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"math/bits"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -403,11 +403,17 @@ func spoolStream(t *testing.T, recs []spoolRecord) []byte {
 }
 
 // spoolEnds returns where each of a spool stream's records ends.
-func spoolEnds(data []byte) []int {
+func spoolEnds(t *testing.T, data []byte) []int {
+	t.Helper()
 	var ends []int
+	var code spoolCode
+	var rec spoolRecord
 	for off := 0; off < len(data); {
-		n, k := binary.Uvarint(data[off:])
-		off += k + int(n)
+		n, _, err := code.decode(data[off:], &rec, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		off += n
 		ends = append(ends, off)
 	}
 
@@ -435,6 +441,80 @@ func spoolTestRecords(n int) []spoolRecord {
 	}
 
 	return recs
+}
+
+// TestSpoolCodeForms: records whose fields repeat, step or jump from the
+// last one's, in every combination a control byte has, read back equal,
+// from a mark on too.
+func TestSpoolCodeForms(t *testing.T) {
+	const every, wantForms = 64, 3 * 3 * 2 * 2 * 3
+	s := newLevelSpool(t.TempDir())
+	t.Cleanup(func() { _ = s.close() })
+	s.markEvery = every
+	rng := rand.New(rand.NewPCG(1, 2))
+	var last spoolRecord
+	var maxSeg uint32
+	step := func(v uint64) uint64 {
+		return v + []uint64{0, 1, 2, 1 << 20, math.MaxUint64}[rng.IntN(5)] // the last goes back
+	}
+	want := make([]spoolRecord, 40*every)
+	for i := range want {
+		r := spoolRecord{
+			count: last.count, bytes: rng.Uint64(), tierMask: last.tierMask,
+			childLocal: step(last.childLocal), parentLocal: step(last.parentLocal),
+			segID: []uint32{maxSeg + 1, maxSeg + 5, rng.Uint32N(maxSeg + 1)}[rng.IntN(3)],
+		}
+		if rng.IntN(2) == 0 {
+			r.count = rng.Uint64()
+		}
+		if rng.IntN(2) == 0 {
+			r.tierMask = rng.Uint64N(1 << tiers.NumSlots)
+		}
+		for range bits.OnesCount64(r.tierMask) {
+			r.tiers = append(r.tiers, rng.Uint64(), rng.Uint64())
+		}
+		fitLastSlot(&r)
+		want[i], last, maxSeg = r, r, max(maxSeg, r.segID)
+		s.next().rec = r
+		if err := s.commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.finish(); err != nil {
+		t.Fatal(err)
+	}
+	sf := s.depths[0]
+	data, err := os.ReadFile(sf.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newSpoolReader()
+	forms := map[byte]bool{}
+	for j, m := range sf.marks {
+		end := sf.size
+		if j+2 < len(sf.marks) {
+			end = sf.marks[j+2].off
+		}
+		if err := r.open(s, 0, m.off, end); err != nil {
+			t.Fatal(err)
+		}
+		for i := j * every; i < min((j+2)*every, len(want)); i++ {
+			forms[data[r.src.off-uint64(r.in.r.Buffered())+uint64(r.in.off)]] = true
+			var got spoolRecord
+			if _, err := r.next(&got, nil); err != nil {
+				t.Fatalf("record %d from mark %d: %v", i, j, err)
+			}
+			if diff := cmp.Diff(want[i], got, spoolRecordCmp...); diff != "" {
+				t.Fatalf("record %d from mark %d (-added +read):\n%s", i, j, diff)
+			}
+		}
+		if err := r.close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(forms) != wantForms {
+		t.Errorf("the records took %d control bytes, the test needs %d", len(forms), wantForms)
+	}
 }
 
 // TestSpoolReaderAcrossRefills: records that straddle the end of what
@@ -498,7 +578,7 @@ func TestSpoolReaderFillsTheBuffer(t *testing.T) {
 func TestSpoolReaderTruncated(t *testing.T) {
 	want := spoolTestRecords(30)
 	data := spoolStream(t, want)
-	ends := spoolEnds(data)
+	ends := spoolEnds(t, data)
 	for _, size := range []int{64, 4096} {
 		for cut := range data {
 			whole := sort.SearchInts(ends, cut+1)
