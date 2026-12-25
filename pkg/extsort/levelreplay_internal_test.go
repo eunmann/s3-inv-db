@@ -204,6 +204,52 @@ func TestParallelReplayFailureLeavesNothing(t *testing.T) {
 	}
 }
 
+// TestReplayRefusesDamagedSpool: a depth's spool file cut at a mark or
+// inside a record, or with a bit flipped, fails the replay, on one core
+// and on several, rather than leaving rows out of the index or writing
+// others. TestLevelSpoolDamage tries every bit.
+func TestReplayRefusesDamagedSpool(t *testing.T) {
+	const markEvery = 64
+	c := replayCases()[4]
+	c.rows = c.rows[:3*markEvery]
+	for _, workers := range []int{1, 4} {
+		refuse := func(what string, i int, spoil func(path string)) {
+			t.Helper()
+			b, segments := spooledBuilder(t, c, markEvery)
+			b.replayWorkers = workers
+			spoil(b.spool.depths[2].path)
+			if _, err := b.writeLevels(t.Context(), b.levelStarts(), segments); err == nil {
+				t.Errorf("workers=%d: %s %d: writeLevels wrote an index", workers, what, i)
+			}
+			b.cleanup()
+		}
+		b, _ := spooledBuilder(t, c, markEvery)
+		sf := b.spool.depths[2]
+		if len(sf.marks) < 2 {
+			t.Fatalf("depth 2 has %d marks; the test needs two", len(sf.marks))
+		}
+		for _, m := range sf.marks {
+			for _, off := range []uint64{m.off, m.off + 1} {
+				refuse("cut to", int(off), func(path string) {
+					if err := os.Truncate(path, int64(off)); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+		}
+		for i := 0; i < int(sf.size); i += 1 + int(sf.size)/100 {
+			refuse("bit flipped in byte", i, func(path string) {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data[i] ^= 1 << (i % 8)
+				rewriteFile(t, path, data)
+			})
+		}
+	}
+}
+
 // waitGoroutines fails unless the goroutines fall back to n within a
 // second: the replay's workers have stopped.
 func waitGoroutines(t *testing.T, n int) {

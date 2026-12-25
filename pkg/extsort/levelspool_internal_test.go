@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"testing"
 	"testing/iotest"
@@ -516,6 +517,82 @@ func TestSpoolReaderTruncated(t *testing.T) {
 				t.Fatalf("buffer %d, cut at %d, inside a record: %v, want errSpoolTruncated", size, cut, err)
 			}
 		}
+	}
+}
+
+// TestLevelSpoolDamage: a depth's file with any bit flipped, cut at any
+// byte, or with two runs between marks swapped, never reads to a clean
+// end, through a buffer of several runs, of one or of part of one.
+func TestLevelSpoolDamage(t *testing.T) {
+	const every, n = 16, 3*16 + 5
+	s := newLevelSpool(t.TempDir())
+	t.Cleanup(func() { _ = s.close() })
+	s.markEvery = every
+	for i := range n {
+		s.next().rec = spoolTestRecord(i)
+		if err := s.commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.finish(); err != nil {
+		t.Fatal(err)
+	}
+	path := s.depths[0].path
+	whole, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(size int) (int, error) {
+		r := &spoolReader{in: readWindow{r: bufio.NewReaderSize(nil, size)}}
+		if err := r.openDepth(s, 0); err != nil {
+			return 0, err
+		}
+		defer r.close()
+		var rec spoolRecord
+		for rows := 0; ; rows++ {
+			if _, err := r.next(&rec, nil); err != nil {
+				return rows, err
+			}
+		}
+	}
+	sizes := []int{maxSpoolRecord, 1 << 10, levelSpoolBufSize}
+	for _, size := range sizes {
+		if rows, err := read(size); rows != n || !errors.Is(err, io.EOF) {
+			t.Fatalf("undamaged: %d of %d rows, then %v", rows, n, err)
+		}
+	}
+	check := func(what string, i int, data []byte) {
+		t.Helper()
+		rewriteFile(t, path, data)
+		for _, size := range sizes {
+			if rows, err := read(size); errors.Is(err, io.EOF) {
+				t.Errorf("%s %d, buffer %d: read %d rows to a clean end", what, i, size, rows)
+			}
+		}
+	}
+	for bit := range 8 * len(whole) {
+		data := bytes.Clone(whole)
+		data[bit/8] ^= 1 << (bit % 8)
+		check("flipped bit", bit, data)
+	}
+	for cut := range whole {
+		check("cut to bytes", cut, whole[:cut])
+	}
+	marks := s.depths[0].marks
+	check("swapped runs", 1, slices.Concat(whole[marks[1].off:marks[2].off], whole[:marks[1].off], whole[marks[2].off:]))
+}
+
+func rewriteFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

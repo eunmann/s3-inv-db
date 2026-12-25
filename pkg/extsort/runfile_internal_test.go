@@ -22,9 +22,7 @@ import (
 // returns its rows and the error that ended it: io.EOF if clean.
 func drainRunFile(t *testing.T, path string, data []byte) ([]PrefixRow, error) {
 	t.Helper()
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	rewriteFile(t, path, data)
 	r, err := OpenCompressedRunFile(path)
 	if err != nil {
 		return nil, err

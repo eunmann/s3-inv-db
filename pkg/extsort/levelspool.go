@@ -5,11 +5,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"math"
 	"math/bits"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -21,7 +23,7 @@ import (
 // arrive in key order (preorder) but the index stores them in level
 // order: every depth-0 row, then every depth-1 row, each depth in key
 // order. Each depth's records stream uncompressed to their own file
-// through a bufio writer; Finalize reads the depths back, a run between
+// through a buffer; Finalize reads the depths back, a run between
 // two marks at a time on every core, and writes the index files in level
 // order, removing each depth's file once read. Memory is one buffer per
 // depth, whatever the prefix count, plus the hand-off batches and the
@@ -256,7 +258,10 @@ func (s *levelSpool) stop() error {
 type spoolFile struct {
 	path string
 	f    *os.File // nil once finished, and past bigSpoolDepths
-	bw   *bufio.Writer
+	w    io.Writer
+	buf  []byte // records not yet written
+	// crcAt is buf's first byte not in the last mark's checksum.
+	crcAt int
 	// marks holds a mark every markEvery rows, from the first.
 	marks []spoolMark
 	// The rows and bytes written, and those rows' tier counts.
@@ -270,10 +275,12 @@ type spoolFile struct {
 type spoolMark struct {
 	off   uint64
 	tiers format.TierCounts
+	// crc is the CRC-32C of the bytes from off to the next mark.
+	crc uint32
 }
 
-// spoolMarkRows is the rows between marks: 32 B of marks per 16Ki rows,
-// about 2 MiB at a billion prefixes, and runs short enough that the
+// spoolMarkRows is the rows between marks: 40 B of marks per 16Ki rows,
+// about 2.5 MiB at a billion prefixes, and runs short enough that the
 // replay's last ones leave its workers idle a few milliseconds at most.
 const spoolMarkRows = 1 << 14
 
@@ -284,6 +291,9 @@ const (
 	deepSpoolBufSize  = 8 << 10
 	bigSpoolDepths    = 32
 )
+
+// maxSpoolRecord is more than a record's length and fields take.
+const maxSpoolRecord = (8 + 2*int(tiers.NumSlots)) * binary.MaxVarintLen64
 
 // maxPrefixDepth is the most slashes an S3 key has.
 const maxPrefixDepth = maxKeyBytes
@@ -321,7 +331,7 @@ func (s *levelSpool) file(depth int) (*spoolFile, error) {
 		d := len(s.depths)
 		path := filepath.Join(s.dir, fmt.Sprintf("level_%03d.spool", d))
 		if d >= bigSpoolDepths {
-			s.depths = append(s.depths, &spoolFile{path: path, bw: bufio.NewWriterSize(appendFile(path), deepSpoolBufSize)})
+			s.depths = append(s.depths, &spoolFile{path: path, w: appendFile(path), buf: make([]byte, 0, deepSpoolBufSize)})
 
 			continue
 		}
@@ -329,7 +339,7 @@ func (s *levelSpool) file(depth int) (*spoolFile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("create level spool %d: %w", d, err)
 		}
-		s.depths = append(s.depths, &spoolFile{path: path, f: f, bw: bufio.NewWriterSize(f, levelSpoolBufSize)})
+		s.depths = append(s.depths, &spoolFile{path: path, f: f, w: f, buf: make([]byte, 0, levelSpoolBufSize)})
 	}
 
 	return s.depths[depth], nil
@@ -356,22 +366,41 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 	}
 	s.rec = buf
 	if sf.rows%s.markEvery == 0 {
+		sf.checksum()
 		sf.marks = append(sf.marks, spoolMark{off: sf.size, tiers: sf.tiers})
 	}
-	head := binary.AppendUvarint(sf.bw.AvailableBuffer(), uint64(len(buf)))
-	if _, err := sf.bw.Write(head); err != nil {
-		return fmt.Errorf("write level spool %d: %w", depth, err)
+	if cap(sf.buf)-len(sf.buf) < maxSpoolRecord {
+		if err := sf.flush(); err != nil {
+			return fmt.Errorf("write level spool %d: %w", depth, err)
+		}
 	}
-	if _, err := sf.bw.Write(buf); err != nil {
-		return fmt.Errorf("write level spool %d: %w", depth, err)
-	}
+	start := len(sf.buf)
+	sf.buf = append(binary.AppendUvarint(sf.buf, uint64(len(buf))), buf...)
 	sf.rows++
-	sf.size += uint64(len(head) + len(buf))
+	sf.size += uint64(len(sf.buf) - start)
 	if s.tally != nil {
 		s.tally(&sf.tiers, r.tierMask)
 	}
 
 	return nil
+}
+
+// checksum adds the records since the last call to the last mark's
+// checksum.
+func (sf *spoolFile) checksum() {
+	if len(sf.marks) > 0 {
+		m := &sf.marks[len(sf.marks)-1]
+		m.crc = crc32.Update(m.crc, scratchCRC, sf.buf[sf.crcAt:])
+	}
+	sf.crcAt = len(sf.buf)
+}
+
+func (sf *spoolFile) flush() error {
+	sf.checksum()
+	_, err := sf.w.Write(sf.buf)
+	sf.buf, sf.crcAt = sf.buf[:0], 0
+
+	return err //nolint:wrapcheck // the caller names the spool
 }
 
 // finish writes the rows still with the writer, flushes every depth's
@@ -381,11 +410,11 @@ func (s *levelSpool) finish() error {
 		return err
 	}
 	for d, sf := range s.depths {
-		err := sf.bw.Flush()
+		err := sf.flush()
 		if sf.f != nil {
 			err = errors.Join(err, sf.f.Close())
 		}
-		sf.f, sf.bw = nil, nil
+		sf.f, sf.w, sf.buf = nil, nil, nil
 		if err != nil {
 			return fmt.Errorf("close level spool %d: %w", d, err)
 		}
@@ -399,23 +428,72 @@ func (s *levelSpool) finish() error {
 type spoolReader struct {
 	f     *os.File
 	in    readWindow
+	src   spoolSource
 	depth int
 }
+
+// spoolSource reads bytes [off, end) of a depth's file, which start at a
+// mark, and checks those between marks against their checksums. It fails
+// instead of returning the last bytes before a mark that differ.
+type spoolSource struct {
+	f        *os.File
+	marks    []spoolMark // from off's
+	off, end uint64
+	crc      uint32
+	differs  bool
+}
+
+func (s *spoolSource) Read(b []byte) (int, error) {
+	switch {
+	case s.differs: // the first time, the reader may only have used what it had
+		return 0, errSpoolChecksum
+	case s.off == s.end:
+		return 0, io.EOF
+	}
+	stop := s.end
+	if len(s.marks) > 1 {
+		stop = min(stop, s.marks[1].off)
+	}
+	n, err := s.f.ReadAt(b[:min(uint64(len(b)), stop-s.off)], int64(s.off))
+	s.off += uint64(n)
+	s.crc = crc32.Update(s.crc, scratchCRC, b[:n])
+	if s.off < stop {
+		if errors.Is(err, io.EOF) {
+			err = errSpoolTruncated
+		}
+
+		return n, err
+	}
+	if s.crc != s.marks[0].crc {
+		s.differs = true
+
+		return 0, errSpoolChecksum
+	}
+	s.marks, s.crc = s.marks[1:], 0
+
+	return n, nil
+}
+
+// errSpoolChecksum means a spool file's bytes are not those written.
+var errSpoolChecksum = errors.New("level spool checksum differs")
 
 func newSpoolReader() *spoolReader {
 	return &spoolReader{in: readWindow{r: bufio.NewReaderSize(nil, levelSpoolBufSize)}}
 }
 
-// open has r read depth's records in bytes [off, end) of its file, which
-// must start and end on a record: io.EOF after the last. Close it before
-// the next open.
+// open has r read depth's records in bytes [off, end) of its file, from
+// one mark to another or the file's end: io.EOF after the last. Close it
+// before the next open.
 func (r *spoolReader) open(s *levelSpool, depth int, off, end uint64) error {
 	f, err := os.Open(s.depths[depth].path)
 	if err != nil {
 		return fmt.Errorf("open level spool %d: %w", depth, err)
 	}
+	marks := s.depths[depth].marks
+	first := sort.Search(len(marks), func(i int) bool { return marks[i].off >= off })
 	r.f, r.depth = f, depth
-	r.in.r.Reset(io.NewSectionReader(f, int64(off), int64(end-off)))
+	r.src = spoolSource{f: f, marks: marks[first:], off: off, end: end}
+	r.in.r.Reset(&r.src)
 	r.in.buf, r.in.off = nil, 0
 
 	return nil
