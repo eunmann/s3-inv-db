@@ -271,6 +271,9 @@ func (r *TierStatsReader) appendBreakdown(dst []TierBreakdown, pos uint64, nonZe
 
 		return dst
 	}
+	if nonZeroOnly && r.old == nil && r.dense == nil {
+		return r.appendCurrent(dst, pos)
+	}
 	// The smaller arrays do for an index without noncurrent versions.
 	if r.slots <= int(tiers.NumTiers) {
 		var counts, bytesArr [tiers.NumTiers]uint64
@@ -345,6 +348,9 @@ type groupTotals struct{ count, bytes, old, oldBytes uint64 }
 // group returns the totals of row pos's two groups.
 func (r *TierStatsReader) group(pos uint64) groupTotals {
 	count, bytes := r.core.UnsafeStats(pos)
+	if r.old == nil {
+		return groupTotals{count: count, bytes: bytes}
+	}
 	old, oldBytes := r.old.totals(pos)
 
 	return groupTotals{count: count - old, bytes: bytes - oldBytes, old: old, oldBytes: oldBytes}
@@ -361,6 +367,59 @@ func (g *groupTotals) take(old bool, count, bytes uint64) {
 	}
 }
 
+// slotMask returns the tier mask of row pos of the multi layout, whose
+// core row holds field, and if that has several slots the row's rank
+// among those that do.
+//
+//nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
+func (r *TierStatsReader) slotMask(pos, field uint64) (uint64, uint64) {
+	switch {
+	case r.enc != TierMaskCode:
+		if field&(field-1) == 0 {
+			return field, 0
+		}
+
+		return field, r.rows.rank(pos)
+	case field != tierCodeSeveral:
+		return 1 << (field - 1), 0
+	default:
+		rank := r.rows.rank(pos)
+
+		return r.masks.UnsafeGetU64(rank), rank
+	}
+}
+
+// appendCurrent appends row pos's tiers to dst in an index of the multi
+// layout without noncurrent versions, decoding each slot into its place:
+// a page ranking a wide level's children by cost reads every one.
+func (r *TierStatsReader) appendCurrent(dst []TierBreakdown, pos uint64) []TierBreakdown {
+	var mask, rank uint64
+	if field := r.core.UnsafeTierField(pos); field != 0 {
+		mask, rank = r.slotMask(pos, field)
+	}
+	if dst == nil {
+		dst = make([]TierBreakdown, 0, bits.OnesCount64(mask))
+	}
+	if mask == 0 {
+		return dst
+	}
+	count, bytes := r.core.UnsafeStats(pos)
+	if mask&(mask-1) != 0 {
+		off := r.offsets.UnsafeGetU64(rank) * uint64(r.multi.width.slotBytes())
+		for ; mask&(mask-1) != 0; mask &= mask - 1 {
+			c, b := r.multi.slot(off)
+			off += uint64(r.multi.width.slotBytes())
+			count -= c
+			bytes -= b
+			info := &r.classes[bits.TrailingZeros64(mask)].info
+			dst = append(dst, TierBreakdown{TierID: info.ID, TierName: info.Name, ObjectCount: c, Bytes: b})
+		}
+	}
+	info := &r.classes[bits.TrailingZeros64(mask)].info
+
+	return append(dst, TierBreakdown{TierID: info.ID, TierName: info.Name, ObjectCount: count, Bytes: bytes})
+}
+
 // fill decodes pos's per-slot stats and returns its tier mask.
 func (r *TierStatsReader) fill(pos uint64, counts, bytesArr []uint64) uint64 {
 	field := r.core.UnsafeTierField(pos)
@@ -370,21 +429,10 @@ func (r *TierStatsReader) fill(pos uint64, counts, bytesArr []uint64) uint64 {
 	if r.dense != nil {
 		return r.fillDense(pos, counts, bytesArr)
 	}
-	mask, rank, ranked := field, uint64(0), false
-	if r.enc == TierMaskCode {
-		if field != tierCodeSeveral {
-			mask = 1 << (field - 1)
-		} else {
-			rank, ranked = r.rows.rank(pos), true
-			mask = r.masks.UnsafeGetU64(rank)
-		}
-	}
+	mask, rank := r.slotMask(pos, field)
 	g := r.group(pos)
-	if bits.OnesCount64(mask) == 1 {
+	if mask&(mask-1) == 0 {
 		return r.fillClass(&r.classes[r.classOf[bits.TrailingZeros64(mask)]], g, counts, bytesArr)
-	}
-	if !ranked {
-		rank = r.rows.rank(pos)
 	}
 	i := r.offsets.UnsafeGetU64(rank)
 	derived := derivedSlots(mask, r.current)
