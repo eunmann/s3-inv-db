@@ -2,33 +2,62 @@
 
 ## When to run
 
-Run the A/B gate **only** when a change touches one of two areas, and
-run **only that area's suite** — a full run takes a long time:
+The project exists to load S3 Inventories quickly and to answer queries
+as fast as possible. **Nothing on the critical path merges without
+timings that show it is no slower, or the user's yes to the slowdown.**
 
-| Change touches | Run |
-|---|---|
-| Ingestion: inventory parsing (`pkg/s3inventory`), aggregation, spill/merge and index build (`pkg/extsort`, `pkg/format` writers) | `make bench-ingest BASE=main` |
-| Index data structures or query code: `pkg/format` readers, `pkg/indexread`, browse/compare/stats paths (`internal/inventory`, `internal/handlers`) | `make bench-query BASE=main` |
+The critical path is the entire index pipeline and the entire query path:
 
-Everything else is **not** benchmarked: dependency bumps, server,
-catalog, auto-load, jobs, security and lifecycle code, templates, docs,
-tooling — and review fixes that stay outside those two areas. CI runs
-only the weekly scale suite (below).
+| Part | Code | Suite |
+|---|---|---|
+| Index pipeline: fetching, inventory parsing, aggregation, spill and merge, index writing | `pkg/s3fetch`, `pkg/s3inventory`, `pkg/extsort`, `pkg/format` writers, `pkg/indexstore`, `internal/loader`, `internal/memdiag`, `build` in `internal/cli` | `ingest` |
+| Query path: opening an index, readers, lookups, listings, browse, compare, stats | `pkg/format` readers, `pkg/indexread`, `pkg/pricing`, `internal/inventory`, `internal/handlers`, `internal/templates`, request middleware (`internal/server`, `internal/metrics`), `client` response types, query commands in `internal/cli` | `query` |
+| Both | `pkg/tiers`, `pkg/sysmem`, `pkg/humanfmt`, `pkg/logging`; defaults for workers, memory and buffers; the Go version | both |
+| Dependencies that run there | `parquet-go` and its codecs (`bitpack`, `brotli`, `lz4`), `klauspost/compress`, `aws-sdk-go-v2` with `transfermanager` and `smithy-go`, `x/sys`, `x/sync`, `zerolog`, `chi` | the suite of the code that uses it; a grouped bump runs both |
 
-Within those two areas, run the gate only when the change can
-plausibly move hot-path time, memory or allocations. A change that
-cannot (a correctness fix that adds a check, a cleanup call, error
-handling, validation, a log line, a rename) skips the gate and says so
-in its PR's **Performance** section in one line, naming why. When
-unsure, run it.
+The rule for a change there:
 
-Every PR that ran the gate reports the result in its description under
-**Performance**: per suite entry, before → after for time, memory and
-allocations per op (and peak heap / disk for the pipeline), so readers
-know what to expect. A PR that did not need the gate says so in one
-line.
+1. **Time it against `main` before merging.** It passes when CPU
+   (`cpu_s` on builds), wall time (`sec/op`), peak memory (`peak_heap_B`),
+   allocations (`B/op`, `allocs/op`) and index size (`disk_B`) show no
+   slowdown or growth beyond noise. Read every row: the gate ignores
+   `cpu_s` and passes anything under its thresholds.
+2. **Cover the shapes it affects:** CSV and Parquet, with and without old
+   versions, one and several storage classes. If no suite entry covers
+   one, add it (see "The suites").
+3. **Only the user accepts a slowdown.** Ask before merging, as its own
+   question: the before and after numbers, what the slowdown buys, and
+   the alternative. A line in a PR, a commit or a list is not asking. No
+   answer means no merge.
+4. **Skip timings only when the change cannot alter code that runs on the
+   critical path:** comments, tests, log text, renames. Say why in one
+   line. Checks and validation added to per-row, per-prefix or per-query
+   code are timed, and so are dependency bumps. When unsure, time it.
+5. **Time on GitHub runners, never on the user's desktop,** with base and
+   head interleaved on one machine. A failed or noisy run is no result:
+   run it again, with more rounds.
+6. **Record it in the PR's Performance section:** the run, before → after
+   per entry for the metrics above, and any slowdown the user accepted,
+   with their answer. Otherwise the one line from 4.
+
+Bring the branch up to date with `main` first, so the change is the only
+difference, and push it. Then:
+
+```sh
+gh workflow run bench-scale.yml --ref <branch> -f suite=ingest -f base=main
+gh run list --workflow bench-scale.yml --branch <branch>   # the run's ID
+gh run download <id>                                       # report.txt and the raw results
+```
+
+`suite` is `ingest`, `query` or `scale`. `base` is a branch, tag or
+commit; `rounds` is 4 to 20 (default 8, scale 4). With the branch's own
+name as `base` the run measures noise. The timed commit must be the one
+that merges, apart from later changes that rule 4 exempts.
 
 ## The A/B gate
+
+The workflow above runs these targets. Run them directly only on a
+dedicated machine, never the user's desktop:
 
 ```sh
 make bench-ingest BASE=main        # or bench-query; ROUNDS=8 by default
@@ -71,14 +100,13 @@ a new fixture rather than reusing an old one. A server the script
 starts is thrown away with the run; against your own server, delete
 stale `fixture-*` buckets to reclaim the space.
 
-A regression is merged only with an explicit justification in the
-commit message (CLAUDE.md, Performance & Benchmarks).
+A slowdown merges only with the user's yes ("When to run", rule 3).
 
 ### Noise floor
 
-An A/A run (`make bench-ingest BASE=HEAD` on a clean tree: the same
-commit on both sides) shows what the gate reports when nothing changed.
-Calibrated in #142 at 12 pinned cores, 8 rounds:
+An A/A run (the same commit on both sides) shows what the gate reports
+when nothing changed. Calibrated in #142 at 12 pinned cores, 8 rounds;
+for a GitHub runner's noise, dispatch the branch against itself:
 
 | Entry | Metric | A/A spread | Note |
 |---|---|---|---|
@@ -131,8 +159,9 @@ change in `B/op` or `allocs/op` on such a machine, rerun with
 machine or the suites change.
 
 A Go toolchain upgrade changes generated code everywhere, so it runs
-both gates with the old toolchain on the base side:
-`BASE_GOTOOLCHAIN=go1.26.10 make bench-query BASE=main`. Without it,
+both suites with the old toolchain on the base side. A dispatched run
+builds the base with the Go version in its own `go.mod`; by hand, set it
+(`BASE_GOTOOLCHAIN=go1.26.10 make bench-query BASE=main`), or
 `GOTOOLCHAIN=auto` builds both sides with the newest local toolchain.
 
 ## The suites
@@ -221,17 +250,17 @@ Scale (`bench/suite/scale.txt`, `make bench-scale BASE=<ref>`,
 - `pkg/format` `BenchmarkMPHFBuild` at 5M prefixes.
 - `pkg/indexread` `BenchmarkBrowse_Matrix` warm, over a 10M-object index.
 
-It is too slow for every PR. Run it on demand for a decision the 1M
-fixtures can't settle: spills and merge rounds, peak heap, index size
-or query cost at scale. CI runs it weekly
+Dispatch it (`suite=scale`) for what the 1M fixtures can't settle: spills
+and merge rounds, peak heap, index size or query cost at scale. CI also
+runs it weekly
 ([`bench-scale.yml`](../.github/workflows/bench-scale.yml)), comparing
 main with main of a week earlier on one runner, and keeps the reports
-as an artifact. A regression fails that run but blocks no merge.
+as an artifact.
 
-When a change touches a hot path no entry covers, add a sizeable
-benchmark for it **in its own commit first**, add it to the matching
-suite file, then run the gate with that commit as `BASE` so both sides
-have it.
+When a change touches critical-path code or a shape no entry covers, add
+a sizeable benchmark for it **in its own commit first**, add it to the
+matching suite file, then use that commit as the base so both sides have
+it.
 
 ## Cache, page and storage costs
 
@@ -257,7 +286,8 @@ storage reads a query costs, which warm ns/op hides. Measure those with:
   | `<file>KiB/q` (cold) | `/proc/self/smaps` `Rss` | how much of each structure the queries mapped in, beyond what `Open` mapped |
   | `cycles/q`, `instr/q`, `IPC`, `L1Dmiss/q`, `LLCmiss/q`, `dTLBmiss/q` | `perf_event_open` | CPU cache and TLB behaviour |
 
-  Run them pinned to the performance cores and A/B them like any suite:
+  Run them on a dedicated machine, pinned to the performance cores, and
+  A/B them like any suite:
 
   ```sh
   go test -c -o /tmp/indexread.test ./pkg/indexread
@@ -285,7 +315,7 @@ mem` on the test binary.
 
 The other `Benchmark*` functions (grid sweeps, per-component micro
 benches, `S3INV_LONG_BENCH=1` scale runs) are for investigation, not
-gating. Run them directly, for example:
+gating. Run them directly, on a dedicated machine, for example:
 
 ```sh
 go test -run '^$' -bench BenchmarkGridQuery -benchtime 2s ./pkg/indexread/
