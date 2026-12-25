@@ -58,7 +58,7 @@ Locally, run the fast checks; PR Validation is the full gate.
 2. `make test-unit`; `make test` when S3-facing code changed (`pkg/s3fetch`, `internal/s3disco`, `internal/loader`, `internal/seeder`).
 3. `make bench-ingest` or `make bench-query` (`BASE=main`) only if the branch changed ingestion or data-structure / query code.
 
-PR Validation runs lint, tidy, govulncheck, deadcode, actionlint, build, CSS freshness, the full suite with `-race` against a local S3 server and the coverage floor. When a run fails, read only the failing job's log tail (`gh run view <id> --log-failed | tail -n 100`).
+PR Validation runs lint, tidy, deadcode, actionlint, build, CSS freshness, the full suite with `-race` against a local S3 server and the coverage floor, plus govulncheck when dependencies or the Go version change and a server image build when its inputs do. When a run fails, read only the failing job's log tail (`gh run view <id> --log-failed | tail -n 100`).
 
 ## Review
 
