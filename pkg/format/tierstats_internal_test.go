@@ -240,7 +240,7 @@ func checkBreakdowns(t *testing.T, present []tiers.ID, rows []tierTestRow, tr *T
 		if len(all) != len(classes) {
 			t.Fatalf("row %d: BreakdownAll has %d tiers, want %d", pos, len(all), len(classes))
 		}
-		nonZero := 0
+		var nonZero []TierBreakdown
 		var oldCount, oldBytes uint64
 		for i, id := range classes {
 			tb := all[i]
@@ -257,15 +257,15 @@ func checkBreakdowns(t *testing.T, present []tiers.ID, rows []tierTestRow, tr *T
 			oldCount += tb.NoncurrentCount
 			oldBytes += tb.NoncurrentBytes
 			if tb.ObjectCount != 0 || tb.Bytes != 0 {
-				nonZero++
+				nonZero = append(nonZero, want)
 			}
 		}
 		if c, b := tr.Noncurrent(uint64(pos)); c != oldCount || b != oldBytes {
 			t.Fatalf("row %d: Noncurrent = (%d, %d), want (%d, %d)", pos, c, b, oldCount, oldBytes)
 		}
 		want := tr.Breakdown(uint64(pos))
-		if got := len(want); got != nonZero {
-			t.Fatalf("row %d: Breakdown has %d tiers, want %d", pos, got, nonZero)
+		if !slices.Equal(want, nonZero) {
+			t.Fatalf("row %d: Breakdown = %v, want %v", pos, want, nonZero)
 		}
 		// AppendBreakdown keeps what dst holds and appends Breakdown.
 		buf = append(buf[:0], sentinel)
