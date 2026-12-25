@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+
+	"github.com/eunmann/s3-inv-db/internal/inventory"
 )
 
 // ErrOverBudget is returned by Reserve when the requested bytes won't fit.
@@ -20,30 +22,44 @@ var ErrReservationActive = errors.New("reservation already active")
 // the used function, derived from the catalog on every call, so there is
 // no second counter to drift out of step with what is actually loaded.
 type Tracker struct {
-	keys     map[string]uint64
-	used     func() uint64
+	holds map[string]hold
+	// byRun is what holds reserve per run. Passed to used, so a run
+	// loaded but not yet settled isn't counted twice.
+	byRun    map[inventory.ID]uint64
+	used     UsedFunc
 	capBytes uint64
 	headroom uint64
 	reserved uint64
 	mu       sync.Mutex
 }
 
-// New constructs a Tracker. Used reports the bytes of every index
-// currently held (nil means none). Zero cap disables the budget —
+// UsedFunc reports the bytes of every index currently held, less, for
+// each run in reserved, the bytes reserved for it.
+type UsedFunc func(reserved map[inventory.ID]uint64) uint64
+
+// hold is one load's reservation.
+type hold struct {
+	run   inventory.ID
+	bytes uint64
+}
+
+// New constructs a Tracker; a nil used means nothing is held. Zero cap
+// disables the budget —
 // Reserve becomes a no-op and Available reports 0.
-func New(capBytes, headroomBytes uint64, used func() uint64) *Tracker {
+func New(capBytes, headroomBytes uint64, used UsedFunc) *Tracker {
 	if headroomBytes > capBytes {
 		headroomBytes = capBytes
 	}
 	if used == nil {
-		used = func() uint64 { return 0 }
+		used = func(map[inventory.ID]uint64) uint64 { return 0 }
 	}
 
 	return &Tracker{
 		capBytes: capBytes,
 		headroom: headroomBytes,
 		used:     used,
-		keys:     make(map[string]uint64),
+		holds:    make(map[string]hold),
+		byRun:    make(map[inventory.ID]uint64),
 	}
 }
 
@@ -57,7 +73,7 @@ func (t *Tracker) Headroom() uint64 { return t.headroom }
 
 // Used returns the bytes of every index currently held.
 func (t *Tracker) Used() uint64 {
-	return t.used()
+	return t.used(nil)
 }
 
 func (t *Tracker) Reserved() uint64 {
@@ -76,7 +92,7 @@ func (t *Tracker) Available() uint64 {
 }
 
 func (t *Tracker) availableLocked() uint64 {
-	committed := t.used() + t.reserved + t.headroom
+	committed := t.used(t.byRun) + t.reserved + t.headroom
 	if committed >= t.capBytes {
 		return 0
 	}
@@ -90,7 +106,7 @@ func (t *Tracker) availableLocked() uint64 {
 func (t *Tracker) Over() uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	committed := t.used() + t.reserved
+	committed := t.used(t.byRun) + t.reserved
 	if t.capBytes == 0 || committed <= t.capBytes {
 		return 0
 	}
@@ -98,28 +114,23 @@ func (t *Tracker) Over() uint64 {
 	return committed - t.capBytes
 }
 
-// Reserve holds `bytes` against the cap. Must be paired with Release.
-func (t *Tracker) Reserve(token string, bytes uint64) error {
+// Reserve holds `bytes` against the cap for a load of run. Must be paired
+// with Release.
+func (t *Tracker) Reserve(token string, run inventory.ID, bytes uint64) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.capBytes == 0 {
-		t.keys[token] = 0
-
+	if t.capBytes == 0 || bytes == 0 {
 		return nil
 	}
-	if bytes == 0 {
-		t.keys[token] = 0
-
-		return nil
-	}
-	if _, exists := t.keys[token]; exists {
+	if _, exists := t.holds[token]; exists {
 		return fmt.Errorf("%w: %q", ErrReservationActive, token)
 	}
 	if bytes > t.availableLocked() {
 		return ErrOverBudget
 	}
-	t.keys[token] = bytes
+	t.holds[token] = hold{run: run, bytes: bytes}
 	t.reserved += bytes
+	t.byRun[run] += bytes
 
 	return nil
 }
@@ -128,15 +139,14 @@ func (t *Tracker) Reserve(token string, bytes uint64) error {
 func (t *Tracker) Release(token string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	bytes, ok := t.keys[token]
+	h, ok := t.holds[token]
 	if !ok {
 		return
 	}
-	delete(t.keys, token)
-	if bytes >= t.reserved {
-		t.reserved = 0
-
-		return
+	delete(t.holds, token)
+	t.reserved -= h.bytes
+	t.byRun[h.run] -= h.bytes
+	if t.byRun[h.run] == 0 {
+		delete(t.byRun, h.run)
 	}
-	t.reserved -= bytes
 }

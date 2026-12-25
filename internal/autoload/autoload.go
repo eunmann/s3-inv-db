@@ -3,6 +3,7 @@
 package autoload
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -48,8 +49,9 @@ type Discovery interface {
 // LoaderFunc loads a single discovered inventory, reporting progress.
 // Callers wire Discovery.AutoLoadWith here. The eventBus, if non-nil,
 // is plumbed to the build pipeline so jobs.Recorder can collect a
-// per-stage timeline for the build log.
-type LoaderFunc func(ctx context.Context, disc inventory.Inventory, onProgress events.ProgressFunc, eventBus *events.Bus) error
+// per-stage timeline for the build log. The loader calls admitted once
+// the load has its disk reserved.
+type LoaderFunc func(ctx context.Context, disc inventory.Inventory, onProgress events.ProgressFunc, eventBus *events.Bus, admitted func()) error
 
 // Submitter routes a load through the jobs scheduler so auto-loads get
 // the same tracking, dedup, and concurrency limiting as manual builds.
@@ -183,44 +185,48 @@ func (a *AutoLoader) tick(ctx context.Context) {
 	a.runQueue(ctx, a.pickTargets(ctx, byConfig))
 }
 
-// pickTargets returns, per configuration, the newest run that should be
-// loaded next. Only the newest runs its policy keeps are candidates: once they are loaded (or deliberately unloaded, or their
-// build cancelled, or backing off) nothing older is loaded, otherwise loading an older run would
-// evict a newer one and the next tick would reload it, forever.
+// pickTargets returns the runs to load, in order: every configuration's
+// newest run before any second run, and newer runs first among equals.
+// Only the newest runs a policy keeps are candidates. One that was
+// unloaded by hand, cancelled or is backing off is not replaced by a run
+// past retention, which would be evicted and loaded again forever.
 func (a *AutoLoader) pickTargets(ctx context.Context, byConfig map[string][]inventory.MergedInventory) []inventory.Inventory {
-	var queue []inventory.Inventory
+	type target struct {
+		inv  inventory.Inventory
+		rank int // 0 for its configuration's newest run
+	}
+	var targets []target
 	for _, cfgID := range slices.Sorted(maps.Keys(byConfig)) {
 		runs := byConfig[cfgID]
 		slices.SortStableFunc(runs, func(a, b inventory.MergedInventory) int { return strings.Compare(b.Run, a.Run) })
 		runs = runs[:min(len(runs), int(a.cfg.Policies.For(cfgID).Keep))]
-		var target inventory.Inventory
-		for i := range runs {
-			r := &runs[i]
-			info, ok := a.manager.Get(r.CompositeID())
-			if ok {
-				if info.State == inventory.StateLoaded || info.State == inventory.StateLoading {
-					continue
-				}
-				if !info.UserUnloadedAt.IsZero() {
-					continue
-				}
-				if !info.AutoLoadBackoffUntil.IsZero() && a.now().Before(info.AutoLoadBackoffUntil) {
-					continue
-				}
+		for rank := range runs {
+			if a.loadable(ctx, runs[rank].CompositeID()) {
+				targets = append(targets, target{inv: runs[rank].Inventory, rank: rank})
 			}
-			if a.cancelled(ctx, r.CompositeID()) {
-				continue
-			}
-			target = r.Inventory
-
-			break
 		}
-		if target.Run != "" {
-			queue = append(queue, target)
-		}
+	}
+	slices.SortStableFunc(targets, func(a, b target) int {
+		return cmp.Or(cmp.Compare(a.rank, b.rank), strings.Compare(b.inv.Run, a.inv.Run))
+	})
+	queue := make([]inventory.Inventory, len(targets))
+	for i := range targets {
+		queue[i] = targets[i].inv
 	}
 
 	return queue
+}
+
+// loadable reports whether id isn't loaded and nothing holds it back.
+func (a *AutoLoader) loadable(ctx context.Context, id inventory.ID) bool {
+	if info, ok := a.manager.Get(id); ok {
+		if info.State == inventory.StateLoaded || info.State == inventory.StateLoading ||
+			!info.UserUnloadedAt.IsZero() || a.now().Before(info.AutoLoadBackoffUntil) {
+			return false
+		}
+	}
+
+	return !a.cancelled(ctx, id)
 }
 
 // cancelled reports whether the user stopped the run's latest build: it
@@ -244,7 +250,16 @@ func (a *AutoLoader) cancelled(ctx context.Context, id inventory.ID) bool {
 // immediately; the scheduler owns concurrency limiting and dedup, so a
 // run already building (manually or from a prior tick) is rejected with
 // ErrDuplicateInventory and skipped.
+//
+// Builds may overlap, but the disk budget admits them in queue order:
+// each waits until those ahead of it are admitted or over, so an older
+// run never takes the room of a newer one. The scheduler starts jobs in
+// submission order, so those ahead never wait for this one's slot.
 func (a *AutoLoader) runQueue(ctx context.Context, queue []inventory.Inventory) {
+	settled := make([]chan struct{}, len(queue))
+	for i := range queue {
+		settled[i] = make(chan struct{})
+	}
 	for i := range queue {
 		select {
 		case <-ctx.Done():
@@ -253,18 +268,37 @@ func (a *AutoLoader) runQueue(ctx context.Context, queue []inventory.Inventory) 
 			return
 		default:
 		}
-		a.loadOne(ctx, queue[i])
+		a.loadOne(ctx, queue[i], settled[:i], sync.OnceFunc(func() { close(settled[i]) }))
 	}
 }
 
-func (a *AutoLoader) loadOne(ctx context.Context, target inventory.Inventory) {
+// awaitAll waits until every channel is closed.
+func awaitAll(ctx context.Context, ahead []chan struct{}) error {
+	for _, ch := range ahead {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return fmt.Errorf("wait for the loads ahead: %w", ctx.Err())
+		}
+	}
+
+	return nil
+}
+
+// loadOne submits target, to be admitted after the loads ahead. It calls
+// settle once target is admitted or won't be.
+func (a *AutoLoader) loadOne(ctx context.Context, target inventory.Inventory, ahead []chan struct{}, settle func()) {
 	id := target.CompositeID()
 	work := func(jobCtx context.Context, report func(jobs.Update)) error {
+		defer settle()
+		if err := awaitAll(jobCtx, ahead); err != nil {
+			return err
+		}
 		// Recorder translates extsort pipeline events into Update.Stages so
 		// auto-loaded runs have a build log like those loaded by hand.
 		recorder := jobs.NewRecorder(report)
 		defer recorder.Close()
-		err := a.loader(jobCtx, target, recorder.OnProgress, recorder.Bus())
+		err := a.loader(jobCtx, target, recorder.OnProgress, recorder.Bus(), settle)
 		if err != nil {
 			// A cancelled load (server shutdown) is not a load failure and
 			// must not consume the backoff budget.
@@ -285,10 +319,14 @@ func (a *AutoLoader) loadOne(ctx context.Context, target inventory.Inventory) {
 	// queue (a foreign-key error only the server log saw).
 	if err := a.discovery.PrepareDiscovered(ctx, target); err != nil {
 		a.logger.Error().Str("id", string(id)).Err(err).Msg("autoload: register run")
+		settle()
 
 		return
 	}
-	_, err := a.submitter.Submit(ctx, id, jobs.KindBuild, work)
+	_, err := a.submitter.Submit(ctx, id, jobs.KindBuild, work, jobs.WithOnEnd(settle))
+	if err != nil {
+		settle()
+	}
 	switch {
 	case err == nil, errors.Is(err, jobs.ErrDuplicateInventory):
 		// Submitted, or already building — nothing more to do.

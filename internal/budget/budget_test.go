@@ -11,13 +11,15 @@ import (
 )
 
 // fixedUsed reports a constant number of loaded bytes.
-func fixedUsed(n uint64) func() uint64 { return func() uint64 { return n } }
+func fixedUsed(n uint64) budget.UsedFunc {
+	return func(map[inventory.ID]uint64) uint64 { return n }
+}
 
 // Used and Available follow the used function on every call: there is no
 // cached counter to drift when indexes load, unload or get evicted.
 func TestTracker_UsedFollowsSource(t *testing.T) {
 	var loaded uint64 = 200
-	tr := budget.New(1000, 0, func() uint64 { return loaded })
+	tr := budget.New(1000, 0, func(map[inventory.ID]uint64) uint64 { return loaded })
 	if got := tr.Available(); got != 800 {
 		t.Fatalf("Available = %d, want 800", got)
 	}
@@ -31,8 +33,8 @@ func TestTracker_UsedFollowsSource(t *testing.T) {
 // headroom, and nothing without a cap.
 func TestTracker_Over(t *testing.T) {
 	var loaded uint64 = 500
-	tr := budget.New(1000, 300, func() uint64 { return loaded })
-	if err := tr.Reserve("load", 150); err != nil {
+	tr := budget.New(1000, 300, func(map[inventory.ID]uint64) uint64 { return loaded })
+	if err := tr.Reserve("load", "src/inv/run", 150); err != nil {
 		t.Fatal(err)
 	}
 	loaded = 800
@@ -50,7 +52,7 @@ func TestTracker_Over(t *testing.T) {
 
 func TestTracker_ReserveRelease(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(0))
-	if err := tr.Reserve("load-1", 400); err != nil {
+	if err := tr.Reserve("load-1", "src/inv/run", 400); err != nil {
 		t.Fatalf("Reserve: %v", err)
 	}
 	if got := tr.Reserved(); got != 400 {
@@ -67,7 +69,7 @@ func TestTracker_ReserveRelease(t *testing.T) {
 
 func TestTracker_OverBudget(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(800))
-	if err := tr.Reserve("load-1", 300); !errors.Is(err, budget.ErrOverBudget) {
+	if err := tr.Reserve("load-1", "src/inv/run", 300); !errors.Is(err, budget.ErrOverBudget) {
 		t.Errorf("Reserve over budget = %v, want budget.ErrOverBudget", err)
 	}
 }
@@ -77,10 +79,10 @@ func TestTracker_HeadroomShrinksAvailable(t *testing.T) {
 	if got := tr.Available(); got != 800 {
 		t.Errorf("Available with 200 headroom = %d, want 800", got)
 	}
-	if err := tr.Reserve("ok", 800); err != nil {
+	if err := tr.Reserve("ok", "src/inv/run", 800); err != nil {
 		t.Errorf("Reserve up to Available should succeed, got %v", err)
 	}
-	if err := tr.Reserve("eats-headroom", 1); !errors.Is(err, budget.ErrOverBudget) {
+	if err := tr.Reserve("eats-headroom", "src/inv/run", 1); !errors.Is(err, budget.ErrOverBudget) {
 		t.Errorf("Reserve past headroom must fail, got %v", err)
 	}
 }
@@ -89,7 +91,7 @@ func TestTracker_ZeroCapPassesThrough(t *testing.T) {
 	// No --max-index-disk: the tracker becomes a no-op so manual
 	// loads aren't blocked by an unconfigured budget.
 	tr := budget.New(0, 0, fixedUsed(0))
-	if err := tr.Reserve("anything", 1); err != nil {
+	if err := tr.Reserve("anything", "src/inv/run", 1); err != nil {
 		t.Errorf("Zero-cap tracker should pass reservations through, got %v", err)
 	}
 	tr.Release("anything")
@@ -100,10 +102,10 @@ func TestTracker_ZeroCapPassesThrough(t *testing.T) {
 
 func TestTracker_DuplicateReservationErrors(t *testing.T) {
 	tr := budget.New(1000, 0, fixedUsed(0))
-	if err := tr.Reserve("dup", 100); err != nil {
+	if err := tr.Reserve("dup", "src/inv/run", 100); err != nil {
 		t.Fatalf("first Reserve: %v", err)
 	}
-	if err := tr.Reserve("dup", 100); err == nil {
+	if err := tr.Reserve("dup", "src/inv/run", 100); err == nil {
 		t.Error("duplicate Reserve must error")
 	}
 }
@@ -113,6 +115,29 @@ func TestTracker_ReleaseUnknownTokenIsNoOp(t *testing.T) {
 	tr.Release("not-a-thing") // must not panic
 	if got := tr.Reserved(); got != 0 {
 		t.Errorf("Reserved should remain 0, got %d", got)
+	}
+}
+
+// A run loaded but not yet settled counts once, at the larger of its
+// reservation and its index.
+func TestTracker_CountsARunBeingSettledOnce(t *testing.T) {
+	const run, size = inventory.ID("src/inv/run"), 100
+	for _, tc := range []struct{ reserve, available uint64 }{{120, 880}, {80, 900}} {
+		var indexBytes uint64
+		tr := budget.New(1000, 0, func(reserved map[inventory.ID]uint64) uint64 {
+			return indexBytes - min(indexBytes, reserved[run])
+		})
+		if err := tr.Reserve("load", run, tc.reserve); err != nil {
+			t.Fatal(err)
+		}
+		indexBytes = size
+		if got := tr.Available(); got != tc.available {
+			t.Errorf("reserved %d, loaded at %d: Available = %d, want %d", tc.reserve, size, got, tc.available)
+		}
+		tr.Release("load")
+		if got := tr.Available(); got != 1000-size {
+			t.Errorf("after Release: Available = %d, want %d", got, 1000-size)
+		}
 	}
 }
 

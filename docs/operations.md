@@ -13,14 +13,17 @@ disk and memory, and what to watch. Settings are in
   `A-Z a-z 0-9 . - _` (1–64 chars, not `.` or `..`).
 - **Builds on request.** Load (UI or API) queues a build job and
   returns 202; the page follows progress over server-sent events.
-  `max_concurrent_jobs` (1) builds run at once.
+  `max_concurrent_jobs` (1) builds run at once, in the order queued.
 - **Auto-loads.** With `max_index_disk` set (and `auto_load` not
-  `false`), every `auto_load_poll_interval` (15m) it builds the newest
-  unloaded run of each inventory, among its newest `retention_count`
-  runs (2). A failed auto-load backs off from 1 minute to 1 hour. To
-  make room it unloads older runs, never another inventory's newest
-  loaded one; with no room left it fails and says so. Turn it off for
-  one inventory in [`inventories[]`](configuration.md#inventories).
+  `false`), at startup and every `auto_load_poll_interval` (15m) it
+  queues each inventory's newest `retention_count` runs (2) that aren't
+  loaded: every inventory's newest run first, then the second ones, so
+  when the disk can't hold them all it holds the newest. It doesn't
+  bring back a run you unloaded or whose build you cancelled. A failed
+  auto-load backs off from 1 minute to 1 hour. To make room it unloads
+  older runs, never another inventory's newest loaded one; with no room
+  left it fails and says so. Turn it off for one inventory in
+  [`inventories[]`](configuration.md#inventories).
 - **Keeps history.** A run's objects, bytes and storage classes stay on
   its inventory's Runs page after the run is unloaded.
 - **Keeps state** (runs and their totals, index ratios, job history) in

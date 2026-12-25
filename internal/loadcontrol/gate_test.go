@@ -153,6 +153,9 @@ func TestGate_Load_RetentionEvictionRemovesCache(t *testing.T) {
 	if got, want := tracker.Used(), 2*info.IndexBytes; got != want || want == 0 {
 		t.Errorf("Used = %d, want %d (two loaded runs)", got, want)
 	}
+	if got, want := mgr.LoadedBytes(map[inventory.ID]uint64{runs[1]: 1, runs[2]: 3 * info.IndexBytes}), info.IndexBytes-1; got != want {
+		t.Errorf("LoadedBytes past what is reserved = %d, want %d", got, want)
+	}
 }
 
 // A failed build leaves the run past retention loaded, with its cache:
@@ -805,5 +808,93 @@ func TestGate_Load_AutoLoadOverItsEstimateEvictsAnOlderRun(t *testing.T) {
 		if got, _ := mgr.Get(id); got.State != want {
 			t.Errorf("%s state = %s, want %s", id, got.State, want)
 		}
+	}
+}
+
+// Two runs arrive at once, newest loaded first: the run they push past
+// retention is retired whether their builds overlap or not.
+func TestGate_Load_RetiresWhenTheNewestLoadsFirst(t *testing.T) {
+	for _, overlap := range []bool{false, true} {
+		t.Run(fmt.Sprintf("overlap=%v", overlap), func(t *testing.T) {
+			ctx := t.Context()
+			mgr := inventory.NewCatalog(nil)
+			defer mgr.Close()
+			mgr.SetIndexRemover(func(inventory.ID) error { return nil })
+			dir := buildIndexDir(t)
+			ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+			runs := []inventory.ID{"src/inv/2026-01-01T00-00Z", "src/inv/2026-01-02T00-00Z", "src/inv/2026-01-03T00-00Z"}
+			for _, id := range runs {
+				if err := mgr.Register(ctx, id, "n", ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tracker := budget.New(1<<30, 0, mgr.LoadedBytes)
+			gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, inventory.Policies{}))
+			load := func(id inventory.ID, build inventory.BuildFunc) {
+				t.Helper()
+				if err := gate.Load(ctx, id, build, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
+					t.Fatalf("load %s: %v", id, err)
+				}
+			}
+			load(runs[0], ok)
+			if overlap {
+				load(runs[2], func(context.Context, inventory.Info) (string, error) {
+					load(runs[1], ok)
+
+					return dir, nil
+				})
+			} else {
+				load(runs[2], ok)
+				load(runs[1], ok)
+			}
+			for id, want := range map[inventory.ID]inventory.State{runs[0]: inventory.StateNotLoaded, runs[1]: inventory.StateLoaded, runs[2]: inventory.StateLoaded} {
+				if got, _ := mgr.Get(id); got.State != want {
+					t.Errorf("%s state = %s, want %s", id, got.State, want)
+				}
+			}
+		})
+	}
+}
+
+// While its configuration's newest run builds, an older auto-load takes
+// no other configuration's run.
+func TestGate_Load_OlderRunDoesNotEvictOthersWhileItsNewestBuilds(t *testing.T) {
+	ctx := t.Context()
+	mgr := inventory.NewCatalog(nil)
+	defer mgr.Close()
+	mgr.SetIndexRemover(func(inventory.ID) error { return nil })
+	dir := buildIndexDir(t)
+	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+	a1, a2 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("a/inv/2026-01-02T00-00Z")
+	b1, b2 := inventory.ID("b/inv/2026-01-01T00-00Z"), inventory.ID("b/inv/2026-01-02T00-00Z")
+	for _, id := range []inventory.ID{a1, a2, b1, b2} {
+		if err := mgr.Register(ctx, id, "n", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setup := budget.New(0, 0, mgr.LoadedBytes)
+	setupGate := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, inventory.Policies{}))
+	for _, id := range []inventory.ID{a2, a1} {
+		if err := setupGate.Load(ctx, id, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info, _ := mgr.Get(a1)
+	opts := inventory.GatedLoadOptions{EstimateBytes: info.IndexBytes}
+	tracker := budget.New(3*info.IndexBytes, 0, mgr.LoadedBytes)
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, inventory.Policies{}))
+	var olderErr error
+	if err := gate.Load(ctx, b2, func(context.Context, inventory.Info) (string, error) {
+		olderErr = gate.Load(ctx, b1, ok, opts)
+
+		return dir, nil
+	}, opts); err != nil {
+		t.Fatalf("load %s: %v", b2, err)
+	}
+	if _, refused := errors.AsType[*loadcontrol.BudgetRefusedError](olderErr); !refused {
+		t.Errorf("load %s = %v, want BudgetRefusedError", b1, olderErr)
+	}
+	if got, _ := mgr.Get(a1); got.State != inventory.StateLoaded {
+		t.Errorf("%s state = %s, want loaded", a1, got.State)
 	}
 }

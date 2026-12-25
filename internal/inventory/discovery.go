@@ -89,6 +89,9 @@ func (l Listing) Pending() bool { return l.At.IsZero() && l.Err == nil }
 // Duplicated here so Discovery doesn't import the gate package
 // (the gate already imports this one).
 type GatedLoadOptions struct {
+	// Admitted, if set, is called once the load has its disk reserved,
+	// before the build. A refused load never calls it.
+	Admitted      func()
 	EstimateBytes uint64
 	Force         bool
 	Pin           bool
@@ -637,17 +640,18 @@ func (d *Discovery) Load(ctx context.Context, disc Inventory) error {
 // per-chunk quantitative progress. The ctx threads through to the
 // builder — cancellation kills the build.
 func (d *Discovery) LoadWith(ctx context.Context, disc Inventory, onProgress events.ProgressFunc, eventBus *events.Bus) error {
-	return d.loadInternal(ctx, disc, onProgress, eventBus, false /* auto */)
+	return d.loadInternal(ctx, disc, onProgress, eventBus, GatedLoadOptions{Pin: true})
 }
 
 // AutoLoadWith is LoadWith without the Pin flag — used by the
 // auto-loader so the discovered run remains eligible for future
-// eviction. Routes through the gate just like LoadWith.
-func (d *Discovery) AutoLoadWith(ctx context.Context, disc Inventory, onProgress events.ProgressFunc, eventBus *events.Bus) error {
-	return d.loadInternal(ctx, disc, onProgress, eventBus, true /* auto */)
+// eviction. Routes through the gate just like LoadWith; admitted is
+// GatedLoadOptions.Admitted.
+func (d *Discovery) AutoLoadWith(ctx context.Context, disc Inventory, onProgress events.ProgressFunc, eventBus *events.Bus, admitted func()) error {
+	return d.loadInternal(ctx, disc, onProgress, eventBus, GatedLoadOptions{Admitted: admitted})
 }
 
-func (d *Discovery) loadInternal(ctx context.Context, disc Inventory, onProgress events.ProgressFunc, eventBus *events.Bus, auto bool) error {
+func (d *Discovery) loadInternal(ctx context.Context, disc Inventory, onProgress events.ProgressFunc, eventBus *events.Bus, opts GatedLoadOptions) error {
 	if !d.Enabled() {
 		return ErrDiscoveryDisabled
 	}
@@ -670,13 +674,12 @@ func (d *Discovery) loadInternal(ctx context.Context, disc Inventory, onProgress
 	}
 	if d.gate == nil {
 		// No budget — manager direct. Pin manual loads.
-		if auto {
-			return d.manager.AutoLoad(ctx, composite, build)
+		if opts.Pin {
+			return d.manager.LoadWith(ctx, composite, build)
 		}
 
-		return d.manager.LoadWith(ctx, composite, build)
+		return d.manager.AutoLoad(ctx, composite, build)
 	}
-	opts := GatedLoadOptions{Pin: !auto}
 	size, sized := d.manifestSize(ctx, disc)
 	if sized {
 		opts.EstimateBytes = EstimateIndexBytes(size.FileFormat, size.DataBytes, d.learnedRatio(ctx, disc, size))

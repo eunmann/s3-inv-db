@@ -45,6 +45,9 @@ type Gate struct {
 	// retiring counts, per run, the in-flight loads that retire it once
 	// they succeed. Guarded by admit.
 	retiring map[inventory.ID]int
+	// inFlight holds the run of each admitted load until it settles or
+	// fails, by reservation token. Guarded by admit.
+	inFlight map[string]inventory.ID
 	// measured holds the built size of each run retracted for not
 	// fitting, so loading it again reserves that, not the estimate that
 	// fell short, and is refused before it builds. Guarded by measuredMu,
@@ -61,6 +64,7 @@ func New(manager *inventory.Catalog, tracker *budget.Tracker, planner *budget.Pl
 		tracker:  tracker,
 		planner:  planner,
 		retiring: make(map[inventory.ID]int),
+		inFlight: make(map[string]inventory.ID),
 		measured: make(map[inventory.ID]uint64),
 	}
 }
@@ -76,7 +80,10 @@ func (g *Gate) Load(ctx context.Context, id inventory.ID, build inventory.BuildF
 		return err
 	}
 	defer g.tracker.Release(token)
-	defer g.unmarkRetiring(plan.AfterLoad)
+	defer g.unmark(token, plan.AfterLoad)
+	if opts.Admitted != nil {
+		opts.Admitted()
+	}
 
 	var loadErr error
 	if opts.Pin {
@@ -91,8 +98,12 @@ func (g *Gate) Load(ctx context.Context, id inventory.ID, build inventory.BuildF
 		return err
 	}
 	// Retention evictions wait for a successful load, so a failed build
-	// never leaves the configuration a run short.
-	for _, victim := range plan.AfterLoad {
+	// never leaves the configuration a run short. They are chosen now:
+	// other loads of the configuration may have finished since the plan.
+	if opts.Pin {
+		return nil
+	}
+	for _, victim := range g.planner.Retire(id, g.manager.List()) {
 		if err := g.evict(ctx, victim); err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Stringer("id", victim).Msg("retire run past retention")
 		}
@@ -148,6 +159,7 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 		Pinned:        opts.Pin,
 		Auto:          !opts.Pin,
 		Retiring:      g.retiringLocked(),
+		InFlight:      g.inFlightLocked(),
 	})
 	if refused, ok := errors.AsType[*budget.PlannerRefusedError](err); ok {
 		if !opts.Force {
@@ -164,7 +176,7 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 	}
 
 	token := fmt.Sprintf("%s-%d", id, tokenCounter.Add(1))
-	if err := g.tracker.Reserve(token, opts.EstimateBytes); err != nil {
+	if err := g.tracker.Reserve(token, id, opts.EstimateBytes); err != nil {
 		if errors.Is(err, budget.ErrOverBudget) && !opts.Force {
 			return plan, "", &BudgetRefusedError{Plan: plan}
 		}
@@ -176,6 +188,7 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 	for _, victim := range plan.AfterLoad {
 		g.retiring[victim]++
 	}
+	g.inFlight[token] = id
 
 	return plan, token, nil
 }
@@ -191,6 +204,16 @@ func (g *Gate) retiringLocked() map[inventory.ID]bool {
 	return retiring
 }
 
+// inFlightLocked returns the runs being built. Caller holds admit.
+func (g *Gate) inFlightLocked() map[inventory.ID]bool {
+	runs := make(map[inventory.ID]bool, len(g.inFlight))
+	for _, id := range g.inFlight {
+		runs[id] = true
+	}
+
+	return runs
+}
+
 // settle swaps the load's reservation for its built index, which the
 // catalog now counts at its measured size, and evicts for whatever an
 // estimate that fell short leaves over the cap. An index that can't be
@@ -199,6 +222,7 @@ func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, opts i
 	g.admit.Lock()
 	defer g.admit.Unlock()
 	g.tracker.Release(token)
+	delete(g.inFlight, token)
 	g.setMeasured(id, 0)
 	over := g.tracker.Over()
 	if over == 0 {
@@ -213,6 +237,7 @@ func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, opts i
 		Pinned:        true,
 		Auto:          !opts.Pin,
 		Retiring:      g.retiringLocked(),
+		InFlight:      g.inFlightLocked(),
 	})
 	if _, refused := errors.AsType[*budget.PlannerRefusedError](err); refused && !opts.Force {
 		return g.retract(ctx, id, over, plan)
@@ -241,10 +266,11 @@ func (g *Gate) retract(ctx context.Context, id inventory.ID, over uint64, plan b
 	return &BudgetRefusedError{Plan: plan}
 }
 
-// unmarkRetiring drops one in-flight load's claim on its AfterLoad runs.
-func (g *Gate) unmarkRetiring(victims []inventory.ID) {
+// unmark drops an ended load and its claim on its AfterLoad runs.
+func (g *Gate) unmark(token string, victims []inventory.ID) {
 	g.admit.Lock()
 	defer g.admit.Unlock()
+	delete(g.inFlight, token)
 	for _, victim := range victims {
 		g.retiring[victim]--
 		if g.retiring[victim] <= 0 {
