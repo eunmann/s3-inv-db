@@ -26,10 +26,9 @@ disk and memory, and what to watch. Settings are in
   counts as failed; one cut off by a shutdown (SIGTERM or SIGINT)
   doesn't. The waits end early when the server is restarted cleanly or
   another run that had failed loads, and loading by hand ignores them.
-  To make room it unloads
-  older runs, once the new index is built, and never another
-  inventory's newest loaded one; with no room left it fails and says
-  so. Turn it off for one inventory in
+  To make room it unloads older runs, once the new index is built, and
+  never another inventory's newest loaded one; with no room left it
+  fails and says so. Turn it off for one inventory in
   [`inventories[]`](configuration.md#inventories).
 - **Keeps history.** A run's objects, bytes and storage classes stay on
   its inventory's Runs page after the run is unloaded.

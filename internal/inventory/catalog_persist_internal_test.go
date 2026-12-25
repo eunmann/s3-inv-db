@@ -147,7 +147,7 @@ func (s *flakyStore) row(id ID) (Info, bool) {
 
 func newFlakyCatalog(t *testing.T, failures int, retryEvery time.Duration) (*Catalog, *flakyStore) {
 	t.Helper()
-	store := &flakyStore{rowStore: rowStore{rows: map[ID]Info{}}, failures: failures}
+	store := &flakyStore{rows: map[ID]Info{}, failures: failures}
 	c := NewCatalog(nil)
 	c.store = store
 	c.saveRetryEvery = retryEvery

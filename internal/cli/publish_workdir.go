@@ -76,7 +76,7 @@ var errLockHeld = errors.New("lock already held")
 func lockFile(f *os.File) error {
 	locked, err := filelock.Try(f)
 	if err != nil {
-		return err
+		return fmt.Errorf("take lock: %w", err)
 	}
 	if !locked {
 		return fmt.Errorf("%s: %w", f.Name(), errLockHeld)
@@ -150,8 +150,11 @@ func reclaimPublishDir(dir string) (bool, error) {
 	}
 	defer f.Close()
 	locked, err := filelock.Try(f)
-	if err != nil || !locked {
-		return false, err
+	if err != nil {
+		return false, fmt.Errorf("take lock: %w", err)
+	}
+	if !locked {
+		return false, nil
 	}
 	// The lock taken must be the one at lockPath now: not a file swapped
 	// in since the Lstat, nor one whose directory another build already

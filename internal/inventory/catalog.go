@@ -229,7 +229,7 @@ func (c *Catalog) write(ctx context.Context, w pendingWrite) error {
 	err := c.saveLocked(ctx, w)
 	if err != nil {
 		c.unsaved[id] = w
-		c.scheduleSaveLocked()
+		c.scheduleSaveLocked(context.WithoutCancel(ctx))
 	}
 
 	return err
@@ -258,7 +258,7 @@ func (c *Catalog) saveLocked(ctx context.Context, w pendingWrite) error {
 
 // scheduleSaveLocked arms the retry of the unsaved changes. Caller holds
 // persistMu.
-func (c *Catalog) scheduleSaveLocked() {
+func (c *Catalog) scheduleSaveLocked(ctx context.Context) {
 	if c.saveRetry != nil || c.closed {
 		return
 	}
@@ -269,18 +269,18 @@ func (c *Catalog) scheduleSaveLocked() {
 		if c.closed {
 			return
 		}
-		c.saveUnsavedLocked()
+		c.saveUnsavedLocked(ctx)
 		if len(c.unsaved) > 0 {
-			c.scheduleSaveLocked()
+			c.scheduleSaveLocked(ctx)
 		}
 	})
 }
 
 // saveUnsavedLocked retries every unsaved change once. Caller holds
 // persistMu.
-func (c *Catalog) saveUnsavedLocked() {
-	for _, w := range c.unsaved {
-		_ = c.saveLocked(context.Background(), w) // logged; stays unsaved
+func (c *Catalog) saveUnsavedLocked(ctx context.Context) {
+	for id := range c.unsaved {
+		_ = c.saveLocked(ctx, c.unsaved[id]) // logged; stays unsaved
 	}
 }
 
@@ -293,7 +293,7 @@ func (c *Catalog) stopSaving() {
 	if c.saveRetry != nil {
 		c.saveRetry.Stop()
 	}
-	c.saveUnsavedLocked()
+	c.saveUnsavedLocked(context.Background())
 }
 
 func (c *Catalog) mirror(ctx context.Context, info Info) error {
@@ -428,8 +428,8 @@ func (c *Catalog) loadInternal(ctx context.Context, id ID, build BuildFunc, pin 
 	if w.seq != 0 {
 		_ = c.persist(ctx, w)
 	}
-	for _, w := range unheld {
-		_ = c.persist(ctx, w)
+	for i := range unheld {
+		_ = c.persist(ctx, unheld[i])
 	}
 
 	return err
@@ -441,8 +441,8 @@ func (c *Catalog) EndBackoffs(ctx context.Context) {
 	c.mu.Lock()
 	unheld := c.endBackoffsLocked()
 	c.mu.Unlock()
-	for _, w := range unheld {
-		_ = c.persist(ctx, w)
+	for i := range unheld {
+		_ = c.persist(ctx, unheld[i])
 	}
 }
 

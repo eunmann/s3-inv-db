@@ -424,11 +424,10 @@ func (s *Server) recover(ctx context.Context, logger zerolog.Logger) bool {
 			continue
 		}
 		final, _ := s.manager.Get(info.ID)
-		event := logger.Info()
+		logger.Info().Stringer("id", final.ID).Str("state", string(final.State)).Msg("hydrated inventory")
 		if info.State == inventory.StateLoaded && final.State != inventory.StateLoaded {
-			event = logger.Warn().Str("reason", final.Error)
+			logger.Warn().Stringer("id", final.ID).Str("reason", final.Error).Msg("a loaded index didn't open; it will be deleted and has to be rebuilt")
 		}
-		event.Stringer("id", final.ID).Str("state", string(final.State)).Msg("hydrated inventory")
 		// Manager.Hydrate already mirrors to invStore (via SetStore),
 		// so no explicit Upsert is required here — but for the
 		// StateLoading→StateError flip we performed above the input,
@@ -695,7 +694,7 @@ func (s *Server) shutdownResources(ctx context.Context) {
 	if err := s.jobMgr.Shutdown(shutdownCtx); err != nil {
 		s.config.Logger.Error().Err(err).Msg("shutdown job manager")
 	}
-	if err := s.manager.Close(); err != nil {
+	if err := s.manager.Close(); err != nil { //nolint:contextcheck // its last writes must land, whatever ctx says
 		s.config.Logger.Error().Err(err).Msg("close inventory manager")
 	}
 }
