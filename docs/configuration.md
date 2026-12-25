@@ -84,3 +84,5 @@ set it: it is read at startup, and the UI shows it.
 
 Builds need `s3:GetObject` on the manifest and data files; discovery
 also needs `s3:ListBucket` on the destination bucket.
+Reports encrypted with a KMS key also need `kms:Decrypt` on it
+([example policy](getting-started.md#aws-permissions)).
