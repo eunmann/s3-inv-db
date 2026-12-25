@@ -119,7 +119,7 @@ run_side() {
 	local tag=head
 	if [[ $side == base ]]; then
 		src=$work/base
-		tag=${base_sha:0:7} # the longest fixture name leaves 7 of 63 characters
+		tag=${base_sha:0:6} # the longest fixture name leaves 6 of 63 characters
 	fi
 	for e in "${entries[@]}"; do
 		read -r tags pkg re bt <<<"$e"
