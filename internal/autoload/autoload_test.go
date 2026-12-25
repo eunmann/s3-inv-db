@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +21,8 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/extsort/events"
 	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 // inlineSubmitter stands in for the jobs scheduler: it records the
@@ -93,7 +97,7 @@ type fakeLoader struct {
 	failOnce  bool
 }
 
-func (f *fakeLoader) AutoLoad(_ context.Context, disc inventory.Inventory, _ events.ProgressFunc, _ *events.Bus) error {
+func (f *fakeLoader) AutoLoad(_ context.Context, disc inventory.Inventory, _ events.ProgressFunc, _ *events.Bus, _ func()) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id := disc.CompositeID()
@@ -125,32 +129,98 @@ func newCatalog(t *testing.T) *inventory.Catalog {
 	return inventory.NewCatalog(store)
 }
 
-func TestAutoLoader_PicksNewestUnloadedRun(t *testing.T) {
-	mgr := newCatalog(t)
+func view(src, run string) inventory.MergedInventory {
+	return inventory.MergedInventory{SourceBucket: src, Name: "inv", Run: run, ManifestKey: "k-" + src + run, State: inventory.StateNotLoaded}
+}
 
-	disc := &fakeDiscovery{
-		enabled: true,
-		views: []inventory.MergedInventory{
-			{SourceBucket: "bkt", Name: "inv", Run: "2026-01-01T00-00Z", ManifestKey: "k1", State: inventory.StateNotLoaded},
-			{SourceBucket: "bkt", Name: "inv", Run: "2026-01-02T00-00Z", ManifestKey: "k2", State: inventory.StateNotLoaded},
-			{SourceBucket: "bkt", Name: "inv", Run: "2026-01-03T00-00Z", ManifestKey: "k3", State: inventory.StateNotLoaded},
-		},
-	}
+// One tick queues every kept run that isn't loaded, so a fresh start can
+// compare two runs without waiting for the next tick.
+func TestAutoLoader_QueuesEveryKeptRunInOneTick(t *testing.T) {
+	disc := &fakeDiscovery{enabled: true, views: []inventory.MergedInventory{
+		view("a", "2026-01-01T00-00Z"), view("a", "2026-01-02T00-00Z"), view("a", "2026-01-03T00-00Z"),
+		view("b", "2026-01-05T00-00Z"), view("b", "2026-01-04T00-00Z"),
+		view("c", "2025-12-01T00-00Z"),
+	}}
 	ldr := &fakeLoader{}
 	sub := &inlineSubmitter{}
-	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sub, History: noJobs{}, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sub, History: noJobs{}, Manager: newCatalog(t)}, nil)
 	a.Tick(t.Context())
 
-	if len(ldr.loaded) != 1 {
-		t.Fatalf("expected 1 load, got %d", len(ldr.loaded))
+	want := []inventory.ID{
+		"b/inv/2026-01-05T00-00Z", "a/inv/2026-01-03T00-00Z", "c/inv/2025-12-01T00-00Z",
+		"b/inv/2026-01-04T00-00Z", "a/inv/2026-01-02T00-00Z",
 	}
-	if got := ldr.loaded[0]; got != "bkt/inv/2026-01-03T00-00Z" {
-		t.Errorf("loaded %q, want newest run", got)
+	if diff := cmp.Diff(want, sub.submitted); diff != "" {
+		t.Errorf("submitted, every newest run first (-want +got):\n%s", diff)
 	}
-	// The load must have been routed through the scheduler, not called
-	// directly — that's the whole point of the jobmgr integration.
-	if len(sub.submitted) != 1 || sub.submitted[0] != "bkt/inv/2026-01-03T00-00Z" {
-		t.Errorf("submitted = %v, want one job for the newest run", sub.submitted)
+	if diff := cmp.Diff(want, ldr.loaded); diff != "" {
+		t.Errorf("loaded (-want +got):\n%s", diff)
+	}
+}
+
+// A second run stays behind other configurations' newest runs when its
+// own newest is already loaded.
+func TestAutoLoader_SecondRunWaitsForOthersNewest(t *testing.T) {
+	mgr := newCatalog(t)
+	if err := mgr.Hydrate(t.Context(), inventory.Info{ID: "a/inv/2026-01-09T00-00Z", State: inventory.StateLoading}, ""); err != nil {
+		t.Fatal(err)
+	}
+	disc := &fakeDiscovery{enabled: true, views: []inventory.MergedInventory{
+		view("a", "2026-01-09T00-00Z"), view("a", "2026-01-08T00-00Z"), view("b", "2026-01-01T00-00Z"),
+	}}
+	sub := &inlineSubmitter{}
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: sub, History: noJobs{}, Manager: mgr}, nil)
+	a.Tick(t.Context())
+	if diff := cmp.Diff([]inventory.ID{"b/inv/2026-01-01T00-00Z", "a/inv/2026-01-08T00-00Z"}, sub.submitted); diff != "" {
+		t.Errorf("submitted (-want +got):\n%s", diff)
+	}
+}
+
+// cancelledJobs is the history of runs whose latest build was cancelled.
+type cancelledJobs map[inventory.ID]bool
+
+func (c cancelledJobs) LatestForInventory(_ context.Context, id inventory.ID) (jobs.Job, error) {
+	if c[id] {
+		return jobs.Job{InventoryID: id, State: jobs.StateCancelled}, nil
+	}
+
+	return jobs.Job{}, jobs.ErrStoreNotFound
+}
+
+// A kept run held back is not replaced by one past retention; the other
+// kept run still loads.
+func TestAutoLoader_HeldBackRunIsNotReplaced(t *testing.T) {
+	const newest, second, older = "2026-01-03T00-00Z", "2026-01-02T00-00Z", "2026-01-01T00-00Z"
+	for _, held := range []string{newest, second} {
+		id := inventory.ID("a/inv/" + held)
+		for _, tc := range []struct {
+			name    string
+			info    inventory.Info
+			history cancelledJobs
+		}{
+			{name: "unloaded by hand", info: inventory.Info{UserUnloadedAt: time.Now()}},
+			{name: "backing off", info: inventory.Info{AutoLoadBackoffUntil: time.Now().Add(time.Hour), AutoLoadFailureCount: 1}},
+			{name: "cancelled", history: cancelledJobs{id: true}},
+		} {
+			t.Run(tc.name+" "+held, func(t *testing.T) {
+				mgr := newCatalog(t)
+				tc.info.ID, tc.info.State = id, inventory.StateNotLoaded
+				if err := mgr.Hydrate(t.Context(), tc.info, ""); err != nil {
+					t.Fatal(err)
+				}
+				disc := &fakeDiscovery{enabled: true, views: []inventory.MergedInventory{view("a", older), view("a", second), view("a", newest)}}
+				sub := &inlineSubmitter{}
+				a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: sub, History: tc.history, Manager: mgr}, nil)
+				a.Tick(t.Context())
+				other := inventory.ID("a/inv/" + newest)
+				if held == newest {
+					other = inventory.ID("a/inv/" + second)
+				}
+				if diff := cmp.Diff([]inventory.ID{other}, sub.submitted); diff != "" {
+					t.Errorf("submitted (-want +got):\n%s", diff)
+				}
+			})
+		}
 	}
 }
 
@@ -399,7 +469,7 @@ func TestAutoLoader_DoesNotRestartACancelledBuild(t *testing.T) {
 		views:   []inventory.MergedInventory{{SourceBucket: "bkt", Name: "inv", Run: "2026-01-03T00-00Z", ManifestKey: "k3"}},
 	}
 	started := make(chan inventory.ID, 4)
-	hang := func(ctx context.Context, d inventory.Inventory, _ events.ProgressFunc, _ *events.Bus) error {
+	hang := func(ctx context.Context, d inventory.Inventory, _ events.ProgressFunc, _ *events.Bus, _ func()) error {
 		started <- d.CompositeID()
 		<-ctx.Done()
 
@@ -441,33 +511,13 @@ func TestAutoLoader_ConfigsSharingACapDoNotEvictEachOther(t *testing.T) {
 	for _, src := range []string{"a", "b"} {
 		disc.views = append(disc.views, inventory.MergedInventory{SourceBucket: src, Name: "inv", Run: "2026-01-01T00-00Z", ManifestKey: "k"})
 	}
-	dir := filepath.Join(t.TempDir(), "index")
-	builder, err := extsort.NewIndexBuilder(dir, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	agg := extsort.NewAggregator(1, 0)
-	agg.AddObject("x/y", 1, tiers.Standard)
-	rows := agg.Drain()
-	extsort.SortPrefixRows(rows)
-	for _, row := range rows {
-		if err := builder.Add(row); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := builder.Finalize(); err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := format.ReadManifest(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	size := manifest.TotalBytes()
+	idx := buildIndex(t)
+	dir, size := idx.dir, idx.size
 
 	tracker := budget.New(size*3/2, 0, mgr.LoadedBytes)
 	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, inventory.Policies{Default: inventory.Policy{Keep: 1}}))
 	builds := 0
-	load := func(ctx context.Context, inv inventory.Inventory, _ events.ProgressFunc, _ *events.Bus) error {
+	load := func(ctx context.Context, inv inventory.Inventory, _ events.ProgressFunc, _ *events.Bus, _ func()) error {
 		return gate.Load(ctx, inv.CompositeID(), func(context.Context, inventory.Info) (string, error) {
 			builds++
 
@@ -494,5 +544,298 @@ func TestAutoLoader_ConfigsSharingACapDoNotEvictEachOther(t *testing.T) {
 	}
 	if loaded != 1 {
 		t.Errorf("%d runs loaded, want 1", loaded)
+	}
+}
+
+type testIndex struct {
+	dir  string
+	size uint64
+}
+
+// buildIndex builds a small real index.
+func buildIndex(t *testing.T) testIndex {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "index")
+	builder, err := extsort.NewIndexBuilder(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agg := extsort.NewAggregator(1, 0)
+	agg.AddObject("x/y", 1, tiers.Standard)
+	rows := agg.Drain()
+	extsort.SortPrefixRows(rows)
+	for _, row := range rows {
+		if err := builder.Add(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := builder.Finalize(); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := format.ReadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return testIndex{dir: dir, size: manifest.TotalBytes()}
+}
+
+// clock is a settable time source.
+type clock struct{ at atomic.Int64 }
+
+func (c *clock) now() time.Time          { return time.Unix(c.at.Load(), 0) }
+func (c *clock) advance(d time.Duration) { c.at.Add(int64(d / time.Second)) }
+
+// Three configurations of two runs share a cap for some of the six. The
+// cap goes to the runs in queue order, whatever the concurrency, and no
+// later tick builds or evicts anything.
+func TestAutoLoader_SharedDiskCapSettles(t *testing.T) {
+	const newest, second = "2026-01-02T00-00Z", "2026-01-01T00-00Z"
+	order := []inventory.ID{
+		"a/inv/" + newest, "b/inv/" + newest, "c/inv/" + newest,
+		"a/inv/" + second, "b/inv/" + second, "c/inv/" + second,
+	}
+	for _, fits := range []int{1, 2, 5, 6} {
+		for _, workers := range []int{1, 2, 6} {
+			t.Run(fmt.Sprintf("cap for %d, %d at once", fits, workers), func(t *testing.T) {
+				testSharedCap(t, order, fits, workers)
+			})
+		}
+	}
+}
+
+func testSharedCap(t *testing.T, order []inventory.ID, fits, workers int) {
+	t.Helper()
+	ctx := t.Context()
+	db := openTestDB(t)
+	store, err := inventory.NewStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := inventory.NewCatalog(store)
+	t.Cleanup(func() { _ = mgr.Close() })
+	var evicted atomic.Int32
+	mgr.SetIndexRemover(func(inventory.ID) error { evicted.Add(1); return nil })
+	jobStore := jobs.NewStore(db)
+	sched := jobs.NewScheduler(jobStore, jobs.NewBus(0), jobs.WithMaxConcurrency(workers))
+	t.Cleanup(func() { _ = sched.Shutdown(context.Background()) })
+
+	disc := &fakeDiscovery{enabled: true, catalog: mgr}
+	for _, id := range order {
+		p := id.Split()
+		disc.views = append(disc.views, view(p.Source, p.Run))
+	}
+	idx := buildIndex(t)
+	dir, size := idx.dir, idx.size
+	tracker := budget.New(size*uint64(fits)+size/2, 0, mgr.LoadedBytes)
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, keep(2)))
+	var building, builds atomic.Int32
+	var mostMu sync.Mutex
+	var most int32
+	load := func(ctx context.Context, inv inventory.Inventory, _ events.ProgressFunc, _ *events.Bus, admitted func()) error {
+		if inv.Run == "2026-01-02T00-00Z" {
+			time.Sleep(2 * time.Millisecond) // a newest run slow to size must still go first
+		}
+
+		return gate.Load(ctx, inv.CompositeID(), func(context.Context, inventory.Info) (string, error) {
+			n := building.Add(1)
+			defer building.Add(-1)
+			mostMu.Lock()
+			most = max(most, n)
+			mostMu.Unlock()
+			builds.Add(1)
+			if tracker.Over() > 0 {
+				t.Errorf("reserved %d and used %d are over the cap %d", tracker.Reserved(), tracker.Used(), tracker.Cap())
+			}
+			time.Sleep(time.Millisecond)
+
+			return dir, nil
+		}, inventory.GatedLoadOptions{EstimateBytes: size, Admitted: admitted})
+	}
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: load, Submitter: sched, History: jobStore, Manager: mgr}, nil)
+	clk := &clock{}
+	clk.at.Store(time.Now().Unix())
+	a.SetClock(clk.now)
+	for tick := range 4 {
+		a.Tick(ctx)
+		waitIdle(t, sched)
+		var loaded []inventory.ID
+		for _, id := range order {
+			if info, _ := mgr.Get(id); info.State == inventory.StateLoaded {
+				loaded = append(loaded, id)
+			}
+		}
+		if diff := cmp.Diff(order[:fits], loaded, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("loaded after tick %d (-want +got):\n%s", tick+1, diff)
+		}
+		clk.advance(2 * time.Hour) // past every backoff
+	}
+	if got := builds.Load(); got != int32(fits) {
+		t.Errorf("%d builds over 4 ticks, want %d", got, fits)
+	}
+	if got := evicted.Load(); got != 0 {
+		t.Errorf("%d evictions, want none", got)
+	}
+	if most > int32(workers) {
+		t.Errorf("%d builds at once, want at most %d", most, workers)
+	}
+}
+
+func waitIdle(t *testing.T, sched *jobs.Scheduler) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for len(sched.Live()) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("jobs still live: %+v", sched.Live())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// Two runs arriving together replace the two oldest, one configuration's
+// newest run at a time, and other configurations keep theirs.
+func TestAutoLoader_ArrivalsReplaceTheOldestRuns(t *testing.T) {
+	ctx := t.Context()
+	mgr := newCatalog(t)
+	t.Cleanup(func() { _ = mgr.Close() })
+	mgr.SetIndexRemover(func(inventory.ID) error { return nil })
+	disc := &fakeDiscovery{enabled: true, catalog: mgr, views: []inventory.MergedInventory{
+		view("a", "2026-01-01T00-00Z"), view("a", "2026-01-02T00-00Z"), view("b", "2026-01-01T00-00Z"), view("b", "2026-01-02T00-00Z"),
+	}}
+	idx := buildIndex(t)
+	dir, size := idx.dir, idx.size
+	tracker := budget.New(size*9/2, 0, mgr.LoadedBytes)
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, keep(2)))
+	builds := 0
+	load := func(ctx context.Context, inv inventory.Inventory, _ events.ProgressFunc, _ *events.Bus, admitted func()) error {
+		return gate.Load(ctx, inv.CompositeID(), func(context.Context, inventory.Info) (string, error) {
+			builds++
+
+			return dir, nil
+		}, inventory.GatedLoadOptions{EstimateBytes: size, Admitted: admitted})
+	}
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: load, Submitter: &inlineSubmitter{}, History: noJobs{}, Manager: mgr}, nil)
+	a.Tick(ctx)
+	disc.views = append(disc.views, view("a", "2026-01-03T00-00Z"), view("a", "2026-01-04T00-00Z"))
+	a.Tick(ctx)
+	a.Tick(ctx)
+	var loaded []inventory.ID
+	for _, info := range mgr.List() {
+		if info.State == inventory.StateLoaded {
+			loaded = append(loaded, info.ID)
+		}
+	}
+	slices.Sort(loaded)
+	want := []inventory.ID{"a/inv/2026-01-03T00-00Z", "a/inv/2026-01-04T00-00Z", "b/inv/2026-01-01T00-00Z", "b/inv/2026-01-02T00-00Z"}
+	if diff := cmp.Diff(want, loaded); diff != "" {
+		t.Errorf("loaded (-want +got):\n%s", diff)
+	}
+	if builds != 6 {
+		t.Errorf("%d builds, want 6", builds)
+	}
+}
+
+// Cancelling a run still queued behind a build lets the runs after it go.
+func TestAutoLoader_CancelledQueuedRunDoesNotBlockTheRest(t *testing.T) {
+	db := openTestDB(t)
+	store, err := inventory.NewStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := inventory.NewCatalog(store)
+	t.Cleanup(func() { _ = mgr.Close() })
+	jobStore := jobs.NewStore(db)
+	sched := jobs.NewScheduler(jobStore, jobs.NewBus(0))
+	t.Cleanup(func() { _ = sched.Shutdown(context.Background()) })
+	disc := &fakeDiscovery{enabled: true, catalog: mgr, views: []inventory.MergedInventory{
+		view("a", "2026-01-03T00-00Z"), view("a", "2026-01-02T00-00Z"), view("a", "2026-01-01T00-00Z"),
+	}}
+	release := make(chan struct{})
+	ran := make(chan string, 3)
+	load := func(_ context.Context, inv inventory.Inventory, _ events.ProgressFunc, _ *events.Bus, admitted func()) error {
+		admitted()
+		<-release
+		ran <- inv.Run
+
+		return nil
+	}
+	a := autoload.New(autoload.Config{Policies: keep(3)}, autoload.Deps{Discovery: disc, Loader: load, Submitter: sched, History: jobStore, Manager: mgr}, nil)
+	a.Tick(t.Context())
+	queued, ok := sched.LiveForInventory("a/inv/2026-01-02T00-00Z")
+	if !ok {
+		t.Fatal("the second run isn't queued")
+	}
+	if err := sched.Cancel(queued.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	waitIdle(t, sched)
+	close(ran)
+	if diff := cmp.Diff([]string{"2026-01-03T00-00Z", "2026-01-01T00-00Z"}, slices.Collect(chanSeq(ran))); diff != "" {
+		t.Errorf("ran (-want +got):\n%s", diff)
+	}
+}
+
+func chanSeq(ch <-chan string) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for v := range ch {
+			if !yield(v) {
+				return
+			}
+		}
+	}
+}
+
+// bucketOnly is a Discoverer that lists nothing.
+type bucketOnly struct{}
+
+func (bucketOnly) List(context.Context) ([]inventory.Inventory, error) { return nil, nil }
+func (bucketOnly) Find(context.Context, string, string, string) (inventory.Inventory, error) {
+	return inventory.Inventory{}, errBoom
+}
+func (bucketOnly) Bucket() string { return "dst" }
+
+// overlapBuilder's builds finish once two of them have started.
+type overlapBuilder struct {
+	both *sync.WaitGroup
+	dir  string
+}
+
+func (b overlapBuilder) BuildWith(ctx context.Context, _ inventory.CacheKey, _ string, _ events.ProgressFunc, _ *events.Bus) (string, error) {
+	b.both.Done()
+	met := make(chan struct{})
+	go func() { b.both.Wait(); close(met) }()
+	select {
+	case <-met:
+		return b.dir, nil
+	case <-time.After(5 * time.Second):
+		return "", errBoom
+	case <-ctx.Done():
+		return "", fmt.Errorf("build: %w", ctx.Err())
+	}
+}
+
+// Loads wait for those ahead only until they are admitted, so builds
+// overlap as the concurrency allows. Through the real Discovery and gate.
+func TestAutoLoader_BuildsOverlapOnceAdmitted(t *testing.T) {
+	mgr := newCatalog(t)
+	t.Cleanup(func() { _ = mgr.Close() })
+	idx := buildIndex(t)
+	tracker := budget.New(1<<30, 0, mgr.LoadedBytes)
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, keep(2)))
+	both := &sync.WaitGroup{}
+	both.Add(2)
+	loads := inventory.NewDiscovery(mgr,
+		inventory.WithBackend(bucketOnly{}, overlapBuilder{both: both, dir: idx.dir}), inventory.WithGate(gate.Load, nil))
+	sched := jobs.NewScheduler(nil, jobs.NewBus(0), jobs.WithMaxConcurrency(2))
+	t.Cleanup(func() { _ = sched.Shutdown(context.Background()) })
+	disc := &fakeDiscovery{enabled: true, catalog: mgr, views: []inventory.MergedInventory{view("a", "2026-01-02T00-00Z"), view("a", "2026-01-01T00-00Z")}}
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: loads.AutoLoadWith, Submitter: sched, History: noJobs{}, Manager: mgr}, nil)
+	a.Tick(t.Context())
+	waitIdle(t, sched)
+	for _, info := range mgr.List() {
+		if info.State != inventory.StateLoaded {
+			t.Errorf("%s is %s (%s), want loaded: the builds didn't overlap", info.ID, info.State, info.Error)
+		}
 	}
 }

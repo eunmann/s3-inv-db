@@ -286,7 +286,7 @@ func TestPlanner_AutoLoadKeepsOthersNewest(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			size := uint64(100 * len(tt.all))
-			tr := budget.New(size, 0, func() uint64 { return size })
+			tr := budget.New(size, 0, fixedUsed(size))
 			plan, err := budget.NewPlanner(tr, inventory.Policies{}).Plan(budget.Input{Target: tt.target, All: tt.all, EstimateBytes: 100, Auto: !tt.manual, Pinned: tt.manual})
 			if tt.evict == "" {
 				if _, refused := errors.AsType[*budget.PlannerRefusedError](err); !refused || !strings.Contains(plan.Refusal, budget.KeptRunsReason) {

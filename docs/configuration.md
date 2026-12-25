@@ -42,7 +42,7 @@ durations or `base_path`; those fail at server start).
 | `cache_dir` | `--cache-dir` | `/var/cache/s3inv` | Indexes, build scratch and `state.db`. Required with `s3_source` or `index_source`. |
 | `max_index_disk` | `--max-index-disk` | none | Disk cap for loaded indexes, however they were loaded; a fifth is headroom. Setting it turns auto-load on. Without it, nothing is evicted. See [operations](operations.md#disk-budget). |
 | `auto_load` | `--auto-load` | on with `max_index_disk`, off without | Load each inventory's newest runs as they arrive. `false` turns it off; `true` without `max_index_disk` refuses to start. |
-| `auto_load_poll_interval` | `--auto-load-poll-interval` | `15m` | How often auto-load checks for new runs. |
+| `auto_load_poll_interval` | `--auto-load-poll-interval` | `15m` | How often auto-load checks for new runs, after a first check at startup. |
 | `auto_load_retention_default` | `--auto-load-retention-default` | `2` | How many of an inventory's newest runs stay loaded, unless its `inventories[]` entry says. |
 | `discovery_refresh_interval` | `--discovery-refresh-interval` | `1m` | How often the run list is refreshed. |
 | `max_concurrent_jobs` | `--max-concurrent-jobs` | `1` | Builds that run at once. |

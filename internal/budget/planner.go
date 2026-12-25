@@ -35,9 +35,9 @@ type Plan struct {
 	// past the configuration's retention go first, since they leave
 	// anyway, then the least recently used.
 	Evict []inventory.ID
-	// AfterLoad comes out only once the load succeeded: runs past the
-	// configuration's retention whose disk the build doesn't need. A
-	// failed build leaves them loaded.
+	// AfterLoad is what the load is expected to retire once it succeeds:
+	// runs past the configuration's retention whose disk the build doesn't
+	// need. Planner.Retire picks the actual runs then.
 	AfterLoad []inventory.ID
 	// FreedBytes is what Evict frees.
 	FreedBytes    uint64
@@ -78,6 +78,8 @@ type Input struct {
 	// succeed. They leave anyway, so they are the first to go for disk
 	// before any run worth keeping.
 	Retiring map[inventory.ID]bool
+	// InFlight marks the runs of other loads not yet settled.
+	InFlight map[inventory.ID]bool
 }
 
 // Plan computes the eviction plan for in.
@@ -92,9 +94,7 @@ func (p *Planner) Plan(in Input) (Plan, error) {
 	if !tp.OK {
 		return Plan{}, fmt.Errorf("%w: %q", ErrTargetIDFormat, in.Target)
 	}
-	targetSource, targetName := tp.Source, tp.Inventory
-
-	retention := p.policies.For(targetSource + "/" + targetName).Keep
+	retention := p.policies.For(configOf(in.Target)).Keep
 
 	pool := p.candidates(in)
 	candidates := pool.eligible
@@ -103,7 +103,8 @@ func (p *Planner) Plan(in Input) (Plan, error) {
 	// for any disk the load needs now, the rest once it succeeded.
 	var retire []inventory.Info
 	if !in.Pinned {
-		retire = selectByConfig(candidates, targetSource, targetName, retention)
+		retire = pastRetention(in.All, in.Target, retention)
+		retire = slices.DeleteFunc(retire, func(info inventory.Info) bool { return in.InFlight[info.ID] })
 		for i := range retire {
 			candidates = drop(candidates, retire[i].ID)
 		}
@@ -159,6 +160,21 @@ func (p *Planner) Plan(in Input) (Plan, error) {
 	return plan, nil
 }
 
+// Retire returns the runs that are past their configuration's retention
+// now that target, an auto-load, is in place.
+func (p *Planner) Retire(target inventory.ID, all []inventory.Info) []inventory.ID {
+	if p.tracker.Cap() == 0 {
+		return nil
+	}
+	retire := pastRetention(all, target, p.policies.For(configOf(target)).Keep)
+	ids := make([]inventory.ID, len(retire))
+	for i := range retire {
+		ids[i] = retire[i].ID
+	}
+
+	return ids
+}
+
 // planPool is what a load may evict, and why some runs are not in it.
 type planPool struct {
 	eligible []inventory.Info
@@ -169,12 +185,15 @@ type planPool struct {
 func (p *Planner) candidates(in Input) planPool {
 	var pool planPool
 	newest := newestLoaded(in.All, in.Target)
+	isNewest := in.Target.Split().Run > max(newest[configOf(in.Target)], newestInFlight(in))
 	for i := range in.All {
 		info := &in.All[i]
 		if info.ID == in.Target {
 			continue
 		}
-		if info.State != inventory.StateLoaded {
+		// A loaded run still in flight has its bytes reserved: evicting it
+		// frees nothing until its load settles.
+		if info.State != inventory.StateLoaded || in.InFlight[info.ID] {
 			continue
 		}
 		if info.Pinned {
@@ -188,7 +207,7 @@ func (p *Planner) candidates(in Input) planPool {
 
 			continue
 		}
-		if in.Auto && !autoMayEvict(in.Target, info.ID, newest) {
+		if in.Auto && !autoMayEvict(in.Target, info.ID, isNewest, newest) {
 			pool.kept = true
 
 			continue
@@ -221,48 +240,57 @@ func newestLoaded(all []inventory.Info, target inventory.ID) map[string]string {
 	return newest
 }
 
+// newestInFlight is the name of the newest run of the target's
+// configuration that another load is building, or "".
+func newestInFlight(in Input) string {
+	var newest string
+	for id := range in.InFlight {
+		if id != in.Target && configOf(id) == configOf(in.Target) {
+			newest = max(newest, id.Split().Run)
+		}
+	}
+
+	return newest
+}
+
 // autoMayEvict: an auto-load takes an older run of its own configuration.
 // It takes another configuration's run only for its own newest, and
 // never that configuration's newest.
-func autoMayEvict(target, victim inventory.ID, newest map[string]string) bool {
-	targetRun, victimRun := target.Split().Run, victim.Split().Run
+func autoMayEvict(target, victim inventory.ID, targetIsNewest bool, newest map[string]string) bool {
+	victimRun := victim.Split().Run
 	if configOf(target) == configOf(victim) {
-		return victimRun < targetRun
+		return victimRun < target.Split().Run
 	}
 
-	return targetRun > newest[configOf(target)] && victimRun < newest[configOf(victim)]
+	return targetIsNewest && victimRun < newest[configOf(victim)]
 }
 
-// selectByConfig returns the oldest runs in (source, name) that must
-// come out so the new run lands at exactly `retention`. "Oldest" is by
-// inventory run timestamp, not by when a run was loaded: evicting by
-// load time could remove a newer run just loaded to make room for an
-// older one, and the auto-loader would then reload it next tick.
-func selectByConfig(pool []inventory.Info, source, name string, retention uint32) []inventory.Info {
-	var inConfig []inventory.Info
-	for i := range pool {
-		p := pool[i].ID.Split()
-		if !p.OK {
-			continue
-		}
-		if p.Source == source && p.Inventory == name {
-			inConfig = append(inConfig, pool[i])
+// pastRetention returns the loaded runs of target's configuration, oldest
+// first, that must come out so it keeps `retention` runs with target.
+// Runs newer than target count but never come out for it. Age is the
+// run's timestamp, not when it was loaded. Pinned runs and runs of
+// unknown size are neither counted nor returned.
+func pastRetention(all []inventory.Info, target inventory.ID, retention uint32) []inventory.Info {
+	var own []inventory.Info
+	for i := range all {
+		info := &all[i]
+		if info.ID != target && info.State == inventory.StateLoaded && !info.Pinned && info.IndexBytes > 0 && configOf(info.ID) == configOf(target) {
+			own = append(own, *info)
 		}
 	}
-	if uint32(len(inConfig)) < retention {
+	excess := len(own) + 1 - int(retention)
+	if excess <= 0 {
 		return nil
 	}
-	slices.SortStableFunc(inConfig, func(a, b inventory.Info) int {
-		// Run names are UTC timestamps (YYYY-MM-DDTHH-MM[-SS]Z), so byte
-		// order is age order.
+	// Run names are UTC timestamps (YYYY-MM-DDTHH-MM[-SS]Z), so byte
+	// order is age order.
+	slices.SortStableFunc(own, func(a, b inventory.Info) int {
 		return strings.Compare(a.ID.Split().Run, b.ID.Split().Run)
 	})
-	// The early guard (uint32(len) < retention) ensures retention ≥ 1
-	// here, so retention-1 is a safe subtraction and drop is always
-	// in [1, len].
-	drop := uint32(len(inConfig)) - (retention - 1)
+	own = own[:min(excess, len(own))]
+	targetRun := target.Split().Run
 
-	return inConfig[:drop]
+	return slices.DeleteFunc(own, func(info inventory.Info) bool { return info.ID.Split().Run > targetRun })
 }
 
 // sortForEviction orders candidates for cross-config eviction: runs

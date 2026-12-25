@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -64,8 +65,11 @@ type Scheduler struct {
 	// live holds the newest snapshot of every job until its run
 	// returns, so readers see progress as it is published instead of
 	// the store's copy, which trails it by up to progressPersistEvery.
-	live           map[ID]Job
-	sem            chan struct{}
+	live map[ID]Job
+	// waiting holds the start signals of queued jobs in submission
+	// order; running counts the slots taken.
+	waiting        []chan struct{}
+	running        int
 	maxConcurrency int
 	// progressPersistEvery spaces out progress writes to the store; see
 	// progressPersister.
@@ -119,22 +123,33 @@ func NewScheduler(store *Store, bus *Bus, opts ...Option) *Scheduler {
 	for _, opt := range opts {
 		opt(s)
 	}
-	s.sem = make(chan struct{}, s.maxConcurrency)
 
 	return s
 }
 
+// submission is a job being submitted and what to do around its run.
+type submission struct {
+	onEnd func()
+	job   Job
+}
+
 // SubmitOption seeds non-derived fields on a newly-created job before
 // it's persisted and run.
-type SubmitOption func(*Job)
+type SubmitOption func(*submission)
+
+// WithOnEnd calls f once the job has ended, even if it was cancelled
+// while queued and its work never ran. A refused Submit doesn't call it.
+func WithOnEnd(f func()) SubmitOption {
+	return func(s *submission) { s.onEnd = f }
+}
 
 // WithFollowOn links a new job to the terminal prev it retries: it
 // carries prev's ID as PrevJobID and increments AttemptCount so the
 // build log's earlier attempts populate.
 func WithFollowOn(prev Job) SubmitOption {
-	return func(j *Job) {
-		j.PrevJobID = prev.ID
-		j.AttemptCount = max(prev.AttemptCount, 1) + 1
+	return func(s *submission) {
+		s.job.PrevJobID = prev.ID
+		s.job.AttemptCount = max(prev.AttemptCount, 1) + 1
 	}
 }
 
@@ -173,15 +188,16 @@ func (s *Scheduler) Submit(parent context.Context, invID inventory.ID, kind Kind
 		return Job{ID: existing, InventoryID: invID}, ErrDuplicateInventory
 	}
 
-	job := Job{
+	sub := submission{job: Job{
 		ID:          id,
 		InventoryID: invID,
 		Kind:        kind,
 		State:       StateQueued,
-	}
+	}}
 	for _, opt := range opts {
-		opt(&job)
+		opt(&sub)
 	}
+	job := sub.job
 	if err := s.store.Upsert(ctx, job); err != nil {
 		s.mu.Unlock()
 		cancel(nil)
@@ -191,13 +207,62 @@ func (s *Scheduler) Submit(parent context.Context, invID inventory.ID, kind Kind
 	s.cancels[job.ID] = cancel
 	s.liveByInventory[invID] = job.ID
 	s.live[job.ID] = job
+	start := s.enqueueLocked()
 	s.wg.Add(1)
 	s.mu.Unlock()
 
 	s.bus.Publish(job)
-	go s.run(ctx, cancel, job, work)
+	go func() {
+		defer s.wg.Done()
+		s.run(ctx, cancel, job, work, start)
+		if sub.onEnd != nil {
+			sub.onEnd()
+		}
+	}()
 
 	return job, nil
+}
+
+// enqueueLocked returns a channel closed once the job may start: now if
+// a slot is free, else after every job queued before it. Caller holds
+// s.mu.
+func (s *Scheduler) enqueueLocked() chan struct{} {
+	start := make(chan struct{})
+	if s.running < s.maxConcurrency {
+		s.running++
+		close(start)
+	} else {
+		s.waiting = append(s.waiting, start)
+	}
+
+	return start
+}
+
+// releaseSlot passes a finished job's slot to the next in line.
+func (s *Scheduler) releaseSlot() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.waiting) == 0 {
+		s.running--
+
+		return
+	}
+	close(s.waiting[0])
+	s.waiting = slices.Delete(s.waiting, 0, 1)
+}
+
+// abandonStart gives up a queued job's place in line, or the slot it was
+// handed meanwhile.
+func (s *Scheduler) abandonStart(start chan struct{}) {
+	s.mu.Lock()
+	i := slices.Index(s.waiting, start)
+	if i >= 0 {
+		s.waiting = slices.Delete(s.waiting, i, i+1)
+	}
+	s.mu.Unlock()
+	if i < 0 {
+		s.releaseSlot()
+	}
 }
 
 // Cancel signals the cancel func associated with id. Returns ErrNotFound
@@ -240,8 +305,7 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 	}
 }
 
-func (s *Scheduler) run(ctx context.Context, cancel context.CancelCauseFunc, job Job, work Work) {
-	defer s.wg.Done()
+func (s *Scheduler) run(ctx context.Context, cancel context.CancelCauseFunc, job Job, work Work, start chan struct{}) {
 	defer func() {
 		s.mu.Lock()
 		delete(s.cancels, job.ID)
@@ -257,9 +321,10 @@ func (s *Scheduler) run(ctx context.Context, cancel context.CancelCauseFunc, job
 	// still queued never starts work — it transitions straight to
 	// cancelled so the UI doesn't show it stuck in queued.
 	select {
-	case s.sem <- struct{}{}:
-		defer func() { <-s.sem }()
+	case <-start:
+		defer s.releaseSlot()
 	case <-ctx.Done():
+		s.abandonStart(start)
 		job.State = StateCancelled
 		if errors.Is(context.Cause(ctx), ErrShutdown) {
 			job.State, job.Error = StateAborted, shutdownAbortMsg

@@ -20,7 +20,6 @@ import (
 	"github.com/eunmann/s3-inv-db/internal/loader"
 	"github.com/eunmann/s3-inv-db/internal/s3disco"
 	"github.com/eunmann/s3-inv-db/internal/templates"
-	"github.com/eunmann/s3-inv-db/pkg/extsort/events"
 	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/indexstore"
 	"github.com/eunmann/s3-inv-db/pkg/pricing"
@@ -290,15 +289,12 @@ func newAutoLoader(cfg Config, discovery *inventory.Discovery, stores serverStor
 	if !cfg.AutoLoad || !discovery.Enabled() {
 		return nil
 	}
-	loadFn := func(c context.Context, d inventory.Inventory, onProgress events.ProgressFunc, eventBus *events.Bus) error {
-		return discovery.AutoLoadWith(c, d, onProgress, eventBus)
-	}
 	al := autoload.New(autoload.Config{
 		PollInterval: cfg.PollInterval,
 		Policies:     cfg.Policies,
 	}, autoload.Deps{
 		Discovery: discovery,
-		Loader:    loadFn,
+		Loader:    discovery.AutoLoadWith,
 		Submitter: stores.jobs,
 		History:   stores.jobStore,
 		Manager:   stores.catalog,

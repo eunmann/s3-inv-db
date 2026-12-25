@@ -222,6 +222,49 @@ func TestManager_ConcurrencyLimitSerializes(t *testing.T) {
 	}
 }
 
+// Queued jobs start in the order they were submitted, and one cancelled
+// while it waits gives up its place.
+func TestScheduler_StartsJobsInSubmissionOrder(t *testing.T) {
+	const n = 50
+	sched := jobs.NewScheduler(nil, jobs.NewBus(16), jobs.WithMaxConcurrency(1))
+	release := make(chan struct{})
+	order := make(chan int, n)
+	ids := make([]jobs.ID, n)
+	for i := range n {
+		j, err := sched.Submit(t.Context(), inventory.ID("src/inv/"+strconv.Itoa(i)), jobs.KindBuild, func(context.Context, func(jobs.Update)) error {
+			<-release
+			order <- i
+
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = j.ID
+	}
+	const cancelled = 7
+	if err := sched.Cancel(ids[cancelled]); err != nil {
+		t.Fatal(err)
+	}
+	for sched.Cancel(ids[cancelled]) == nil {
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	for want := range n {
+		if want == cancelled {
+			continue
+		}
+		select {
+		case got := <-order:
+			if got != want {
+				t.Fatalf("job %d ran when job %d was next", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("job %d never ran", want)
+		}
+	}
+}
+
 func TestBus_FanOut(t *testing.T) {
 	bus := jobs.NewBus(4)
 	subA := bus.Subscribe()
