@@ -25,10 +25,20 @@ var mergeTestTokens = []string{"\x00", "\x01", "a", "b", "/", "\x7f", "\x80", "\
 var mergeTestStems = []string{"", "", "bucket/", "bucket/logs/2024/", "xxxxxxxxxxxxxxxxxxxx"}
 
 // mergeTestRow returns a row for prefix: its depth depends on the prefix
-// alone, as in a real run, and its stats on seed.
+// alone, as in a real run, and its stats on seed: one tier to every
+// class, current and noncurrent.
 func mergeTestRow(prefix string, seed uint64) PrefixRow {
 	row := PrefixRow{Prefix: prefix, Depth: uint16(len(prefix) % 9)}
-	addTierStats(&row, tiers.ID(seed%uint64(tiers.NumSlots)), seed%1000+1, seed*4099)
+	n := uint64(1)
+	switch seed % 7 {
+	case 3:
+		n = 3
+	case 5:
+		n = uint64(tiers.NumSlots)
+	}
+	for i := range n {
+		row.AddTier(tiers.ID((seed+i)%uint64(tiers.NumSlots)), seed%1000+1, seed*4099+i)
+	}
 
 	return row
 }
@@ -67,7 +77,7 @@ func scanMerge(runs [][]PrefixRow) []PrefixRow {
 				sum.Merge(&run[i])
 				sums[run[i].Prefix] = sum
 			} else {
-				sums[run[i].Prefix] = run[i]
+				sums[run[i].Prefix] = cloneRow(&run[i])
 			}
 		}
 	}
@@ -164,7 +174,7 @@ func heapMerge(runs [][]PrefixRow) []PrefixRow {
 		if n := len(out); n > 0 && out[n-1].Prefix == top.row.Prefix {
 			out[n-1].Merge(top.row)
 		} else {
-			out = append(out, *top.row)
+			out = append(out, cloneRow(top.row))
 		}
 	}
 
@@ -248,7 +258,7 @@ func drainMerge(sources []runSource) ([]PrefixRow, error) {
 		if err != nil {
 			return out, err
 		}
-		out = append(out, *row)
+		out = append(out, cloneRow(row))
 	}
 }
 

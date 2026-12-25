@@ -32,7 +32,7 @@ func (f *failingSource) readNext(row *PrefixRow) (int, error) {
 	if f.next == len(f.rows) {
 		return 0, errInjected
 	}
-	*row = f.rows[f.next]
+	row.copyFrom(&f.rows[f.next])
 	f.next++
 
 	return 0, nil
@@ -208,14 +208,15 @@ func TestAheadMergeRemaining(t *testing.T) {
 }
 
 // TestAheadRunHeapBytesCoversReadAhead: the read-ahead the final merge's
-// memory budget counts per run covers its batches' rows and the arena
-// chunks their prefixes may hold.
+// memory budget counts per run covers its batches' rows, their classes and the
+// arena chunks their prefixes may hold.
 func TestAheadRunHeapBytesCoversReadAhead(t *testing.T) {
-	rowBytes := int(unsafe.Sizeof(PrefixRow{}) + unsafe.Sizeof(int(0)) + unsafe.Sizeof(tiers.Stats{}))
+	rowBytes := int(unsafe.Sizeof(PrefixRow{}) + unsafe.Sizeof(int(0)))
+	classBytes := aheadBatchClasses * int(unsafe.Sizeof(tiers.ClassStats{}))
 	// A batch ends at the first row past aheadBatchPrefixBytes, a key of
 	// up to 1 KiB, and its prefixes span at most two chunks more.
-	prefixBytes := aheadBatchPrefixBytes + 1024 + 2*prefixArenaChunk + oldStatsChunk*int(unsafe.Sizeof(tiers.Stats{}))
-	if need := aheadBatches * (aheadBatchRows*rowBytes + prefixBytes); need > aheadRunHeapBytes {
+	prefixBytes := aheadBatchPrefixBytes + 1024 + 2*prefixArenaChunk
+	if need := aheadBatches * (aheadBatchRows*rowBytes + classBytes + prefixBytes); need > aheadRunHeapBytes {
 		t.Fatalf("a run's read-ahead holds up to %d bytes, aheadRunHeapBytes is %d", need, aheadRunHeapBytes)
 	}
 }
@@ -223,7 +224,7 @@ func TestAheadRunHeapBytesCoversReadAhead(t *testing.T) {
 // TestFinalFanInLeavesRoomForMemoryRuns: the memory runs' read-ahead
 // comes out of the open-run budget a sized final fan-in fills.
 func TestFinalFanInLeavesRoomForMemoryRuns(t *testing.T) {
-	const limit, memRuns = 256 << 20, 8
+	const limit, memRuns = 256 << 20, 16
 	fanIn := finalFanInFor(limit, 16, memRuns)
 	if fanIn >= finalFanInFor(limit, 16, 0) {
 		t.Fatalf("fan-in %d with %d memory runs, no fewer than without", fanIn, memRuns)
@@ -267,5 +268,76 @@ func TestMergePhaseLeavesRoomForMemoryRuns(t *testing.T) {
 		if want := fmt.Sprintf("p%02d/", i); row.Prefix != want {
 			t.Fatalf("row %d: prefix %q, want %q", i, row.Prefix, want)
 		}
+	}
+}
+
+// classHeavyRuns are two runs of n rows, half of them of the same
+// prefixes, that hold every class.
+func classHeavyRuns(n int) [][]PrefixRow {
+	runs := make([][]PrefixRow, 2)
+	for r := range runs {
+		for i := range n {
+			row := PrefixRow{Prefix: fmt.Sprintf("p%06d/", i*(r+1)), Depth: 1}
+			for id := range tiers.NumTiers {
+				row.AddTier(id, uint64(i)+1, 1)
+			}
+			runs[r] = append(runs[r], row)
+		}
+	}
+
+	return runs
+}
+
+// TestAheadMergeBoundsClasses: a batch ends once it has no room for
+// another row of every class, so class lists take no more than the
+// batches' buffers.
+func TestAheadMergeBoundsClasses(t *testing.T) {
+	runs := classHeavyRuns(1000)
+	m, err := newAheadMerge(memSources(runs), aheadBatchRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	for i, want := range scanMerge(runs) {
+		for r := range m.runs {
+			if held := m.runs[r].cur.n * int(tiers.NumTiers); held > aheadBatchClasses {
+				t.Fatalf("a batch holds %d classes, want at most %d", held, aheadBatchClasses)
+			}
+		}
+		row, err := m.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameRow(*row, want) {
+			t.Fatalf("row %d: got %+v, want %+v", i, *row, want)
+		}
+	}
+}
+
+// TestPrefetchBoundsClasses is TestAheadMergeBoundsClasses for the
+// prefetcher over the merge, which sums rows into its batches.
+func TestPrefetchBoundsClasses(t *testing.T) {
+	runs := classHeavyRuns(1000)
+	m, err := newAheadMerge(memSources(runs), aheadBatchRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	it := newPrefetchIterator(m)
+	defer it.stop()
+	for i, want := range scanMerge(runs) {
+		row, err := it.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameRow(*row, want) {
+			t.Fatalf("row %d: got %+v, want %+v", i, *row, want)
+		}
+		if held := len(it.cur.rows) * int(tiers.NumTiers); held > prefetchBatchClasses {
+			t.Fatalf("a batch holds %d classes, want at most %d", held, prefetchBatchClasses)
+		}
+	}
+	if _, err := it.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("after the last row: %v, want io.EOF", err)
 	}
 }

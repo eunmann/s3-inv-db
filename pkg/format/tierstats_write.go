@@ -186,24 +186,46 @@ func NewTierStatsPlan(present []tiers.ID) (*TierStatsPlan, error) {
 // returns them (Add) and the writer takes them (AddSlots), so the
 // writer never maps tiers to slots again.
 
-// Add records the next prefix's tier stats, those of its current objects
-// indexed by tier ID and in old, nil for none, those of its noncurrent
-// versions, and returns its tier mask, with its slots' values appended to slots. It
-// fails when a tier outside the declared set has data or when the tiers
-// don't sum to the prefix's totals (a derived tier would be wrong).
+// Add records what the next prefix holds in each class, ascending, and
+// returns its tier mask, with its slots' values appended to slots. It
+// fails when a tier outside the declared set has data or when the
+// classes don't sum to the prefix's totals (a derived tier would be
+// wrong).
 //
 //nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
-func (p *TierStatsPlan) Add(counts, bytes *[tiers.NumTiers]uint64, old *tiers.Stats, totalCount, totalBytes uint64, slots []uint64) (uint64, []uint64, error) {
+func (p *TierStatsPlan) Add(classes []tiers.ClassStats, totalCount, totalBytes uint64, slots []uint64) (uint64, []uint64, error) {
 	start := len(slots)
+	var mask uint64
 	var sum tierSum
-	mask, slots, err := p.addHalf(0, counts, bytes, &sum, slots)
-	if err == nil && old != nil {
-		var oldMask uint64
-		oldMask, slots, err = p.addHalf(tiers.NumTiers, &old.Counts, &old.Bytes, &sum, slots)
-		mask |= oldMask
+	anyOld := false
+	for i := range classes {
+		c := &classes[i]
+		if c.Old > c.Count || c.OldBytes > c.Bytes {
+			return 0, slots[:start], fmt.Errorf("%w: tier %d has more noncurrent versions than objects", errTierSumMismatch, c.Class)
+		}
+		sum.add(c.Count, c.Bytes)
+		anyOld = anyOld || c.Old|c.OldBytes != 0
+		if c.Count == c.Old && c.Bytes == c.OldBytes {
+			continue
+		}
+		slot := p.slotByTier[c.Class]
+		if slot < 0 {
+			return 0, slots[:start], fmt.Errorf("%w: tier %d", ErrUndeclaredTierData, c.Class)
+		}
+		mask |= 1 << slot
+		slots = append(slots, c.Count-c.Old, c.Bytes-c.OldBytes)
 	}
-	if err != nil {
-		return 0, slots[:start], err
+	for i := 0; anyOld && i < len(classes); i++ {
+		c := &classes[i]
+		if c.Old|c.OldBytes == 0 {
+			continue
+		}
+		slot := p.slotByTier[tiers.Noncurrent(c.Class)]
+		if slot < 0 {
+			return 0, slots[:start], fmt.Errorf("%w: tier %d", ErrUndeclaredTierData, tiers.Noncurrent(c.Class))
+		}
+		mask |= 1 << slot
+		slots = append(slots, c.Old, c.OldBytes)
 	}
 	if sum.carry != 0 || sum.count != totalCount || sum.bytes != totalBytes {
 		return 0, slots[:start], fmt.Errorf("%w: tiers %d objects / %d bytes, totals %d / %d",
@@ -240,30 +262,11 @@ func (p *TierStatsPlan) Add(counts, bytes *[tiers.NumTiers]uint64, old *tiers.St
 // overflowed.
 type tierSum struct{ count, bytes, carry uint64 }
 
-// addHalf adds the stats of the tiers from base on to sum and to slots,
-// and returns their mask.
-//
-//nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
-func (p *TierStatsPlan) addHalf(base tiers.ID, counts, bytes *[tiers.NumTiers]uint64, sum *tierSum, slots []uint64) (uint64, []uint64, error) {
-	var mask uint64
-	for id := range tiers.NumTiers {
-		c, b := counts[id], bytes[id]
-		if c == 0 && b == 0 {
-			continue
-		}
-		slot := p.slotByTier[base+id]
-		if slot < 0 {
-			return 0, slots, fmt.Errorf("%w: tier %d", ErrUndeclaredTierData, base+id)
-		}
-		mask |= 1 << slot
-		slots = append(slots, c, b)
-		var cc, cb uint64
-		sum.count, cc = bits.Add64(sum.count, c, 0)
-		sum.bytes, cb = bits.Add64(sum.bytes, b, 0)
-		sum.carry |= cc | cb
-	}
-
-	return mask, slots, nil
+func (s *tierSum) add(count, bytes uint64) {
+	var cc, cb uint64
+	s.count, cc = bits.Add64(s.count, count, 0)
+	s.bytes, cb = bits.Add64(s.bytes, bytes, 0)
+	s.carry |= cc | cb
 }
 
 // choose returns the layout whose files and core tier fields together

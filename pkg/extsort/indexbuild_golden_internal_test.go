@@ -45,7 +45,7 @@ func goldenTierRows(ids []tiers.ID, p float64, seed uint64) []*PrefixRow {
 				c = 0
 				b++
 			}
-			addTierStats(row, id, c, b)
+			row.AddTier(id, c, b)
 		}
 
 		return row

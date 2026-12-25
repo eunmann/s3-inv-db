@@ -21,17 +21,10 @@ func flatTierRows(n int, tiersOf func(i int) []tiers.ID) []*PrefixRow {
 	for i := range n {
 		row := &PrefixRow{Prefix: fmt.Sprintf("p%06d/", i), Depth: 1}
 		for _, id := range tiersOf(i) {
-			row.TierCounts[id], row.TierBytes[id] = 1, uint64(i)
-			row.Count++
-			row.TotalBytes += uint64(i)
+			row.AddTier(id, 1, uint64(i))
 		}
 		rows = append(rows, row)
-		rows[0].Count += row.Count
-		rows[0].TotalBytes += row.TotalBytes
-		for id := range row.TierCounts {
-			rows[0].TierCounts[id] += row.TierCounts[id]
-			rows[0].TierBytes[id] += row.TierBytes[id]
-		}
+		rows[0].Merge(row)
 	}
 
 	return rows
@@ -45,9 +38,7 @@ func deepTierRows(depth int, present []tiers.ID) []*PrefixRow {
 	for i, p := range prefixes {
 		row := &PrefixRow{Prefix: p, Depth: uint16(strings.Count(p, "/"))}
 		for _, id := range present {
-			row.TierCounts[id], row.TierBytes[id] = uint64(1+i%3), uint64(i)
-			row.Count += row.TierCounts[id]
-			row.TotalBytes += row.TierBytes[id]
+			row.AddTier(id, uint64(1+i%3), uint64(i))
 		}
 		rows = append(rows, row)
 	}

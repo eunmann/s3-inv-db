@@ -15,7 +15,7 @@ import (
 //
 // Header (32 bytes):
 //   Magic:            4 bytes  (0x45585453 = "EXTS")
-//   Version:          4 bytes  (2)
+//   Version:          4 bytes  (4)
 //   Flags:            4 bytes  (bit 0: compressed, bits 1-3: compression type)
 //   Count:            8 bytes  (number of PrefixRows)
 //   UncompressedSize: 8 bytes  (total uncompressed data size, for buffer hints)
@@ -23,15 +23,15 @@ import (
 //
 // Body: zstd compressed stream of records in sorted order, each in the
 // varint layout encodeRunRecord writes (types.go): the prefix front-coded
-// against the previous record's, the depth, and a count and byte total
-// for each tier present only.
+// against the previous record's, the depth, and the counts and bytes of
+// each storage class present only.
 //
 // Compression types:
 //   1: Zstd (only supported type)
 
 const (
 	runFileMagic             = 0x45585453 // "EXTS"
-	compressedRunFileVersion = 3
+	compressedRunFileVersion = 4
 	compressedRunFileHeader  = 32
 
 	// Compression type flag (stored in bits 1-3 of flags field).
@@ -126,21 +126,6 @@ func (e *runEncoder) write(row *PrefixRow) error {
 func (e *runEncoder) writeEncoded(shared int, suffix string, row *PrefixRow) error {
 	start := len(e.buf)
 	e.buf = encodeRunRecordShared(e.buf, shared, suffix, row)
-	e.prev = ""
-
-	return e.wrote(start)
-}
-
-// writeNode writes the record of an aggregator node, whose prefix is the
-// previous record's first shared bytes followed by suffix, at depth, with
-// spread by tier (see appendNodeStats). Suffix is copied. A later write
-// front-codes against no prefix, which reads back the same.
-func (e *runEncoder) writeNode(shared int, suffix []byte, depth uint16, spread []tierSpread) error {
-	start := len(e.buf)
-	e.buf = binary.AppendUvarint(e.buf, uint64(shared))
-	e.buf = binary.AppendUvarint(e.buf, uint64(len(suffix)))
-	e.buf = append(e.buf, suffix...)
-	e.buf = appendNodeStats(e.buf, depth, spread)
 	e.prev = ""
 
 	return e.wrote(start)

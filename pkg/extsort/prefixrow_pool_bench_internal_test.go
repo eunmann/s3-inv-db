@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"testing"
-
-	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
 // serializeRunBody returns a binary blob shaped like the body of a run
@@ -21,8 +19,6 @@ func serializeRunBody(n int) []byte {
 			Depth:      3,
 			Count:      uint64(i),
 			TotalBytes: uint64(i * 4096),
-			TierCounts: [MaxTiers]uint64{tiers.Standard: uint64(i)},
-			TierBytes:  [MaxTiers]uint64{tiers.Standard: uint64(i) * 4096},
 		}
 	}
 	var out []byte

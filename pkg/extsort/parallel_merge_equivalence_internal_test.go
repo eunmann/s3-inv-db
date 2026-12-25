@@ -71,7 +71,7 @@ func runEquivalenceTest(t *testing.T, runCount, rowsPerRun, maxFanIn, finalFanIn
 		t.Fatalf("row count mismatch: serial=%d parallel=%d", len(serialOut), len(parallelOut))
 	}
 	for i := range serialOut {
-		if serialOut[i] != parallelOut[i] {
+		if !sameRow(serialOut[i], parallelOut[i]) {
 			t.Fatalf("row %d differs:\nserial   %+v\nparallel %+v", i, serialOut[i], parallelOut[i])
 		}
 	}
@@ -101,7 +101,7 @@ func drainSerial(t *testing.T, paths []string) []PrefixRow {
 		if err != nil {
 			t.Fatalf("serial Next: %v", err)
 		}
-		out = append(out, *row)
+		out = append(out, cloneRow(row))
 	}
 
 	return out

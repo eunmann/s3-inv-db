@@ -65,7 +65,6 @@ func mergeBenchRuns(interleaved bool, k, perRun int) [][]*PrefixRow {
 				key = j*k + r
 			}
 			row := &PrefixRow{Prefix: fmt.Sprintf("bucket/logs/p%04d/k%07d/", key>>8, key), Depth: 4, Count: 1, TotalBytes: 4096}
-			row.TierCounts[0], row.TierBytes[0] = 1, 4096
 			run[j] = row
 		}
 		runs[r] = run

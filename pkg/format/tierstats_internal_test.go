@@ -16,17 +16,23 @@ type tierTestRow struct {
 	counts, bytes [tiers.NumSlots]uint64
 }
 
-// addTo adds the row to plan, without noncurrent stats when it has none.
+// addTo adds the row to plan, by class.
 //
 //nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
 func (r *tierTestRow) addTo(plan *TierStatsPlan, count, bytes uint64, slots []uint64) (uint64, []uint64, error) {
-	var old *tiers.Stats
-	if [tiers.NumTiers]uint64(r.counts[tiers.NumTiers:]) != [tiers.NumTiers]uint64{} ||
-		[tiers.NumTiers]uint64(r.bytes[tiers.NumTiers:]) != [tiers.NumTiers]uint64{} {
-		old = &tiers.Stats{Counts: [tiers.NumTiers]uint64(r.counts[tiers.NumTiers:]), Bytes: [tiers.NumTiers]uint64(r.bytes[tiers.NumTiers:])}
+	var classes []tiers.ClassStats
+	for id := range tiers.NumTiers {
+		old := tiers.Noncurrent(id)
+		c := tiers.ClassStats{
+			Count: r.counts[id] + r.counts[old], Bytes: r.bytes[id] + r.bytes[old],
+			Old: r.counts[old], OldBytes: r.bytes[old], Class: id,
+		}
+		if c.Count|c.Bytes != 0 {
+			classes = append(classes, c)
+		}
 	}
 
-	return plan.Add((*[tiers.NumTiers]uint64)(r.counts[:]), (*[tiers.NumTiers]uint64)(r.bytes[:]), old, count, bytes, slots)
+	return plan.Add(classes, count, bytes, slots)
 }
 
 // versionedTiers has a class with noncurrent versions, one without and

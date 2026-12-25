@@ -192,7 +192,7 @@ func (b *IndexBuilder) startTierPlan() error {
 func (b *IndexBuilder) planRow(e *spoolEntry, slots []uint64) ([]uint64, error) {
 	r, depth := &e.rec, e.depth
 	start := len(slots)
-	mask, slots, err := b.tierPlan.Add(&e.tierCounts, &e.tierBytes, e.old, r.count, r.bytes, slots)
+	mask, slots, err := b.tierPlan.Add(e.classes, r.count, r.bytes, slots)
 	if err != nil {
 		return slots, fmt.Errorf("prefix segment %q at depth %d: tier stats: %w", e.name, depth, err)
 	}
@@ -353,7 +353,7 @@ func (b *IndexBuilder) Add(row *PrefixRow) error {
 	e.keyHash, e.fp = b.mphfBuilder.KeyHashes(row.Prefix)
 	e.local = b.levelRows[depth]
 	e.name = append(e.name[:0], name...)
-	e.tierCounts, e.tierBytes, e.old = row.TierCounts, row.TierBytes, row.Old
+	b.spool.setClasses(e, row)
 	if err := b.spool.commit(); err != nil {
 		return err
 	}

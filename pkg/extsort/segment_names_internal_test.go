@@ -8,7 +8,6 @@ import (
 
 	"github.com/eunmann/s3-inv-db/internal/benchutil"
 	"github.com/eunmann/s3-inv-db/pkg/format"
-	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
 // dirPrefixes is the root and every directory prefix of keys, in key
@@ -73,7 +72,6 @@ func buildPrefixes(t *testing.T, prefixes []string, budget int64) string {
 	}
 	for _, p := range prefixes {
 		row := &PrefixRow{Prefix: p, Depth: uint16(strings.Count(p, "/")), Count: 1, TotalBytes: 1}
-		row.TierCounts[tiers.Standard], row.TierBytes[tiers.Standard] = 1, 1
 		if err := b.Add(row); err != nil {
 			t.Fatal(err)
 		}

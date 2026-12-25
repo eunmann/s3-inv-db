@@ -549,7 +549,8 @@ func TestEncodeParquet_ReaderMatchesCSVReader(t *testing.T) {
 func TestEncodeVersionedParquet_ReaderMatchesCSVReader(t *testing.T) {
 	objects := parquetObjects()
 	csvReader, err := s3inventory.NewCSVReader(strings.NewReader(uncompressed(t, seeder.EncodeVersionedCSVGz, 7, objects)), s3inventory.CSVReaderConfig{
-		KeyCol: s3inventory.ColumnAt(1), VersionIDCol: s3inventory.ColumnAt(2), IsLatestCol: s3inventory.ColumnAt(3),
+		NumCols: 10,
+		KeyCol:  s3inventory.ColumnAt(1), VersionIDCol: s3inventory.ColumnAt(2), IsLatestCol: s3inventory.ColumnAt(3),
 		DeleteMarkerCol: s3inventory.ColumnAt(4), SizeCol: s3inventory.ColumnAt(5),
 		StorageCol: s3inventory.ColumnAt(8), AccessTierCol: s3inventory.ColumnAt(9),
 	})

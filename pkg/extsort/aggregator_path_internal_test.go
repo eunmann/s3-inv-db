@@ -28,7 +28,7 @@ func referenceAggregateTiers(keys []string, maxDepth int, tierOf func(i int) tie
 	add := func(prefix string, depth uint16, size uint64, tier tiers.ID) {
 		r := out[prefix]
 		r.Prefix, r.Depth = prefix, depth
-		r.add(size, tier)
+		r.AddTier(tier, 1, size)
 		out[prefix] = r
 	}
 	for i, k := range keys {
@@ -102,7 +102,7 @@ func mergeRows(acc map[string]PrefixRow, rows []*PrefixRow) {
 	for _, r := range rows {
 		cur, ok := acc[r.Prefix]
 		if !ok {
-			acc[r.Prefix] = *r
+			acc[r.Prefix] = cloneRow(r)
 
 			continue
 		}

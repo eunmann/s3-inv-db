@@ -69,6 +69,8 @@ type Aggregator struct {
 	spreadsUsed int
 	// spread is nodeSpread's scratch.
 	spread []tierSpread
+	// row is encodeNode's scratch.
+	row PrefixRow
 	// root is the main tree's root node, or noNode.
 	root     uint32
 	maxDepth int
@@ -292,6 +294,22 @@ func (a *Aggregator) nodeSpread(n *aggNode) []tierSpread {
 	a.spread = out
 
 	return out
+}
+
+// nodeRow sets row to n's depth and statistics, without its prefix.
+func (a *Aggregator) nodeRow(n *aggNode, row *PrefixRow) {
+	*row = PrefixRow{Depth: n.depth, Classes: row.Classes[:0]}
+	for i, e := range a.nodeSpread(n) {
+		c := tiers.ClassStats{Count: e.count, Bytes: e.bytes, Class: e.tier.Class()}
+		if e.tier.IsNoncurrent() {
+			c.Old, c.OldBytes = c.Count, c.Bytes
+		}
+		one := PrefixRow{Count: c.Count, TotalBytes: c.Bytes, Old: c.Old, OldBytes: c.OldBytes, Class: c.Class}
+		if i == 0 {
+			row.Class = c.Class
+		}
+		row.Merge(&one)
+	}
 }
 
 // mergeNode adds src's objects to dst.
@@ -652,7 +670,8 @@ func (a *Aggregator) Drain() []*PrefixRow {
 	}
 	rows := make([]PrefixRow, 0, a.PrefixCount())
 	if _, err := a.mergeRuns(func(r *PrefixRow) error {
-		rows = append(rows, *r)
+		rows = append(rows, PrefixRow{})
+		rows[len(rows)-1].copyFrom(r)
 
 		return nil
 	}); err != nil {
@@ -715,8 +734,10 @@ func (a *Aggregator) writeRun(e *runEncoder) (int, error) {
 func (a *Aggregator) encodeNode(e *runEncoder, i uint32) error {
 	n := a.node(i)
 	shared := a.prefix.next(n.depth, a.segment(n))
+	suffix := a.prefix.cur[shared:]
+	a.nodeRow(n, &a.row)
 
-	return e.writeNode(shared, a.prefix.cur[shared:], n.depth, a.nodeSpread(n))
+	return e.writeEncoded(shared, unsafe.String(unsafe.SliceData(suffix), len(suffix)), &a.row)
 }
 
 // mergeRuns merges the runs into rows, adding up a prefix in several,
@@ -989,18 +1010,8 @@ func (c *aggCursor) readNext(row *PrefixRow) (int, error) {
 		copy(p, c.prefix.cur)
 		prefix = unsafe.String(unsafe.SliceData(p), k)
 	}
-	*row = PrefixRow{Prefix: prefix, Count: n.count, TotalBytes: n.bytes, Depth: n.depth}
-	for _, e := range c.a.nodeSpread(n) {
-		if !e.tier.IsNoncurrent() {
-			row.TierCounts[e.tier], row.TierBytes[e.tier] = e.count, e.bytes
-
-			continue
-		}
-		if row.Old == nil {
-			row.Old = c.arena.stats()
-		}
-		row.Old.Counts[e.tier.Class()], row.Old.Bytes[e.tier.Class()] = e.count, e.bytes
-	}
+	c.a.nodeRow(n, row)
+	row.Prefix = prefix
 	c.read++
 
 	return shared, nil

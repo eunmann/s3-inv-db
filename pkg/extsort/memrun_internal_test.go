@@ -197,7 +197,7 @@ func TestParallelMerge_MemoryRunsJoinFinalMerge(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got = append(got, *row)
+				got = append(got, cloneRow(row))
 			}
 			for i, run := range mem {
 				if run.chunks != nil {

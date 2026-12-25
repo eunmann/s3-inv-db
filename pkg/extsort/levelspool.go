@@ -84,10 +84,12 @@ const (
 	spoolBatches   = 6
 )
 
-// spoolBatch is a batch of rows and the tier slots plan gave them.
+// spoolBatch is a batch of rows, their classes and the tier slots plan
+// gave them.
 type spoolBatch struct {
-	rows  []spoolEntry
-	tiers []uint64
+	rows    []spoolEntry
+	classes []tiers.ClassStats
+	tiers   []uint64
 	// pending counts the stages after plan still using the batch; the
 	// last to finish frees it.
 	pending atomic.Int32
@@ -104,11 +106,9 @@ type spoolEntry struct {
 	// name is the last segment, without its slash (empty for the root),
 	// for the plan to intern into rec.segID.
 	name []byte
-	// tierCounts and tierBytes are the row's tier stats by tier ID, for
-	// the plan to turn into rec's tier slots.
-	tierCounts, tierBytes [tiers.NumTiers]uint64
-	// old is the row's Old.
-	old *tiers.Stats
+	// classes is what the row holds in each class, for the plan to turn
+	// into rec's tier slots.
+	classes []tiers.ClassStats
 }
 
 // errSpoolStopped is returned by commit once the spool was finished.
@@ -140,12 +140,19 @@ func (s *levelSpool) next() *spoolEntry {
 	return &s.batch.rows[len(s.batch.rows)-1]
 }
 
+// setClasses gives e, the entry next returned, row's classes.
+func (s *levelSpool) setClasses(e *spoolEntry, row *PrefixRow) {
+	start := len(s.batch.classes)
+	s.batch.classes = row.appendClasses(s.batch.classes)
+	e.classes = s.batch.classes[start:]
+}
+
 // commit hands the entry next returned to the stages, sending the
 // batch once full. It returns the stages' first error once one has
 // failed, a few batches after the row it failed on.
 func (s *levelSpool) commit() error {
 	if s.stopped {
-		s.batch.rows = s.batch.rows[:0]
+		s.batch.rows, s.batch.classes = s.batch.rows[:0], s.batch.classes[:0]
 		if s.err != nil {
 			return s.err
 		}
@@ -160,7 +167,7 @@ func (s *levelSpool) commit() error {
 	}
 	s.full <- s.batch
 	s.batch = <-s.free
-	s.batch.rows = s.batch.rows[:0]
+	s.batch.rows, s.batch.classes = s.batch.rows[:0], s.batch.classes[:0]
 
 	return nil
 }

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/pkg/extsort"
-	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
 // makePrefixRows returns N rows with realistic tier sparsity — only
@@ -22,8 +21,6 @@ func makePrefixRows(n int) []*extsort.PrefixRow {
 			Count:      uint64(i + 1),
 			TotalBytes: uint64((i + 1) * 4096),
 		}
-		r.TierCounts[tiers.Standard] = uint64(i + 1)
-		r.TierBytes[tiers.Standard] = uint64((i + 1) * 4096)
 		rows[i] = r
 	}
 
