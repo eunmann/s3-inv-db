@@ -299,24 +299,9 @@ func cursorRows(t *testing.T, agg *Aggregator) []*PrefixRow {
 	return rows
 }
 
-// TestAggregatorEstimateAfterEveryRow: the estimate counts the blocks the
-// objects on the path still call for.
-func TestAggregatorEstimateAfterEveryRow(t *testing.T) {
-	keys := pathTestKeys(rand.New(rand.NewPCG(5, 4)), 200)
-	agg := NewAggregator(0, 0)
-	for i, k := range keys {
-		agg.AddObject(k, 1, tiers.ID(i%int(tiers.NumSlots)))
-		estimate := agg.EstimatedMemoryUsage()
-		checkAggregatorAccounting(t, agg)
-		if settled := agg.EstimatedMemoryUsage(); estimate != settled {
-			t.Fatalf("after row %d: estimate %d, %d once settled", i, estimate, settled)
-		}
-	}
-}
-
 // TestAggregatorSpillAfterEveryRow: a spill after any row, however it
-// reads the nodes and whatever the path still holds, gives a direct
-// count of the rows so far, and the rest of the rows one of theirs.
+// reads the nodes, gives a direct count of the rows so far, and the rest
+// of the rows one of theirs.
 func TestAggregatorSpillAfterEveryRow(t *testing.T) {
 	// A key and its older versions follow one another.
 	distinct := pathTestKeys(rand.New(rand.NewPCG(21, 4)), 12)

@@ -32,11 +32,9 @@ flowchart LR
    StorageClass column gets an index without tier data, so no classes
    or costs are shown for it. With an `IsLatest` column, noncurrent
    versions are counted in their class and apart. A value AWS does not document fails the build, naming it, the file and the key.
-2. **Aggregate.** Each object counts in every ancestor prefix: for
-   `data/2024/01/f.csv`, in `""`, `data/`, `data/2024/` and
-   `data/2024/01/`. It is added to the deepest, whose sum goes to its
-   parent in one step when the keys leave it. `--max-depth` limits how
-   deep this goes. A prefix
+2. **Aggregate.** Each object is added to every ancestor prefix: for
+   `data/2024/01/f.csv`, to `""`, `data/`, `data/2024/` and
+   `data/2024/01/`. `--max-depth` limits how deep this goes. A prefix
    costs a worker about 80 bytes with realistic keys: a 32-byte node
    holding its totals and its one tier, its last segment, its
    hash-table slot and the spill's scratch, plus, for the 5% of
@@ -72,8 +70,8 @@ output, never in `/tmp` (which may be RAM). It holds at most two
 downloaded Parquet files per worker (CSV files never touch it), the
 run files (deleted as merged, the
 last ones before the index finalizes), the
-level spool (~15 B per prefix, ~22 B with noncurrent versions) and the hash builder's spill files (24 B
-per prefix, each deleted once its partition is built). Every scratch
+level spool (~15 B per prefix, ~22 B with noncurrent versions) and the
+hash builder's spill files (24 B per prefix, each deleted once its partition is built). Every scratch
 file is written in sequence and read in long sequential runs (the level
 spool by every core at once, 16Ki rows a run), so a build whose scratch
 doesn't fit in memory streams from disk instead of faulting page by

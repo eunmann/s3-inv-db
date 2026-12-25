@@ -102,11 +102,6 @@ func TestAggregatorFullLeavesRoomForAKey(t *testing.T) {
 	if keyBytes := maxKey * (nodeKeyHeader + 1); arenaChunkLimit+keyBytes/segmentArenaChunk+1 >= maxArenaChunks {
 		t.Errorf("Full at %d chunks leaves no room for a key's %d bytes", arenaChunkLimit, keyBytes)
 	}
-	// Settling a path as deep as a key allows grows each node's block to
-	// one of every class: five blocks, each after skipping a slab's end.
-	if entries := (maxKey + 1) * 5 * 2 * int(tiers.NumTiers); blockLimit+entries >= math.MaxUint32 {
-		t.Errorf("Full at %d block entries leaves no room for a path's %d", blockLimit, entries)
-	}
 	agg := NewAggregator(0, 0)
 	if agg.Full() {
 		t.Fatal("a new aggregator is full")
