@@ -1,6 +1,7 @@
 package benchutil_test
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -17,6 +18,22 @@ func TestGenerator_SeededOutputIsDeterministic(t *testing.T) {
 		if a[i] != b[i] {
 			t.Fatalf("object %d differs between runs with the same seed: %+v vs %+v", i, a[i], b[i])
 		}
+	}
+}
+
+func TestGenerator_HashDirsNamesEachDirectoryByAHash(t *testing.T) {
+	const n = 20_000
+	key := regexp.MustCompile(`^blobs/sha256/([0-9a-f]{2})/([0-9a-f]{64})/data$`)
+	dirs := make(map[string]struct{}, n)
+	for _, o := range benchutil.NewGenerator(benchutil.S3HashDirsConfig(n)).Generate() {
+		m := key.FindStringSubmatch(o.Key)
+		if len(m) != 3 || m[1] != m[2][:2] {
+			t.Fatalf("key %q is not blobs/sha256/<ab>/<sha256>/data", o.Key)
+		}
+		dirs[m[2]] = struct{}{}
+	}
+	if len(dirs) != n {
+		t.Errorf("%d objects share %d directories, want one each", n, len(dirs))
 	}
 }
 

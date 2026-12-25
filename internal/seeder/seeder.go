@@ -343,6 +343,8 @@ func getGeneratorConfig(preset string, numObjects int) benchutil.GeneratorConfig
 		return benchutil.S3DeepPyramidConfig(numObjects)
 	case "unique_dirs", "unique-dirs":
 		return benchutil.S3UniqueDirsConfig(numObjects)
+	case "hash_dirs", "hash-dirs":
+		return benchutil.S3HashDirsConfig(numObjects)
 	default:
 		return benchutil.S3RealisticConfig(numObjects)
 	}
