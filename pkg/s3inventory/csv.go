@@ -101,11 +101,11 @@ func (a Anomalies) String() string {
 // record on one line with every field plain or quoted, and keys are URL
 // encoded, so no field holds a quote, comma or newline: such lines are
 // split in place, the fields viewing the line, and only the fields up to
-// the last configured column are kept; the rest are counted. The first line that is not of
-// that shape (an escaped or stray quote, a quoted field running over
-// the line end, a line longer than the buffer) hands that line and
-// everything after it to encoding/csv, configured as before, so the
-// records are what encoding/csv alone would return.
+// the last configured column are kept; the rest are counted. The first
+// line that is not of that shape (an escaped or stray quote, a quoted
+// field running over the line end, a line longer than the buffer) hands
+// that line and everything after it to encoding/csv, configured as
+// before, so the records are what encoding/csv alone would return.
 type CSVReader struct {
 	lines           *bufio.Reader // nil once encoding/csv took over
 	fields          []string
@@ -369,7 +369,7 @@ func (r *CSVReader) record() ([]string, error) {
 
 // endOfInput follows the input encoding/csv reads as a line of its own:
 // it is a record unless the input ends inside a quoted field, which then
-// takes it in. Encoding/csv itself reads such a field as complete.
+// takes it in. The csv package itself reads such a field as complete.
 const endOfInput = "\x00end of input\x00"
 
 // fallbackRecord is record once encoding/csv took over.

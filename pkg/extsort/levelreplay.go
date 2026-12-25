@@ -273,9 +273,10 @@ func (w *replayWorker) write(starts []uint64, row uint64, depth int, r *spoolRec
 }
 
 // chunkReplay is one parallel replay: the chunks, the spool the workers
-// read them from, and the hand-off from the workers to the merge. Results and done have a slot per chunk in flight, chunk i
-// using slot i%len(results); tokens holds one per free slot, so a
-// worker takes chunk i only once chunk i-len(results) is merged.
+// read them from, and the hand-off from the workers to the merge.
+// Results and done have a slot per chunk in flight, chunk i using slot
+// i%len(results); tokens holds one per free slot, so a worker takes
+// chunk i only once chunk i-len(results) is merged.
 type chunkReplay struct {
 	levels  *levelRanges
 	starts  []uint64
