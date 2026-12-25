@@ -235,8 +235,9 @@ case for the build's in-order paths. `shape=realistic/format=parquet`
 is the realistic objects as Snappy-compressed Parquet in AWS's column
 layout (raw keys, the same ETags and dates; about 66 MiB for 1M), so
 a build from each format can be compared on the same objects.
-`shape=realistic/versions=all` lists each of those objects twice, the
-latest version and an older one, so every prefix holds both.
+`versions=all` (realistic and unique_dirs, CSV and Parquet) lists each
+object twice, the latest version and an older one, so every prefix
+holds both.
 Unique_dirs (`uploads/<user>/<uuid>/<file>`, a directory per object)
 is outside the gate; it sizes scratch and index disk for prefix-heavy
 inventories (docs/operations.md). An A/B across a seeder change
@@ -260,7 +261,8 @@ Scale (`bench/suite/scale.txt`, `make bench-scale BASE=<ref>`,
 `SCALE_ROUNDS=4` by default, `S3INV_LONG_BENCH=1` set for you):
 
 - `internal/loader` `BenchmarkPipeline` at 10M objects (realistic,
-  realistic_sorted, and realistic from Parquet).
+  realistic_sorted, realistic from Parquet, and realistic and unique_dirs
+  with `versions=all` from CSV and Parquet).
 - `pkg/format` `BenchmarkMPHFBuild` at 5M prefixes.
 - `pkg/indexread` `BenchmarkBrowse_Matrix` warm, over a 10M-object index.
 

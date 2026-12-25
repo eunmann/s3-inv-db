@@ -63,7 +63,7 @@ type Config struct {
 	SortedKeys bool
 	// OldVersions has UploadMultiChunkInventory list every version: each
 	// object of the preset once more as an older version. Objects counts
-	// both. CSV only.
+	// both.
 	OldVersions bool
 	// Format is the S3 target's data file format; empty is FormatCSV.
 	Format Format

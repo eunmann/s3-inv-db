@@ -98,15 +98,22 @@ func BenchmarkPipeline(b *testing.B) {
 			})
 		}
 	}
-	for _, n := range parquetPipelineSizes() {
-		b.Run(fmt.Sprintf("shape=realistic/format=parquet/n=%d", n), func(b *testing.B) {
-			runPipelineBenchWith(b, pipelineBench{preset: "realistic", numObjects: n, format: seeder.FormatParquet})
-		})
+	for _, shape := range []string{"realistic", "unique_dirs"} {
+		for _, n := range parquetPipelineSizes() {
+			b.Run(fmt.Sprintf("shape=%s/format=parquet/n=%d", shape, n), func(b *testing.B) {
+				runPipelineBenchWith(b, pipelineBench{preset: shape, numObjects: n, format: seeder.FormatParquet})
+			})
+		}
 	}
 	for _, shape := range []string{"realistic", "unique_dirs"} {
 		for _, n := range pipelineSizes() {
 			b.Run(fmt.Sprintf("shape=%s/versions=all/n=%d", shape, n), func(b *testing.B) {
 				runPipelineBenchWith(b, pipelineBench{preset: shape + "_versions", numObjects: n})
+			})
+		}
+		for _, n := range parquetPipelineSizes() {
+			b.Run(fmt.Sprintf("shape=%s/versions=all/format=parquet/n=%d", shape, n), func(b *testing.B) {
+				runPipelineBenchWith(b, pipelineBench{preset: shape + "_versions", numObjects: n, format: seeder.FormatParquet})
 			})
 		}
 	}

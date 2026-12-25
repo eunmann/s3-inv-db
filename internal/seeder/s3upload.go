@@ -216,10 +216,7 @@ func writeMultiChunkInventory(ctx context.Context, put putFunc, cfg Config, s3cf
 		return InventoryInfo{}, err
 	}
 	if cfg.OldVersions {
-		if enc.fileSchema != csvFileSchema {
-			return InventoryInfo{}, fmt.Errorf("%w: old versions need %q", errUnknownFormat, FormatCSV)
-		}
-		enc.fileSchema, enc.encode = versionedCSVSchema, encodeVersionedCSVGz
+		enc.fileSchema, enc.encode = enc.versionedSchema, enc.encodeVersioned
 	}
 	if numChunks < 1 {
 		numChunks = 1
@@ -233,9 +230,9 @@ func writeMultiChunkInventory(ctx context.Context, put putFunc, cfg Config, s3cf
 	genCfg := getGeneratorConfig(cfg.Preset, cfg.Objects)
 	genCfg.Seed = seed
 	gen := benchutil.NewGenerator(genCfg)
-	versionsPerObject := 1
+	versions := 1
 	if cfg.OldVersions {
-		versionsPerObject = 2
+		versions = versionsPerObject
 	}
 
 	stamp := runStamp.UTC().Format("2006-01-02T15-04Z")
@@ -244,7 +241,7 @@ func writeMultiChunkInventory(ctx context.Context, put putFunc, cfg Config, s3cf
 
 	var sorted []benchutil.FakeObject
 	if cfg.SortedKeys {
-		sorted = make([]benchutil.FakeObject, cfg.Objects/versionsPerObject)
+		sorted = make([]benchutil.FakeObject, cfg.Objects/versions)
 		for i := range sorted {
 			sorted[i] = gen.Next()
 		}
@@ -262,7 +259,7 @@ func writeMultiChunkInventory(ctx context.Context, put putFunc, cfg Config, s3cf
 			thisChunkSize++
 		}
 		chunkBuf = chunkBuf[:0]
-		for range thisChunkSize / versionsPerObject {
+		for range thisChunkSize / versions {
 			if sorted != nil {
 				chunkBuf = append(chunkBuf, sorted[0])
 				sorted = sorted[1:]
@@ -333,12 +330,19 @@ var (
 // dataFileEncoding is how one Format's data files are encoded, named
 // and declared in the manifest.
 type dataFileEncoding struct {
-	encode      func(srcBucket string, seed int64, objects []benchutil.FakeObject) (dataPayload, error)
+	encode      encodeFunc
 	ext         string
 	contentType string
 	fileFormat  string
 	fileSchema  string
+	// encodeVersioned and versionedSchema are encode and fileSchema for
+	// an inventory that lists every version.
+	encodeVersioned encodeFunc
+	versionedSchema string
 }
+
+// encodeFunc encodes objects as one data file.
+type encodeFunc func(srcBucket string, seed int64, objects []benchutil.FakeObject) (dataPayload, error)
 
 // encodingFor returns f's data file encoding; an empty f is FormatCSV.
 func encodingFor(f Format) (dataFileEncoding, error) {
@@ -350,6 +354,9 @@ func encodingFor(f Format) (dataFileEncoding, error) {
 			contentType: "application/gzip",
 			fileFormat:  "CSV",
 			fileSchema:  csvFileSchema,
+
+			encodeVersioned: encodeVersionedCSVGz,
+			versionedSchema: versionedCSVSchema,
 		}, nil
 	case FormatParquet:
 		return dataFileEncoding{
@@ -358,6 +365,9 @@ func encodingFor(f Format) (dataFileEncoding, error) {
 			contentType: "application/octet-stream",
 			fileFormat:  "Parquet",
 			fileSchema:  parquetFileSchema,
+
+			encodeVersioned: encodeVersionedParquet,
+			versionedSchema: versionedParquetSchema,
 		}, nil
 	default:
 		return dataFileEncoding{}, fmt.Errorf("%w: %q (want %q or %q)", errUnknownFormat, f, FormatCSV, FormatParquet)
@@ -395,13 +405,28 @@ func encodeCSVGz(srcBucket string, seed int64, objects []benchutil.FakeObject) (
 	})
 }
 
+// objectVersion returns the object's version-th latest version: the
+// object itself, or an older one of another size.
+func objectVersion(seed int64, o benchutil.FakeObject, version int) (benchutil.FakeObject, objectColumns) {
+	if version > 0 {
+		h := objectMetadata(seed+int64(version), o.Key, 0)
+		o.Size = o.Size/2 + uint64(h.LastModified.Unix())%(o.Size+1)
+	}
+
+	return o, objectMetadata(seed+int64(version), o.Key, o.Size)
+}
+
+// versionsPerObject is the versions a versioned inventory lists of each
+// object.
+const versionsPerObject = 2
+
 // encodeVersionedCSVGz writes each object as its latest version and an
-// older one of the same size and class, matching versionedCSVSchema.
+// older one of the same class, matching versionedCSVSchema.
 func encodeVersionedCSVGz(srcBucket string, seed int64, objects []benchutil.FakeObject) (dataPayload, error) {
 	return encodeCSVRows(objects, func(rows *bytes.Buffer, o benchutil.FakeObject, cols S3InventoryColumns) {
-		for i, latest := range []string{"true", "false"} {
-			meta := objectMetadata(seed+int64(i), o.Key, o.Size)
-			appendQuotedRow(rows, srcBucket, csvKey(o.Key), meta.ETag, latest, "false", strconv.FormatUint(o.Size, 10),
+		for version := range versionsPerObject {
+			v, meta := objectVersion(seed, o, version)
+			appendQuotedRow(rows, srcBucket, csvKey(o.Key), meta.ETag, strconv.FormatBool(version == 0), "false", strconv.FormatUint(v.Size, 10),
 				meta.LastModified.Format(lastModifiedLayout), meta.ETag, cols.StorageClass, cols.AccessTier)
 		}
 	})
@@ -464,6 +489,27 @@ type parquetRecord struct {
 	AccessTier       string `parquet:"intelligent_tiering_access_tier,optional,dict"`
 }
 
+// versionedParquetSchema is parquetFileSchema with the columns of an
+// inventory that lists every version.
+const versionedParquetSchema = "message s3.inventory { required binary bucket (UTF8); required binary key (UTF8); " +
+	"optional binary version_id (UTF8); optional boolean is_latest; optional boolean is_delete_marker; " +
+	"optional int64 size; optional int64 last_modified_date (TIMESTAMP_MILLIS); optional binary e_tag (UTF8); " +
+	"optional binary storage_class (UTF8); optional binary intelligent_tiering_access_tier (UTF8);}"
+
+// versionedParquetRecord is parquetRecord for versionedParquetSchema.
+type versionedParquetRecord struct {
+	Bucket           string `parquet:"bucket,dict"`
+	Key              string `parquet:"key"`
+	VersionID        string `parquet:"version_id,optional"`
+	IsLatest         *bool  `parquet:"is_latest"`
+	IsDeleteMarker   *bool  `parquet:"is_delete_marker"`
+	Size             *int64 `parquet:"size"`
+	LastModifiedDate *int64 `parquet:"last_modified_date,timestamp(millisecond)"`
+	ETag             string `parquet:"e_tag,optional"`
+	StorageClass     string `parquet:"storage_class,optional,dict"`
+	AccessTier       string `parquet:"intelligent_tiering_access_tier,optional,dict"`
+}
+
 // parquetWriteBatch is how many rows encodeParquet hands the writer
 // at a time.
 const parquetWriteBatch = 1024
@@ -478,8 +524,32 @@ const parquetPageBytes = 1 << 20
 // Tiering object's access tier is null. ETag and LastModifiedDate are
 // the ones encodeCSVGz writes for the same object.
 func encodeParquet(srcBucket string, seed int64, objects []benchutil.FakeObject) (dataPayload, error) {
+	return encodeParquetRows(seed, 1, objects, func(r parquetRecord, _ bool) parquetRecord {
+		r.Bucket = srcBucket
+
+		return r
+	})
+}
+
+// encodeVersionedParquet writes the versions encodeVersionedCSVGz does,
+// matching versionedParquetSchema.
+func encodeVersionedParquet(srcBucket string, seed int64, objects []benchutil.FakeObject) (dataPayload, error) {
+	deleteMarker := false
+
+	return encodeParquetRows(seed, versionsPerObject, objects, func(r parquetRecord, latest bool) versionedParquetRecord {
+		return versionedParquetRecord{
+			Bucket: srcBucket, Key: r.Key, VersionID: r.ETag, IsLatest: &latest, IsDeleteMarker: &deleteMarker,
+			Size: r.Size, LastModifiedDate: r.LastModifiedDate, ETag: r.ETag,
+			StorageClass: r.StorageClass, AccessTier: r.AccessTier,
+		}
+	})
+}
+
+// encodeParquetRows writes versions rows for each object, the latest
+// first, each as record makes it.
+func encodeParquetRows[R any](seed int64, versions int, objects []benchutil.FakeObject, record func(r parquetRecord, latest bool) R) (dataPayload, error) {
 	var out bytes.Buffer
-	w := parquet.NewGenericWriter[parquetRecord](&out,
+	w := parquet.NewGenericWriter[R](&out,
 		parquet.Compression(&parquet.Snappy),
 		// parquet-mr writes v1 data pages; parquet-go defaults to v2.
 		parquet.DataPageVersion(1),
@@ -487,7 +557,7 @@ func encodeParquet(srcBucket string, seed int64, objects []benchutil.FakeObject)
 	)
 	mapping := tiers.NewMapping()
 
-	batch := make([]parquetRecord, 0, parquetWriteBatch)
+	batch := make([]R, 0, parquetWriteBatch)
 	sizes := make([]int64, parquetWriteBatch)
 	times := make([]int64, parquetWriteBatch)
 	flush := func() error {
@@ -503,25 +573,26 @@ func encodeParquet(srcBucket string, seed int64, objects []benchutil.FakeObject)
 		if err != nil {
 			return dataPayload{}, fmt.Errorf("tier columns: %w", err)
 		}
-		if o.Size > math.MaxInt64 {
-			return dataPayload{}, fmt.Errorf("%w: %s is %d bytes", errSizeOverflow, o.Key, o.Size)
-		}
-		meta := objectMetadata(seed, o.Key, o.Size)
-		i := len(batch)
-		sizes[i] = int64(o.Size)
-		times[i] = meta.LastModified.UnixMilli()
-		batch = append(batch, parquetRecord{
-			Bucket:           srcBucket,
-			Key:              o.Key,
-			Size:             &sizes[i],
-			LastModifiedDate: &times[i],
-			ETag:             meta.ETag,
-			StorageClass:     cols.StorageClass,
-			AccessTier:       cols.AccessTier,
-		})
-		if len(batch) == parquetWriteBatch {
-			if err := flush(); err != nil {
-				return dataPayload{}, err
+		for version := range versions {
+			v, meta := objectVersion(seed, o, version)
+			if v.Size > math.MaxInt64 {
+				return dataPayload{}, fmt.Errorf("%w: %s is %d bytes", errSizeOverflow, o.Key, v.Size)
+			}
+			i := len(batch)
+			sizes[i] = int64(v.Size)
+			times[i] = meta.LastModified.UnixMilli()
+			batch = append(batch, record(parquetRecord{
+				Key:              o.Key,
+				Size:             &sizes[i],
+				LastModifiedDate: &times[i],
+				ETag:             meta.ETag,
+				StorageClass:     cols.StorageClass,
+				AccessTier:       cols.AccessTier,
+			}, version == 0))
+			if len(batch) == parquetWriteBatch {
+				if err := flush(); err != nil {
+					return dataPayload{}, err
+				}
 			}
 		}
 	}

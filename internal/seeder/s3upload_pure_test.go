@@ -199,7 +199,7 @@ func uncompressed(t *testing.T, encode func(string, int64, []benchutil.FakeObjec
 }
 
 // Each object is listed as its latest version, then as an older one of
-// the same size and class.
+// the same class and another size.
 func TestEncodeVersionedCSVGz(t *testing.T) {
 	objects := []benchutil.FakeObject{{Key: "a/1", Size: 100, TierID: tiers.Standard}, {Key: "a/2", Size: 250, TierID: tiers.ITFrequent}}
 	rows, err := csv.NewReader(strings.NewReader(uncompressed(t, seeder.EncodeVersionedCSVGz, 7, objects))).ReadAll()
@@ -214,8 +214,8 @@ func TestEncodeVersionedCSVGz(t *testing.T) {
 		if len(latest) != 10 || latest[1] != objects[i/2].Key || latest[3] != "true" || old[3] != "false" || latest[2] == old[2] {
 			t.Errorf("versions %q and %q", latest, old)
 		}
-		if latest[1] != old[1] || !slices.Equal(latest[4:6], old[4:6]) || !slices.Equal(latest[8:], old[8:]) {
-			t.Errorf("the older version differs: %q and %q", latest, old)
+		if latest[1] != old[1] || latest[5] == old[5] || !slices.Equal(latest[8:], old[8:]) {
+			t.Errorf("the older version is %q, the latest %q", old, latest)
 		}
 	}
 }
@@ -369,10 +369,6 @@ func TestFixtureFingerprint_OldVersions(t *testing.T) {
 	cfg.OldVersions = true
 	if versioned, err := seeder.FixtureFingerprint(t.Context(), cfg, 1); err != nil || versioned == plain {
 		t.Errorf("fingerprint with old versions %q, %v; without %q", versioned, err, plain)
-	}
-	cfg.Format = seeder.FormatParquet
-	if _, err := seeder.FixtureFingerprint(t.Context(), cfg, 1); !errors.Is(err, seeder.ErrUnknownFormat) {
-		t.Errorf("old versions in Parquet: %v, want ErrUnknownFormat", err)
 	}
 }
 
@@ -544,6 +540,46 @@ func TestEncodeParquet_ReaderMatchesCSVReader(t *testing.T) {
 	}
 	if _, err := pqReader.Next(); !errors.Is(err, io.EOF) {
 		t.Errorf("parquet reader after the last row: %v, want EOF", err)
+	}
+	if a := pqReader.Anomalies(); a != (s3inventory.Anomalies{}) {
+		t.Errorf("parquet reader anomalies = %+v, want none", a)
+	}
+}
+
+func TestEncodeVersionedParquet_ReaderMatchesCSVReader(t *testing.T) {
+	objects := parquetObjects()
+	csvReader, err := s3inventory.NewCSVReader(strings.NewReader(uncompressed(t, seeder.EncodeVersionedCSVGz, 7, objects)), s3inventory.CSVReaderConfig{
+		KeyCol: s3inventory.ColumnAt(1), VersionIDCol: s3inventory.ColumnAt(2), IsLatestCol: s3inventory.ColumnAt(3),
+		DeleteMarkerCol: s3inventory.ColumnAt(4), SizeCol: s3inventory.ColumnAt(5),
+		StorageCol: s3inventory.ColumnAt(8), AccessTierCol: s3inventory.ColumnAt(9),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := seeder.EncodeVersionedParquet("src-bucket", 7, objects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqReader, err := s3inventory.NewParquetReaderFromReaderAt(bytes.NewReader(payload.Body), payload.Size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pqReader.Close()
+	for i := range 2 * len(objects) {
+		want, csvErr := csvReader.Next()
+		row, pqErr := pqReader.Next()
+		if csvErr != nil || pqErr != nil {
+			t.Fatalf("row %d: csv %v, parquet %v", i, csvErr, pqErr)
+		}
+		if row != want || row.Noncurrent != (i%2 == 1) {
+			t.Errorf("row %d: parquet reader %+v, csv reader %+v", i, row, want)
+		}
+	}
+	if _, err := pqReader.Next(); !errors.Is(err, io.EOF) {
+		t.Errorf("parquet reader after the last row: %v, want EOF", err)
+	}
+	if got, want := pqReader.Columns(), csvReader.Columns(); got != want || !got.IsLatest || !got.AllVersions {
+		t.Errorf("columns: parquet %+v, csv %+v", got, want)
 	}
 	if a := pqReader.Anomalies(); a != (s3inventory.Anomalies{}) {
 		t.Errorf("parquet reader anomalies = %+v, want none", a)
