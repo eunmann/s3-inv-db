@@ -5,13 +5,9 @@
 # for BASE_REF (in a temporary worktree) and for the current working tree
 # ("head"), then runs every suite entry ROUNDS times, alternating which
 # side goes first each round so machine drift lands on both sides
-# equally. benchstat compares the two; the script exits 1 when a
-# statistically significant (p < 0.05) regression exceeds its threshold:
-#
-#   sec/op                       > BENCH_TIME_PCT (default 5)
-#   B/op, allocs/op, disk_B      > BENCH_MEM_PCT  (default 5)
-#   peak_heap_B (sampled, noisy),
-#   retained_heap_B, gc_scan_heap_B > BENCH_HEAP_PCT (default 15)
+# equally. scripts/bench-judge.sh then compares the two, lists every
+# significant slowdown, and makes the script exit 1 when one exceeds its
+# limit.
 #
 # It exits 2 when it cannot compare: bad usage, a build or benchmark
 # failure, a suite entry with no results on a side, or no S3 server.
@@ -53,9 +49,6 @@ done
 shift $((OPTIND - 1))
 [[ $# -eq 1 && -n $suite ]] || usage
 base_ref=$1
-time_pct=${BENCH_TIME_PCT:-5}
-mem_pct=${BENCH_MEM_PCT:-5}
-heap_pct=${BENCH_HEAP_PCT:-15}
 cooldown=${BENCH_COOLDOWN:-0}
 [[ $cooldown =~ ^[0-9]+$ ]] || die "BENCH_COOLDOWN must be whole seconds, got '$cooldown'"
 
@@ -154,25 +147,4 @@ for r in $(seq 1 "$rounds"); do
 	echo "round $r/$rounds done"
 done
 
-benchstat=(go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261009192801-be2c69fb417e)
-(cd "$out" && "${benchstat[@]}" base=base.txt head=head.txt) | tee "$out/report.txt" || die "benchstat failed"
-(cd "$out" && "${benchstat[@]}" -format csv base=base.txt head=head.txt 2>/dev/null) >"$out/report.csv" ||
-	die "benchstat -format csv failed"
-
-# Walk the CSV: a `,<unit>,CI,...` line starts a metric section; data rows
-# carry `<name>,<base>,<ci>,<head>,<ci>,<delta%|~>,p=<p> n=<n>`.
-awk -F, -v tp="$time_pct" -v mp="$mem_pct" -v hp="$heap_pct" '
-	$1 == "" && $3 == "CI" { unit = $2; next }
-	$1 == "" || $1 == "geomean" || $6 == "~" || $6 == "" { next }
-	{
-		delta = $6; sub(/%$/, "", delta); delta += 0
-		split($7, pv, /[= ]/); p = pv[2] + 0
-		limit = (unit == "sec/op") ? tp : (unit ~ /^(peak_heap_B|retained_heap_B|gc_scan_heap_B)$/) ? hp : mp
-		if (unit !~ /^(sec\/op|B\/op|allocs\/op|peak_heap_B|retained_heap_B|gc_scan_heap_B|disk_B)$/) next
-		if (p < 0.05 && delta > limit) {
-			printf "REGRESSION %s %s: %+.2f%% (limit %s%%, p=%s)\n", $1, unit, delta, limit, p
-			bad = 1
-		}
-	}
-	END { exit bad }
-' "$out/report.csv" && echo "bench-ab: no significant regression beyond thresholds"
+scripts/bench-judge.sh "$out"

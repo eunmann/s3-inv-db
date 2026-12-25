@@ -5,8 +5,9 @@ run-name: >-
 
 # A/B benchmark timings on a GitHub runner. Both sides run on the same
 # runner in the same job, interleaved, so the runner's speed cancels out.
-# A regression past the gate's thresholds fails the run; the reports are
-# kept as an artifact either way.
+# A regression past the gate's limits fails the run. Every significant
+# slowdown, whatever its size, is listed in the summary; the reports are
+# kept as an artifact.
 #
 # Dispatched: the dispatched ref against `base`, for any suite. This is how
 # a critical-path change is timed before it merges (bench/README.md).

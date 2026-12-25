@@ -108,6 +108,8 @@ jobs:
         run: make deadcode
       - name: Workflows are valid
         run: make actionlint
+      - name: Slower benchmarks are caught
+        run: make test-scripts
 
   build:
     name: Build

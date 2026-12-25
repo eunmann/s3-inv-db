@@ -20,8 +20,10 @@ The rule for a change there:
 1. **Time it against `main` before merging.** It passes when CPU
    (`cpu_s` on builds), wall time (`sec/op`), peak memory (`peak_heap_B`),
    allocations (`B/op`, `allocs/op`) and index size (`disk_B`) show no
-   slowdown or growth beyond noise. Read every row: the gate ignores
-   `cpu_s` and passes anything under its thresholds.
+   slowdown or growth beyond noise. The run ends with a list of every
+   significant one, however small, under "NEEDS THE USER'S YES". A green
+   run with a list is not a pass: ask about each entry (rule 3), or show
+   it was noise with a second run of more rounds that doesn't list it.
 2. **Cover the shapes it affects:** CSV and Parquet, with and without old
    versions, one and several storage classes. If no suite entry covers
    one, add it (see "The suites").
@@ -70,12 +72,16 @@ every entry of the suite file (`bench/suite/ingest.txt` or
 `bench/suite/query.txt`) `ROUNDS` times, alternating which
 side runs first so machine drift hits both sides equally. Base and head
 always run on the same machine in the same session, so no stored
-baseline can go stale with hardware. `benchstat` compares them, and the
-script fails on a statistically significant (p < 0.05) regression beyond:
+baseline can go stale with hardware.
+[`scripts/bench-judge.sh`](../scripts/bench-judge.sh) compares them with
+`benchstat` and lists every statistically significant (p < 0.05) slowdown
+or growth in the metrics below, at the end of the log and in the run's
+GitHub summary. It fails on one beyond its limit, or growing from zero:
 
 | Metric | Threshold |
 |---|---|
 | `sec/op` | `BENCH_TIME_PCT` (default 5%) |
+| `cpu_s` (pipeline builds) | `BENCH_CPU_PCT` (default 3%) |
 | `B/op`, `allocs/op`, `disk_B` | `BENCH_MEM_PCT` (default 5%) |
 | `peak_heap_B` (sampled, so noisier), `retained_heap_B`, `gc_scan_heap_B` | `BENCH_HEAP_PCT` (default 15%) |
 
@@ -86,7 +92,7 @@ entry and prints the tail of the failing run.
 
 Results land in `bench/ab/<timestamp>/` (gitignored): raw `base.txt` /
 `head.txt`, each side's full output in `base.log` / `head.log`,
-`report.txt` and `report.csv`. Entries tagged `integration` need a local
+`report.txt`, `report.csv` and `slower.txt` (the list). Entries tagged `integration` need a local
 S3 server; the script starts one in Docker unless `AWS_ENDPOINT_URL_S3`
 is already set. The pipeline benchmarks seed each inventory fixture
 (shape, format, size, chunk count) once per server and side, into a `fixture-*`
@@ -118,6 +124,13 @@ for a GitHub runner's noise, dispatch the branch against itself:
 | Gate* (indexread, handlers) | `sec/op` | ±0–3% | |
 | OpenManySegments | `sec/op` | ±5–12% | one `Open` per op; its gate is `retained_heap_B` |
 | everything | `B/op`, `allocs/op`, `disk_B` | ±0–2% | |
+
+`cpu_s` on GitHub runners, from resampling the rounds of one build
+against themselves, 8 a side: at 1M objects the two differ by under 0.6%
+half the time and under 2% in 19 of 20, and pass the 3% limit by chance
+about once in 700 comparisons. At 10M, 19 of 20 are under 3–6%, so give
+the scale suite more rounds before believing a small move there. Any
+metric makes the list by chance about once in 40.
 
 What this means for reading a report:
 
@@ -195,7 +208,8 @@ Ingestion (`bench/suite/ingest.txt`):
   index and removing scratch; names are lowercased, other characters as
   underscores), and `phase_<name>_cores`, the cores the phase kept
   busy: one well under the CPU count is waiting, on a serial goroutine
-  or on S3 or disk I/O, not bound by CPU. Reported, not gated.
+  or on S3 or disk I/O, not bound by CPU. Of these only `peak_heap_B`,
+  `disk_B` and `cpu_s` are gated.
 - `internal/loader` `BenchmarkPipelineSlowS3`: the same build against
   S3 behind a slower link (20 ms to first byte, 8 MiB/s per GET), four
   chunks per worker: the time a build waits on S3.
