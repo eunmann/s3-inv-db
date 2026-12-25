@@ -82,7 +82,10 @@ docker compose -f infra/docker-compose.yml --profile test run --rm test-runner \
 `make help` lists every target. PR Validation
 ([`.github/workflows/pr-validation.yml`](../.github/workflows/pr-validation.yml))
 runs these on every PR; branch protection requires its `Gate` job.
-Each is callable locally:
+`make vuln` runs there only when dependencies or the Go version change,
+and weekly on main
+([`vuln.yml`](../.github/workflows/vuln.yml)); a failed weekly run is a
+new vulnerability to fix. Each is callable locally:
 
 | Target | Checks |
 |---|---|
@@ -97,3 +100,5 @@ Each is callable locally:
 
 CI runs the test suite on the host against a `versitygw` container
 (`go test -race -tags integration ./...`) rather than through compose.
+When something `infra/Dockerfile` builds from changes, it also builds
+the server image, starts it and waits for `/healthz`.
