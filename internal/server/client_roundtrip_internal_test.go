@@ -107,7 +107,7 @@ func TestClientRoundTrip(t *testing.T) {
 			roundTripInventoryReads(t, c)
 			roundTripListings(t, c)
 			roundTripRegisteredLifecycle(t, c, indexOf(t, map[string]uint64{"p/x": 1}))
-			roundTripSettings(t, c)
+			roundTripNoSource(t, c)
 			roundTripJobs(t, srv, c)
 			roundTripErrors(t, c)
 		})
@@ -162,6 +162,23 @@ func roundTripListings(t *testing.T, c *client.Client) {
 		t.Errorf("Browse: %+v, %v", browse, err)
 	}
 
+	beside, err := c.Browse(ctx, client.BrowseQuery{InventoryID: newerRun, Sort: "segment", CompareWith: olderRun})
+	if err != nil || beside.Before == nil || beside.Before.Prefix == nil || beside.Before.Prefix.TotalBytes != 110 ||
+		len(beside.Children) != 2 || beside.Children[0].Before == nil || beside.Children[0].Before.TotalBytes != 100 || beside.Children[1].Before != nil {
+		t.Errorf("Browse beside the older run: %+v, %v", beside, err)
+	}
+
+	space, err := c.Space(ctx, client.SpaceQuery{InventoryID: newerRun})
+	if err != nil || len(space.Parts) != 2 || space.Parts[0].Prefix != "b/" || space.Parts[0].Own.TotalBytes != 200 || space.Total.TotalBytes != 350 || !space.AllDirect {
+		t.Errorf("Space: %+v, %v", space, err)
+	}
+
+	changes, err := c.Changes(ctx, client.ChangesQuery{From: olderRun, To: newerRun, Limit: 1})
+	if err != nil || len(changes.Parts) != 1 || changes.Parts[0].Prefix != "b/" || changes.Parts[0].Status != client.CompareAdded ||
+		changes.From.Stats.TotalBytes != 110 || changes.Rest.To.TotalBytes != 150 {
+		t.Errorf("Changes: %+v, %v", changes, err)
+	}
+
 	cmp, err := c.Compare(ctx, client.CompareQuery{From: olderRun, To: newerRun, Sort: "segment", ShowUnchanged: true})
 	statuses := make([]client.CompareStatus, 0, len(cmp.Children))
 	for i := range cmp.Children {
@@ -190,8 +207,8 @@ func roundTripListings(t *testing.T, c *client.Client) {
 	}
 }
 
-// roundTripRegisteredLifecycle registers an index, loads, pins, unloads
-// and deletes it.
+// roundTripRegisteredLifecycle registers an index, loads, unloads and
+// deletes it.
 func roundTripRegisteredLifecycle(t *testing.T, c *client.Client, dir string) {
 	t.Helper()
 	ctx := t.Context()
@@ -209,14 +226,11 @@ func roundTripRegisteredLifecycle(t *testing.T, c *client.Client, dir string) {
 	if _, err := c.Load(ctx, "plain"); !errors.Is(err, client.ErrConflict) {
 		t.Errorf("Load a loaded inventory: %v, want ErrConflict", err)
 	}
-	if err := c.SetPinned(ctx, "plain", true); err != nil {
-		t.Errorf("SetPinned: %v", err)
-	}
 	if inv, err := c.Inventory(ctx, "plain"); err != nil || !inv.Pinned {
-		t.Errorf("after SetPinned: %+v, %v", inv, err)
+		t.Errorf("a run loaded by hand: %+v, %v; want it pinned", inv, err)
 	}
 	inv, err = c.Unload(ctx, "plain")
-	if err != nil || inv.State != client.StateNotLoaded || inv.UserUnloadedAt.IsZero() {
+	if err != nil || inv.State != client.StateNotLoaded || inv.UserUnloadedAt.IsZero() || inv.Totals == nil || inv.Totals.ObjectCount != 1 {
 		t.Errorf("Unload: %+v, %v", inv, err)
 	}
 	if err := c.Delete(ctx, "plain"); err != nil {
@@ -227,12 +241,8 @@ func roundTripRegisteredLifecycle(t *testing.T, c *client.Client, dir string) {
 	}
 }
 
-func roundTripSettings(t *testing.T, c *client.Client) {
+func roundTripNoSource(t *testing.T, c *client.Client) {
 	t.Helper()
-	off := false
-	if err := c.SetAutoLoad(t.Context(), "src", "inv", client.AutoLoadSettings{AutoLoad: &off, Retention: 3}); err != nil {
-		t.Errorf("SetAutoLoad: %v", err)
-	}
 	if _, err := c.Refresh(t.Context()); !errors.Is(err, client.ErrUnavailable) {
 		t.Errorf("Refresh with no source: %v, want ErrUnavailable", err)
 	}

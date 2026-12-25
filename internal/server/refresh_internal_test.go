@@ -37,7 +37,7 @@ func (emptySource) BuildWith(context.Context, inventory.CacheKey, string, events
 	return "", nil
 }
 
-// TestRefreshIndexes_HTMXReloadsThePage: the inventories page's Refresh
+// TestRefreshIndexes_HTMXReloadsThePage: the overview's Refresh
 // button (an htmx request) gets HX-Refresh so the page reloads with the
 // new listing; API callers get only the JSON answer.
 func TestRefreshIndexes_HTMXReloadsThePage(t *testing.T) {

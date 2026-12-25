@@ -74,20 +74,6 @@ func newDiscoveredHandlers(t *testing.T, disc inventory.Discoverer, ldr inventor
 	return newWiredHandlers(t, mgr, opts...)
 }
 
-// renderRunGroup is one configuration's runs, as live.js refreshes them.
-func renderRunGroup(t *testing.T, h *handlers.Handlers, src, name, query string) string {
-	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/partials/runs/"+src+"/"+name+query, http.NoBody)
-	req = chiCtxWithParams(req, "src", src, "name", name)
-	w := httptest.NewRecorder()
-	h.RunGroupPartial(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("run group %s/%s: status %d: %s", src, name, w.Code, w.Body.String())
-	}
-
-	return w.Body.String()
-}
-
 func waitForJobInState(t *testing.T, store *jobs.Store, invID inventory.ID, state jobs.State) jobs.Job {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -240,24 +226,6 @@ func TestLoadDiscoveredRun_AlreadyLoadedShortCircuits(t *testing.T) {
 	}
 }
 
-// An inventory with no completed run is listed, without a run.
-func TestInventoriesPage_NoCompletedRun(t *testing.T) {
-	h := newDiscoveredHandlers(t,
-		&fakeDiscoverer{listResp: []inventory.Inventory{{SourceBucket: "b", Name: "i"}}, bucket: "dst"},
-		&fakeBuilder{},
-	)
-	w := httptest.NewRecorder()
-	h.InventoriesPage(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/inventories", http.NoBody))
-	doc := parseHTML(t, w.Body.String())
-	group := doc.Find(`[data-run-group="b/i"]`)
-	if !strings.Contains(group.Text(), "No completed run yet") || group.Find("tr").Length() != 0 {
-		t.Errorf("group doesn't just say there is no run: %q", group.Text())
-	}
-	if !strings.Contains(doc.Find("[id^=grp-sum-]").Text(), "0 runs") {
-		t.Error("the placeholder counts as a run")
-	}
-}
-
 func TestUnloadDiscoveredRun_NotFound(t *testing.T) {
 	h := newDiscoveredHandlers(t, &fakeDiscoverer{}, &fakeBuilder{})
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/partials/discovered/b/i/unload", http.NoBody)
@@ -266,40 +234,6 @@ func TestUnloadDiscoveredRun_NotFound(t *testing.T) {
 	h.UnloadDiscoveredRun(w, req)
 	if w.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404 for missing inventory", w.Code)
-	}
-}
-
-// PinDiscoveredRun accepts a 3-segment composite ID via chi URL
-// params (src/id/run) so the template-generated URL maps to a real
-// route. The /api/inventories/{id}/pin route uses a single-segment {id}
-// and would silently 404 for a multi-segment composite ID, so the
-// partial route is the one HTMX templates must call.
-func TestPinDiscoveredRun_NotFound(t *testing.T) {
-	h := newDiscoveredHandlers(t, &fakeDiscoverer{}, &fakeBuilder{})
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
-		"/partials/discovered/b/i/2026-05-13T03-00Z/pin",
-		strings.NewReader("pinned=true"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req = chiCtxWithParams(req, "src", "b", "id", "i", "run", "2026-05-13T03-00Z")
-	w := httptest.NewRecorder()
-	h.PinDiscoveredRun(w, req)
-	if w.Code != http.StatusNotFound {
-		t.Errorf("status = %d, want 404 for missing inventory", w.Code)
-	}
-}
-
-func TestPinDiscoveredRun_BadForm(t *testing.T) {
-	h := newDiscoveredHandlers(t, &fakeDiscoverer{}, &fakeBuilder{})
-	// Send a malformed form body (invalid url-encoded sequence).
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
-		"/partials/discovered/b/i/run/pin",
-		strings.NewReader("%ZZ"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req = chiCtxWithParams(req, "src", "b", "id", "i", "run", "run")
-	w := httptest.NewRecorder()
-	h.PinDiscoveredRun(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400 for malformed form", w.Code)
 	}
 }
 
@@ -362,49 +296,6 @@ func TestListDiscoveredAPI_SuccessReturnsJSON(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), `"b1"`) {
 		t.Errorf("body missing expected source bucket: %s", w.Body.String())
-	}
-}
-
-// TestRunGroupPartial_RendersFromSnapshot: refreshing a group reads the cached
-// discovery snapshot instead of listing S3.
-func TestRunGroupPartial_RendersFromSnapshot(t *testing.T) {
-	const cachedRun = "2026-05-13T03-00Z"
-	fake := &fakeDiscoverer{
-		bucket: "dst",
-		listResp: []inventory.Inventory{{
-			SourceBucket: "b", Name: "i", Run: cachedRun,
-			ManifestKey: "b/i/" + cachedRun + "/manifest.json",
-			FileFormat:  "CSV", FileCount: 3, TotalBytes: 4096,
-		}},
-	}
-	mgr := inventory.NewCatalog(nil)
-	t.Cleanup(func() { _ = mgr.Close() })
-	disc := inventory.NewDiscovery(mgr, inventory.WithBackend(fake, &fakeBuilder{}))
-	if err := disc.Refresh(t.Context()); err != nil {
-		t.Fatalf("Refresh: %v", err)
-	}
-	h, configs := newWiredHandlersWithConfigs(t, mgr, handlers.WithDiscovery(disc), handlers.WithAutoLoad(true))
-	if err := configs.Upsert(t.Context(), inventory.Config{Source: "b", Name: "i", AutoLoad: true, RetentionCount: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.Register(t.Context(), inventory.ID("b/i/"+cachedRun), "row", "s3://dst/b/i/"+cachedRun+"/manifest.json"); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	if err := mgr.RecordAutoLoadFailure(t.Context(), inventory.ID("b/i/"+cachedRun), "boom", time.Now(), time.Time{}); err != nil {
-		t.Fatalf("RecordAutoLoadFailure: %v", err)
-	}
-
-	for range 5 {
-		body := renderRunGroup(t, h, "b", "i", "")
-		if !strings.Contains(body, ">Latest<") {
-			t.Fatalf("cached row lost its place among the snapshot's runs: %q", body)
-		}
-		if !strings.Contains(body, "Auto-load failed") {
-			t.Fatalf("cached row missing live catalog state: %q", body)
-		}
-	}
-	if finds, lists := fake.findCalls.Load(), fake.listCalls.Load(); finds != 0 || lists != 1 {
-		t.Errorf("%d finds and %d listings, want 0 and 1 (the explicit Refresh)", finds, lists)
 	}
 }
 

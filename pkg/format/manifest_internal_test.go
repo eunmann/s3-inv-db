@@ -31,7 +31,7 @@ func TestWriteAndReadManifest(t *testing.T) {
 	}
 
 	// Write manifest
-	if _, err := WriteManifest(dir, 100, 5, nil, nil); err != nil {
+	if _, err := WriteManifest(dir, 100, 5, nil, nil, nil); err != nil {
 		t.Fatalf("WriteManifest failed: %v", err)
 	}
 
@@ -80,7 +80,7 @@ func TestVerifyManifest(t *testing.T) {
 	}
 
 	// Write manifest
-	if _, err := WriteManifest(dir, 50, 3, nil, nil); err != nil {
+	if _, err := WriteManifest(dir, 50, 3, nil, nil, nil); err != nil {
 		t.Fatalf("WriteManifest failed: %v", err)
 	}
 
@@ -186,7 +186,7 @@ func TestVerifyManifestDetectsFlippedByte(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, CoreStatsFile), data, FilePerm); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WriteManifest(dir, 1, 1, nil, nil); err != nil {
+	if _, err := WriteManifest(dir, 1, 1, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	m, err := ReadManifest(dir)
@@ -236,7 +236,7 @@ func TestVerifyManifestRejectsOtherVersions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, CoreStatsFile), []byte("rows"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WriteManifest(dir, 1, 1, nil, nil); err != nil {
+	if _, err := WriteManifest(dir, 1, 1, nil, nil, nil); err != nil {
 		t.Fatalf("WriteManifest: %v", err)
 	}
 	m, err := ReadManifest(dir)
@@ -272,7 +272,7 @@ func TestWriteManifestRereadsOnlyFilesWithoutChecksums(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reread, err := WriteManifest(dir, 1, 1, sums, nil)
+	reread, err := WriteManifest(dir, 1, 1, nil, sums, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

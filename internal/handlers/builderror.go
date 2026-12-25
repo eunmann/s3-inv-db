@@ -22,8 +22,7 @@ const maxErrorSummaryRunes = 200
 
 // summarizeBuildError turns a build's error chain into a sentence a
 // user can act on. The chain reads outermost wrapper first, so the
-// cause is at its end; the raw text stays in the drawer's technical
-// details.
+// cause is at its end; the raw text stays in the build log.
 func summarizeBuildError(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -51,36 +50,11 @@ func summarizeBuildError(raw string) string {
 	case strings.Contains(raw, budget.KeptRunsReason):
 		return "Not enough room in the index disk budget, and auto-load does not unload another configuration's newest run. Unload a run, or raise --max-index-disk."
 	case containsAny(lower, "disk-budget", "disk budget"):
-		return "Not enough room in the index disk budget. Unload or unpin a run, or raise --max-index-disk."
+		return "Not enough room in the index disk budget. Unload a run, or raise --max-index-disk."
 	case containsAny(lower, "no space left", "enospc"):
 		return "The server ran out of disk space while building the index."
 	case strings.Contains(lower, "checksum"):
 		return "A file failed its checksum check and may be corrupt. Load it again to rebuild it."
-	case strings.Contains(lower, "manifest"):
-		return manifestSummary(raw)
-	}
-
-	return sentence(innermostError(raw))
-}
-
-// summarizePollError turns a discovery poll's error into a sentence. A
-// poll lists runs and reads manifests and builds nothing, so it gets
-// none of a build's advice.
-func summarizePollError(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	lower := strings.ToLower(raw)
-	switch {
-	case containsAny(lower, "nosuchbucket", "nosuchkey", "statuscode: 404"):
-		if uri := s3URIIn(raw); uri != "" {
-			return "Nothing found in S3 at " + uri + ". Check that the inventory's bucket and prefix still exist."
-		}
-
-		return "The inventory's bucket or prefix was not found in S3. Check that it still exists."
-	case isAccessDenied(lower):
-		return accessDeniedSummary(raw)
 	case strings.Contains(lower, "manifest"):
 		return manifestSummary(raw)
 	}

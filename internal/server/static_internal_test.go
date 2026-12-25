@@ -11,6 +11,36 @@ import (
 	"github.com/rs/zerolog"
 )
 
+// TestUnload_NeedsNoSource: a run loaded before the server lost its S3
+// source can still be unloaded.
+func TestUnload_NeedsNoSource(t *testing.T) {
+	srv, err := New(t.Context(), Config{Addr: ":0", Logger: zerolog.Nop(), PriceTable: pricing.DefaultUSEast1Prices(), DB: testDB(t)})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for action, want := range map[string]int{"unload": http.StatusNotFound, "load": http.StatusServiceUnavailable} {
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/partials/discovered/s/i/2026-10-01T00-00Z/"+action, http.NoBody))
+		if w.Code != want {
+			t.Errorf("%s of an unknown run without a source = %d, want %d", action, w.Code, want)
+		}
+	}
+}
+
+// TestRoutes_FontLicenceRevalidates: its plain address, which no page
+// versions, isn't cached for good.
+func TestRoutes_FontLicenceRevalidates(t *testing.T) {
+	srv, err := New(t.Context(), Config{Addr: ":0", Logger: zerolog.Nop(), PriceTable: pricing.DefaultUSEast1Prices(), DB: testDB(t)})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost/static/source-sans-3.txt", http.NoBody))
+	if w.Header().Get("Cache-Control") != "no-cache" || w.Header().Get("ETag") == `W/""` {
+		t.Errorf("Cache-Control %q, ETag %q", w.Header().Get("Cache-Control"), w.Header().Get("ETag"))
+	}
+}
+
 // TestRoutes_ServeVendoredHtmx: the server serves the embedded htmx at
 // the versioned URL the layout links, cached for good.
 func TestRoutes_ServeVendoredHtmx(t *testing.T) {

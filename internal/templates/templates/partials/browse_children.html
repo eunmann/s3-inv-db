@@ -1,0 +1,22 @@
+{{- /* A level's children. Takes a handlers.ChildrenView. */ -}}
+{{template "level_state" .Nav}}
+<section class="p" aria-labelledby="children-title">
+    <div class="h"><h2 id="children-title">Children</h2><span class="s m">{{.Count}}</span>{{template "level_pager" (.Nav.Pager "top")}}</div>
+    {{if or .Rows .DirectURL}}
+    <table class="stack" role="table" aria-labelledby="children-title">
+        <thead role="rowgroup"><tr role="row">
+            {{template "level_th" .Nav.Sort.segment}}
+            {{template "level_th" .Nav.Sort.size}}
+            <th scope="col" role="columnheader">% of size</th>
+            {{if .Since}}{{template "level_th" .Nav.Sort.size_change}}{{end}}
+            {{if .HasCost}}{{template "level_th" .Nav.Sort.cost}}{{if .Since}}{{template "level_th" .Nav.Sort.cost_change}}{{end}}{{end}}
+            {{template "level_th" .Nav.Sort.objects}}
+        </tr></thead>
+        <tbody role="rowgroup">
+            {{with .DirectURL}}<tr hidden data-direct hx-get="{{.}}" hx-trigger="load" hx-target="this" hx-indicator="this" hx-sync="this" hx-swap="outerHTML"></tr>{{end}}
+            {{template "templates/partials/browse_rows.html" .}}
+        </tbody>
+    </table>
+    {{if gt .Nav.Pages 1}}<div class="foot">{{template "level_pager" (.Nav.Pager "bottom")}}</div>{{end}}
+    {{else}}<div class="foot m">No objects and no prefixes under this one.</div>{{end}}
+</section>

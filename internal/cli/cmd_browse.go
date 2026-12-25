@@ -57,7 +57,7 @@ func runBrowse(args []string) error {
 
 	parentPos, ok := idx.Lookup(*parent)
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrPrefixNotFound, *parent)
+		return prefixNotFound(*parent, idx)
 	}
 
 	positions, err := idx.DescendantsAtDepth(parentPos, *depth)

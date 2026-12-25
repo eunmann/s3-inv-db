@@ -69,181 +69,6 @@ func visibleText(sel *goquery.Selection) string {
 	return c.Text()
 }
 
-// assertElementExists checks selector finds at least one element.
-func assertElementExists(t *testing.T, doc *goquery.Document, selector string) {
-	t.Helper()
-	if doc.Find(selector).Length() == 0 {
-		t.Errorf("expected element %q to exist", selector)
-	}
-}
-
-// assertElementText checks exact text content.
-func assertElementText(t *testing.T, doc *goquery.Document, selector, expected string) {
-	t.Helper()
-	el := doc.Find(selector).First()
-	if el.Length() == 0 {
-		t.Errorf("element %q not found", selector)
-
-		return
-	}
-	got := strings.TrimSpace(el.Text())
-	if got != expected {
-		t.Errorf("element %q text = %q, want %q", selector, got, expected)
-	}
-}
-
-// assertElementContainsText checks text contains substring.
-func assertElementContainsText(t *testing.T, doc *goquery.Document, selector, contains string) {
-	t.Helper()
-	el := doc.Find(selector).First()
-	if el.Length() == 0 {
-		t.Errorf("element %q not found", selector)
-
-		return
-	}
-	got := el.Text()
-	if !strings.Contains(got, contains) {
-		t.Errorf("element %q text = %q, want substring %q", selector, got, contains)
-	}
-}
-
-// assertElementCount checks number of matching elements.
-func assertElementCount(t *testing.T, doc *goquery.Document, selector string, expected int) {
-	t.Helper()
-	got := doc.Find(selector).Length()
-	if got != expected {
-		t.Errorf("element %q count = %d, want %d", selector, got, expected)
-	}
-}
-
-// Dashboard Tests
-
-func TestDashboard_EmptyState(t *testing.T) {
-	f := newTestFixture(t)
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
-	w := httptest.NewRecorder()
-	f.h.Dashboard(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d; body: %s", w.Code, http.StatusOK, w.Body.String())
-	}
-
-	doc := parseHTML(t, w.Body.String())
-	assertElementText(t, doc, "h1", "Dashboard")
-	// The system status still reads, all zero, when discovery is disabled.
-	assertElementContainsText(t, doc, `section[aria-labelledby="status-heading"]`, "Runs discovered")
-	body := w.Body.String()
-	if !strings.Contains(body, "Nothing discovered yet") && !strings.Contains(body, "Discovery disabled") {
-		t.Errorf("body should explain the empty state\n%s", body)
-	}
-	// No configuration entry when discovery is empty/disabled.
-	assertElementCount(t, doc, "article", 0)
-}
-
-// Inventories Page Tests
-
-func TestInventoriesPage_EmptyState(t *testing.T) {
-	f := newTestFixture(t)
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/inventories", http.NoBody)
-	w := httptest.NewRecorder()
-	f.h.InventoriesPage(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
-	}
-
-	doc := parseHTML(t, w.Body.String())
-	assertElementText(t, doc, "h1", "Inventories")
-	assertElementContainsText(t, doc, ".text-center h2", "No inventories discovered")
-	assertElementCount(t, doc, "tbody tr", 0)
-}
-
-func TestInventoriesPage_NoDiscoveryMessage(t *testing.T) {
-	f := newTestFixture(t)
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/inventories", http.NoBody)
-	w := httptest.NewRecorder()
-	f.h.InventoriesPage(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
-	}
-
-	// Without --s3-source the page should tell the user discovery is
-	// disabled. The legacy register form is gone.
-	body := w.Body.String()
-	if !strings.Contains(body, "--s3-source") {
-		t.Errorf("expected page to mention --s3-source when discovery disabled; body=%s", body)
-	}
-	doc := parseHTML(t, body)
-	assertElementText(t, doc, "h1", "Inventories")
-	if doc.Find("input#id").Length() != 0 {
-		t.Error("legacy register form should not be present")
-	}
-}
-
-// Browse Page Tests
-
-func TestBrowsePage_NoLoadedInventories(t *testing.T) {
-	f := newTestFixture(t)
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/browse", http.NoBody)
-	w := httptest.NewRecorder()
-	f.h.BrowsePage(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
-	}
-
-	doc := parseHTML(t, w.Body.String())
-	assertElementText(t, doc, "h1", "Browse")
-	assertElementExists(t, doc, "form#browse-form")
-	options := doc.Find("select#inventory_id option")
-	if options.Length() != 1 {
-		t.Errorf("expected 1 option (placeholder), got %d", options.Length())
-	}
-}
-
-func TestBrowsePage_FormStructure(t *testing.T) {
-	f := newTestFixture(t)
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/browse", http.NoBody)
-	w := httptest.NewRecorder()
-	f.h.BrowsePage(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
-	}
-
-	doc := parseHTML(t, w.Body.String())
-	assertElementExists(t, doc, "form#browse-form")
-	assertElementExists(t, doc, "select#inventory_id")
-	assertElementExists(t, doc, "input#prefix")
-	assertElementExists(t, doc, "#browse-target")
-}
-
-func TestBrowsePage_WithPendingInventory(t *testing.T) {
-	f := newTestFixture(t)
-	f.registerInventory(t, "inv1", "Test Inventory", "/path")
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/browse", http.NoBody)
-	w := httptest.NewRecorder()
-	f.h.BrowsePage(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
-	}
-
-	// Pending inventories shouldn't appear in the dropdown — only loaded.
-	doc := parseHTML(t, w.Body.String())
-	options := doc.Find("select#inventory_id option")
-	if options.Length() != 1 {
-		t.Errorf("expected 1 option (placeholder), got %d", options.Length())
-	}
-}
-
 // Browse-level partial tests. /browse content-negotiates on the
 // HX-Request header — these tests pin the htmx-partial path.
 
@@ -255,37 +80,17 @@ func newHXRequest(tb testing.TB, method, target string) *http.Request {
 	return req
 }
 
-func TestBrowsePage_PartialRequiresInventoryID(t *testing.T) {
+// A level of a run that isn't loaded can't be swapped in: the page says
+// so in place of the level.
+func TestBrowsePage_PartialOfARunNotLoaded(t *testing.T) {
 	f := newTestFixture(t)
-	req := newHXRequest(t, http.MethodGet, "/browse?prefix=data/")
-	w := httptest.NewRecorder()
-
-	f.h.BrowsePage(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("status = %d, want %d", w.Code, http.StatusBadRequest)
-	}
-}
-
-func TestBrowsePage_PartialInventoryNotFound(t *testing.T) {
-	f := newTestFixture(t)
-	req := newHXRequest(t, http.MethodGet, "/browse?inventory_id=nonexistent&prefix=test/")
-	w := httptest.NewRecorder()
-
-	f.h.BrowsePage(w, req)
-	if w.Code != http.StatusNotFound {
-		t.Errorf("status = %d, want %d", w.Code, http.StatusNotFound)
-	}
-}
-
-func TestBrowsePage_PartialNotLoaded(t *testing.T) {
-	f := newTestFixture(t)
-	f.registerInventory(t, "inv1", "Test", "/path")
-	req := newHXRequest(t, http.MethodGet, "/browse?inventory_id=inv1&prefix=test/")
-	w := httptest.NewRecorder()
-
-	f.h.BrowsePage(w, req)
-	if w.Code != http.StatusConflict {
-		t.Errorf("status = %d, want %d", w.Code, http.StatusConflict)
+	f.registerInventory(t, "src/inv/2026-01-01T00-00Z", "Test", "/path")
+	for _, target := range []string{"/browse?prefix=data/", "/browse?inventory=src/other", "/browse?inventory=src/inv&run=2026-01-01T00-00Z"} {
+		w := httptest.NewRecorder()
+		f.h.BrowsePage(w, newHXRequest(t, http.MethodGet, target))
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), " is loaded.") {
+			t.Errorf("%s: status %d, body %q; want 409 and why", target, w.Code, w.Body)
+		}
 	}
 }
 
@@ -331,10 +136,10 @@ func TestBrowsePage_BoostedNavReturnsFullPage(t *testing.T) {
 // back/forward history this way, which is the only reliable way to
 // keep <select> and <input> state in sync with the URL.
 func TestBrowsePage_FormIsPlainHTML(t *testing.T) {
-	f := newTestFixture(t)
+	h := newOverviewHandlers(t)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/browse", http.NoBody)
 	w := httptest.NewRecorder()
-	f.h.BrowsePage(w, req)
+	h.BrowsePage(w, req)
 
 	body := w.Body.String()
 	if !strings.Contains(body, `<form id="browse-form"`) {
@@ -392,7 +197,7 @@ func TestRenderHTML_BufferedFailure(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	w := httptest.NewRecorder()
 
-	f.h.RenderHTMLForTest(w, req, "inventories.html", "render fail", brokenRenderData{Foo: 1})
+	f.h.RenderHTMLForTest(w, req, "overview.html", "render fail", brokenRenderData{Foo: 1})
 
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want %d", w.Code, http.StatusInternalServerError)
@@ -409,7 +214,7 @@ func TestRenderHTMLPartial_BufferedFailure(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	w := httptest.NewRecorder()
 
-	f.h.RenderHTMLPartialForTest(w, req, "discovered_row.html", "render fail", brokenRenderData{Foo: 1})
+	f.h.RenderHTMLPartialForTest(w, req, "runs.html", "render fail", brokenRenderData{Foo: 1})
 
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want %d", w.Code, http.StatusInternalServerError)

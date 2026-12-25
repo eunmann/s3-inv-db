@@ -1,7 +1,6 @@
 package budget
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -48,26 +47,17 @@ type Plan struct {
 // Fits reports whether the plan makes room (Refusal is empty).
 func (p Plan) Fits() bool { return p.Refusal == "" }
 
-// RetentionFunc returns the per-configuration retention override.
-// Return 0 to accept the planner default. Ctx flows from the
-// originating load call so the implementation can honour
-// cancellation while consulting external state (e.g. a SQL store).
-type RetentionFunc func(ctx context.Context, source, name string) uint32
-
-// DefaultRetention is used when RetentionFunc returns 0.
-const DefaultRetention uint32 = 2
-
-// Planner produces eviction plans honouring per-config retention and
-// the Tracker's remaining capacity. Pinned runs are never evicted.
+// Planner produces eviction plans honouring each configuration's
+// retention and the Tracker's remaining capacity. A run loaded by hand is
+// never evicted.
 type Planner struct {
-	tracker   *Tracker
-	retention RetentionFunc
+	tracker  *Tracker
+	policies inventory.Policies
 }
 
-// NewPlanner constructs a planner. Retention may be nil — every load
-// then falls back to DefaultRetention.
-func NewPlanner(tracker *Tracker, retention RetentionFunc) *Planner {
-	return &Planner{tracker: tracker, retention: retention}
+// NewPlanner constructs a planner.
+func NewPlanner(tracker *Tracker, policies inventory.Policies) *Planner {
+	return &Planner{tracker: tracker, policies: policies}
 }
 
 // Input is one load the planner is asked to fit.
@@ -90,10 +80,8 @@ type Input struct {
 	Retiring map[inventory.ID]bool
 }
 
-// Plan computes the eviction plan for in. Ctx is threaded into the
-// optional RetentionFunc so per-config retention lookups (e.g. a SQL
-// store) honour cancellation.
-func (p *Planner) Plan(ctx context.Context, in Input) (Plan, error) {
+// Plan computes the eviction plan for in.
+func (p *Planner) Plan(in Input) (Plan, error) {
 	if in.EstimateBytes == 0 {
 		return Plan{EstimateBytes: 0}, nil
 	}
@@ -106,12 +94,7 @@ func (p *Planner) Plan(ctx context.Context, in Input) (Plan, error) {
 	}
 	targetSource, targetName := tp.Source, tp.Inventory
 
-	retention := DefaultRetention
-	if p.retention != nil {
-		if r := p.retention(ctx, targetSource, targetName); r > 0 {
-			retention = r
-		}
-	}
+	retention := p.policies.For(targetSource + "/" + targetName).Keep
 
 	pool := p.candidates(in)
 	candidates := pool.eligible
@@ -162,7 +145,7 @@ func (p *Planner) Plan(ctx context.Context, in Input) (Plan, error) {
 				in.EstimateBytes, p.tracker.Available()+plan.FreedBytes, KeptRunsReason)
 		case pool.pinned:
 			plan.Refusal = fmt.Sprintf(
-				"need %d bytes after planned evictions but every remaining run is pinned; unpin a run or raise --max-index-disk",
+				"need %d bytes after planned evictions but every remaining run was loaded by hand; unload one or raise --max-index-disk",
 				need)
 		default:
 			plan.Refusal = fmt.Sprintf(

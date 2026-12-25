@@ -1,103 +1,36 @@
 {{template "layout" .}}
 
+{{define "compare_options"}}{{$chosen := .Chosen}}{{range .Groups}}<optgroup label="{{.ConfigLabel}}">{{range .Options}}<option value="{{.ID}}"{{if eq .ID $chosen}} selected{{end}}>{{.Label}}</option>{{end}}</optgroup>{{end}}{{end}}
 {{define "content"}}
-<div class="px-4 py-6 sm:px-0 max-w-7xl mx-auto">
+{{if .Picker.Groups}}
+{{- /* A plain GET form, so back and forward follow the URL. */}}
+<form id="compare-form" class="bar" action="{{path "/compare"}}" method="get" aria-label="Compare runs">
+    <span class="sel"><select id="from" name="from" aria-label="From"><option value="">From: pick a run</option>{{template "compare_options" (.Picker.With .From)}}</select>{{template "icon_pick"}}</span>
+    <span class="sel"><select id="to" name="to" aria-label="To"><option value="">To: the run next to it</option>{{template "compare_options" (.Picker.With .To)}}</select>{{template "icon_pick"}}</span>
+    <input type="text" id="prefix" name="prefix" value="{{.Form.Prefix}}" aria-label="Prefix" placeholder="prefix: data/2026/" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button type="submit" class="btn">Compare</button>
+</form>
+{{end}}
+{{if .ConfigLabel}}<p class="m">{{.ConfigLabel}}: {{.FromRun}} <span aria-hidden="true">→</span><span class="sr-only">to</span> {{.ToRun}}. {{.Note}}</p>{{end}}
+{{if .SingleRun}}<div class="note">This is the only loaded run of its inventory. <a href="{{.RunsHref}}">Load another run</a> to compare it.</div>{{end}}
+{{with .Error}}<div class="note bad" role="alert"><strong>{{template "icon_bad"}}{{.}}</strong></div>{{end}}
+{{if .Unavailable}}<div class="note warn"><strong>{{template "icon_warn"}}That run isn't loaded.</strong> Pick loaded runs, or load it from the <a href="{{path "/"}}">Overview</a>.</div>{{end}}
 
-    <header class="mb-6">
-        <h1 class="text-2xl font-semibold text-gray-900 dark:text-gray-100">Compare runs</h1>
-        <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
-            Pick two loaded runs of the same inventory configuration to see what changed between them.
-        </p>
-    </header>
-
-    <!-- Picker form. Plain HTML GET so back/forward stays in sync with the URL. -->
-    <div class="bg-white dark:bg-gray-800 shadow sm:rounded-lg mb-6">
-        <div class="px-4 py-5 sm:p-6">
-            <form id="compare-form" class="space-y-4" action="{{path "/compare"}}" method="get">
-                <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    <div>
-                        <label for="from" class="block text-sm font-medium text-gray-700 dark:text-gray-200">From <span class="font-normal text-gray-600 dark:text-gray-400">(baseline)</span></label>
-                        <select id="from" name="from" class="mt-1 block w-full pl-3 pr-10 py-2 bg-white dark:bg-gray-900 border border-gray-500 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm rounded-md">
-                            <option value="">Select a baseline run…</option>
-                            {{$chosen := .From}}
-                            {{range .Picker.Groups}}
-                            <optgroup label="{{.ConfigLabel}}">
-                                {{range .Options}}<option value="{{.ID}}"{{if eq .ID $chosen}} selected{{end}}>{{.Label}}</option>{{end}}
-                            </optgroup>
-                            {{end}}
-                        </select>
-                    </div>
-                    <div>
-                        <label for="to" class="block text-sm font-medium text-gray-700 dark:text-gray-200">To <span class="font-normal text-gray-600 dark:text-gray-400">(another run of the same inventory)</span></label>
-                        <select id="to" name="to" class="mt-1 block w-full pl-3 pr-10 py-2 bg-white dark:bg-gray-900 border border-gray-500 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm rounded-md">
-                            <option value="">The run next to it</option>
-                            {{$chosen := .To}}
-                            {{range .Picker.Groups}}
-                            <optgroup label="{{.ConfigLabel}}">
-                                {{range .Options}}<option value="{{.ID}}"{{if eq .ID $chosen}} selected{{end}}>{{.Label}}</option>{{end}}
-                            </optgroup>
-                            {{end}}
-                        </select>
-                    </div>
-                </div>
-
-                {{template "prefix_box" .Form}}
-
-                {{if .ConfigLabel}}
-                <p class="text-sm text-gray-600 dark:text-gray-400">
-                    <code class="bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200 px-1.5 py-0.5 rounded text-xs break-all">{{.ConfigLabel}}</code> · {{.FromRun}} → {{.ToRun}}
-                </p>
-                {{end}}
-                {{with .Note}}<p class="text-sm text-gray-600 dark:text-gray-300">{{.}}</p>{{end}}
-                {{if .SingleRun}}<p class="text-sm text-gray-600 dark:text-gray-300">This is the only loaded run of its configuration. <a href="{{path "/inventories"}}" class="text-indigo-600 dark:text-indigo-400 hover:underline">Load another run</a> to compare it.</p>{{end}}
-            </form>
-        </div>
-    </div>
-
-    {{if .Error}}
-    <div class="bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-200 dark:border-yellow-900/50 rounded-md p-4 mb-6">
-        <div class="text-sm text-yellow-800 dark:text-yellow-300">{{.Error}}</div>
-    </div>
+{{- /* hx-sync is inherited: the last level asked for is the one shown. */}}
+<div id="compare-target" hx-indicator="#compare-target" hx-sync="this:replace">
+    {{if .Level}}{{template "templates/partials/compare_level.html" .Level}}{{else}}{{template "level_form" .Form}}{{end}}
+    {{if not (or .From .To)}}
+    {{if .Suggestions}}
+    <section class="p" aria-labelledby="suggestions-title">
+        <div class="h"><h1 id="suggestions-title">Compare runs</h1><span class="s m">each inventory's two newest loaded runs</span></div>
+        <table class="stack" role="table" aria-labelledby="suggestions-title"><tbody role="rowgroup">{{range .Suggestions}}
+            <tr role="row"><td class="n" role="cell">{{.ConfigLabel}}</td><td role="cell"><a href="{{.Href}}">{{.FromRun}} → {{.ToRun}}</a></td></tr>{{end}}
+        </tbody></table>
+    </section>
+    {{else}}
+    <section class="p"><div class="h"><h1>Compare runs</h1></div><div class="foot">Comparing needs two loaded runs of one inventory{{if .Picker.Groups}}, and none has two yet{{end}}. <a href="{{path "/"}}">Load runs from the Overview</a>.</div></section>
     {{end}}
-
-    {{- /* hx-sync is inherited: the last level asked for is the one shown. */}}
-    <div id="compare-target" hx-indicator="#compare-target" hx-sync="this:replace">
-        {{if .Level}}
-            {{template "templates/partials/compare_level.html" .Level}}
-        {{else}}
-        {{template "level_form" .Form}}
-        {{end}}
-        {{if not (or .From .To)}}
-        {{if .Unavailable}}
-        <div class="bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-200 dark:border-yellow-900/50 rounded-md p-4 mb-6 text-sm text-yellow-800 dark:text-yellow-300">
-            That run isn't loaded. Pick loaded runs above or below, or load it on <a href="{{path "/inventories"}}" class="underline">Inventories</a>.
-        </div>
-        {{end}}
-        {{if .Suggestions}}
-        <section aria-labelledby="compare-suggestions-title" class="bg-white dark:bg-gray-800 shadow sm:rounded-lg">
-            <div class="px-4 py-4 sm:px-6 border-b border-gray-200 dark:border-gray-700">
-                <h2 id="compare-suggestions-title" class="text-md font-medium text-gray-900 dark:text-gray-100">Latest changes</h2>
-                <p class="mt-1 text-xs text-gray-600 dark:text-gray-400">Each configuration's two newest loaded runs, or pick any two above.</p>
-            </div>
-            <ul class="divide-y divide-gray-200 dark:divide-gray-700">
-                {{range .Suggestions}}
-                <li>
-                    <a href="{{.Href}}" class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3 sm:px-6 hover:bg-gray-50 dark:hover:bg-gray-700">
-                        <span class="text-sm font-semibold text-gray-900 dark:text-gray-100 font-mono break-all">{{.ConfigLabel}}</span>
-                        <span class="text-sm font-medium text-indigo-600 dark:text-indigo-400">Compare {{.FromRun}} → {{.ToRun}}</span>
-                    </a>
-                </li>
-                {{end}}
-            </ul>
-        </section>
-        {{else}}
-        <div class="text-center py-12 text-sm text-gray-600 dark:text-gray-400">
-            Comparing needs two loaded runs of one configuration{{if .Picker.Groups}}, and no configuration has two yet{{end}}.
-            <a href="{{path "/inventories"}}" class="text-indigo-600 dark:text-indigo-400 hover:underline">Load runs on the Inventories page</a>.
-        </div>
-        {{end}}
-        {{end}}
-    </div>
+    {{end}}
 </div>
 {{template "level_script"}}
 {{end}}

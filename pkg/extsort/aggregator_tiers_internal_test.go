@@ -3,7 +3,6 @@ package extsort
 import (
 	"bytes"
 	"fmt"
-	"maps"
 	"math/rand/v2"
 	"path/filepath"
 	"slices"
@@ -48,9 +47,9 @@ func tierLayouts() map[string]tierLayout {
 		slices.Sort(chunkSorted[i:min(i+300, len(chunkSorted))])
 	}
 	n := len(keys)
-	const last = tiers.NumTiers - 1
+	const last = tiers.NumSlots - 1
 	one := func(t tiers.ID) func(int) tiers.ID { return func(int) tiers.ID { return t } }
-	cycle := func(i int) tiers.ID { return tiers.ID(i % int(tiers.NumTiers)) }
+	cycle := func(i int) tiers.ID { return tiers.ID(i % int(tiers.NumSlots)) }
 
 	// The first third, out of order, builds the main tree in one tier;
 	// the rest comes in segments of sorted keys under the same prefixes
@@ -85,6 +84,15 @@ func tierLayouts() map[string]tierLayout {
 
 		return last
 	}
+	// The tree holds current objects and the segments mostly noncurrent
+	// versions of the same class.
+	versions := func(i int) tiers.ID {
+		if i < split || i%5 == 0 {
+			return tiers.Standard
+		}
+
+		return tiers.Noncurrent(tiers.Standard)
+	}
 	atBoundaries := map[int]bool{}
 	for i := range segmented {
 		if i > 0 {
@@ -105,6 +113,9 @@ func tierLayouts() map[string]tierLayout {
 		"segment_into_tree/merged":        {keys: intoTree, tierOf: twoTiers, segmentAt: segmented},
 		"segment_into_tree/mixed_mapped":  {keys: mapped, tierOf: mixedSegments, segmentAt: segmented},
 		"segment_into_tree/mixed_merged":  {keys: intoTree, tierOf: mixedSegments, segmentAt: segmented},
+		"versions/random":                 {keys: keys, tierOf: versions, spillAfter: everyN(n, 701, 700)},
+		"versions/mapped":                 {keys: mapped, tierOf: versions, segmentAt: segmented},
+		"versions/merged":                 {keys: intoTree, tierOf: versions, segmentAt: segmented, spillAfter: atBoundaries},
 		"spills_between_segments/mapped":  {keys: mapped, tierOf: mixedSegments, segmentAt: segmented, spillAfter: atBoundaries},
 		"spills_between_segments/merged":  {keys: intoTree, tierOf: cycle, segmentAt: segmented, spillAfter: atBoundaries},
 		"spills_between_segments/chunked": {keys: chunkSorted, tierOf: cycle, segmentAt: everyN(n, 300, 0), spillAfter: everyN(n, 300, 299)},
@@ -171,7 +182,7 @@ func TestAggregatorTierLayoutsAreExact(t *testing.T) {
 				}
 			}
 			spill()
-			if want := referenceAggregateTiers(l.keys, 0, l.tierOf); !maps.Equal(want, got) {
+			if want := referenceAggregateTiers(l.keys, 0, l.tierOf); !sameRows(want, got) {
 				t.Fatalf("%s (-reference +aggregator):\n%s", where, gocmp.Diff(want, got))
 			}
 		}
@@ -193,6 +204,10 @@ func checkSpilledRows(t *testing.T, where string, rows []*PrefixRow) {
 		for tier := range MaxTiers {
 			count += r.TierCounts[tier]
 			size += r.TierBytes[tier]
+			if r.Old != nil {
+				count += r.Old.Counts[tier]
+				size += r.Old.Bytes[tier]
+			}
 		}
 		if count != r.Count || size != r.TotalBytes {
 			t.Fatalf("%s: row %q has %d objects, %d bytes; its tiers add up to %d, %d", where, r.Prefix, r.Count, r.TotalBytes, count, size)

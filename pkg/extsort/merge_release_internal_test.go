@@ -20,7 +20,7 @@ func mergeBuildPipeline(t *testing.T, runFiles, memRuns int) *Pipeline {
 	objects := benchutil.NewGenerator(benchutil.S3RealisticConfig(20_000)).Generate()
 	p := NewPipeline(DefaultConfig(), nil)
 	p.tempDir = t.TempDir()
-	var mask uint32
+	var mask uint64
 	for _, o := range objects {
 		mask |= 1 << o.TierID
 	}

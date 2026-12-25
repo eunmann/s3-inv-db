@@ -1,19 +1,24 @@
 {{- /* Markup several pages share. */ -}}
 
-{{- /* A loaded run's monthly cost: takes a handlers.RunStats. */}}
-{{define "run_cost"}}{{if .NoStorageClass}}<span class="text-sm font-normal text-gray-600 dark:text-gray-400">Unknown</span>{{else if .HasTiers}}{{.CostH.HTML}}{{else}}$0.00{{end}}{{end}}
-
-{{- /* Why a run has no storage classes and no cost. */}}
-{{define "no_storage_class"}}No storage classes or cost: this inventory has no StorageClass column.{{end}}
-
+{{- /* The symbols every icon uses. */}}
+{{define "icons"}}<svg hidden><defs>
+<symbol id="mark-up" viewBox="0 0 9 9"><path d="M4.5 1 8.6 8H.4z"/></symbol>
+<symbol id="mark-down" viewBox="0 0 9 9"><path d="M4.5 8 .4 1h8.2z"/></symbol>
+<symbol id="icon-warn" viewBox="0 0 14 14"><path fill-rule="evenodd" d="M7 .6 13.8 13H.2zM6.2 5v4h1.6V5zm0 5v1.6h1.6V10z"/></symbol>
+<symbol id="icon-bad" viewBox="0 0 14 14"><path fill-rule="evenodd" d="M4.1 0h5.8L14 4.1v5.8L9.9 14H4.1L0 9.9V4.1zM6.1 3v5h1.8V3zm0 6.2V11h1.8V9.2z"/></symbol>
+<symbol id="icon-pick" viewBox="0 0 10 8"><path d="M5 7 0 1h10z"/></symbol>
+</defs></svg>{{end}}
+{{define "icon_warn"}}<svg aria-hidden="true"><use href="#icon-warn"/></svg>{{end}}
+{{define "icon_bad"}}<svg aria-hidden="true"><use href="#icon-bad"/></svg>{{end}}
+{{define "icon_pick"}}<svg aria-hidden="true"><use href="#icon-pick"/></svg>{{end}}
 
 {{- /* What the runs shown lack: takes a *handlers.ListingNotice. */}}
 {{define "listing_notice"}}{{with .}}
-<div class="mb-6 rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 px-4 py-3 text-sm text-amber-900 dark:text-amber-200" data-listing-notice>
+<div class="note warn" data-listing-notice><div>
     {{if .Pending}}<p>S3 is still being listed. {{template "listing_shown" .}}</p>{{end}}
-    {{if .FailedAt}}<p>S3 couldn't be listed at {{.FailedAt}}. {{.Reason}} {{template "listing_shown" .}}</p>{{end}}
+    {{if .FailedAt}}<p><strong>{{template "icon_warn"}}S3 couldn't be listed at {{.FailedAt}}.</strong> {{.Reason}} {{template "listing_shown" .}}</p>{{end}}
     {{range .Sources}}<p>The inventories of {{.}} couldn't be listed. See the server's log.</p>{{end}}
-</div>
+</div></div>
 {{end}}{{end}}
 {{define "listing_shown"}}{{if .ListedAt}}Showing the runs listed at {{.ListedAt}}.{{else}}Only runs already loaded are shown.{{end}}{{end}}
 
@@ -28,46 +33,27 @@
         {{- if gt $pct 0}} · {{$pct}}%{{end}}{{if $eta}} · ~{{$eta}} left{{end}}
     {{- end -}}
 {{end}}
-{{define "run_progress"}}
-<div class="truncate text-xs tabular-nums text-gray-700 dark:text-gray-200" data-live-text>{{template "progress_text" .}}</div>
-{{if .}}<div class="mt-1.5 h-1.5 w-full max-w-xs">{{template "live_bar" .}}</div>{{end}}
-{{end}}
 
 {{- /* The state live.js compares with the job stream. Takes a
        *jobs.Job. */}}
 {{define "job_attrs"}}data-job-id="{{with .}}{{.ID}}{{end}}" data-job-state="{{with .}}{{.State}}{{end}}" data-job-stage="{{with .}}{{.Stage}}{{end}}" data-job-step="{{with .}}{{.Step}}{{end}}" data-job-done="{{with .}}{{.StageDone}}{{end}}"{{end}}
 
-{{- /* A run's buttons: takes a handlers.RunActions. They swap nothing;
-       live.js refreshes what shows data-run once a request succeeds. */}}
-{{define "run_actions"}}
-{{$post := printf "%s%s" (path "/partials/discovered/") .CompositeID}}
-<div class="space-y-1.5 text-sm font-medium" data-run="{{.CompositeID}}">
-    <div class="flex flex-wrap items-center gap-2 whitespace-nowrap">
-    {{if .Busy}}
-        {{with .LatestJob}}
-        <button type="button" id="{{$.ID}}-cancel" hx-post="{{path "/api/jobs/"}}{{.ID}}/cancel" hx-swap="none" hx-disabled-elt="this" class="btn-secondary">Cancel</button>
-        {{end}}
-    {{else if .State.IsLoaded}}
-        <a href="{{.BrowseHref}}" id="{{.ID}}-browse" class="btn-primary">Browse</a>
-        <a href="{{.CompareHref}}" id="{{.ID}}-compare" class="btn-secondary">{{if .PrevLoaded}}Compare with previous{{else}}Compare{{end}}</a>
-    {{else if .CanLoad}}
-        <button type="button" id="{{.ID}}-load" hx-post="{{$post}}/load" hx-swap="none" hx-disabled-elt="this" class="btn-primary">{{if or .CanRetry .State.IsError}}Retry{{else}}Load{{end}}</button>
-    {{end}}
-    </div>
-    {{if and .State.IsLoaded (not .Busy)}}
-    <div class="flex items-center gap-4 text-xs font-normal">
-        <button type="button" id="{{.ID}}-pin" hx-post="{{$post}}/pin" hx-vals='{"pinned":"{{if .Pinned}}false{{else}}true{{end}}"}' hx-swap="none" hx-disabled-elt="this" class="btn-text"
-                title="{{if .Pinned}}Unpin: allow this run to be unloaded automatically to free disk space{{else}}Pin: never unload this run automatically to free disk space{{end}}">{{if .Pinned}}Unpin{{else}}Pin{{end}}</button>
-        <button type="button" id="{{.ID}}-unload" hx-post="{{$post}}/unload" hx-swap="none" hx-disabled-elt="this" class="btn-text"
-                hx-confirm="{{if .Gone}}Unload this run? Its index is deleted from disk, and the run is no longer in S3, so it can't be loaded again.{{else}}Unload this run? Its index is deleted from disk; loading it again rebuilds it.{{end}}">Unload</button>
-    </div>
-    {{end}}
-</div>
-{{end}}
+{{- /* A run being loaded: takes a *handlers.RunView. */}}
+{{define "run_progress"}}<span class="prog" data-live-inv="{{.CompositeID}}" {{template "job_attrs" .LatestJob}}>
+    {{- with .LatestJob}}{{template "live_bar" .}}{{end}} <span data-live-text>{{template "progress_text" .LatestJob}}</span></span>{{end}}
 
-{{- /* Small tags beside a run. Takes a handlers.DiscoveredRowView. */}}
-{{define "run_tags"}}
-{{if .IsLatest}}<span class="run-tag bg-indigo-50 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300">Latest</span>{{end}}
-{{if .Gone}}<span class="run-tag bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-200">No longer in S3</span>{{end}}
-{{if and .UserUnloaded (not .State.IsLoaded)}}<span class="run-tag bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300" title="You unloaded this run; auto-load skips it until a newer run appears">Unloaded by you</span>{{end}}
-{{end}}
+{{- /* Why a run isn't loaded, with its log. Takes a *handlers.RunView. */}}
+{{define "run_failed"}}<span class="tag bad">{{template "icon_bad"}}Load failed</span> {{.ErrorSummary}} <a id="{{.DomID}}-log" href="{{.LogHref}}">Log</a>{{end}}
+
+{{- /* A run's buttons. They swap nothing; live.js refreshes what shows
+       data-run once a request succeeds. Take a *handlers.RunView. */}}
+{{define "run_load"}}
+{{- if .Busy}}{{with .LatestJob}}<span data-run="{{$.CompositeID}}"><button type="button" id="{{$.DomID}}-cancel" hx-post="{{path "/api/jobs/"}}{{.ID}}/cancel" hx-swap="none" hx-disabled-elt="this" class="btn plain" aria-label="Cancel loading {{$.LongDate}}">Cancel</button></span>{{end}}
+{{- else if .CanLoad}}<span data-run="{{.CompositeID}}"><button type="button" id="{{.DomID}}-load" hx-post="{{path "/partials/discovered/"}}{{.CompositeID}}/load" hx-swap="none" hx-disabled-elt="this" class="btn"{{with .NoRoom}} disabled title="{{.}}"{{end}}>{{if .Failed}}Retry{{else}}Load{{end}} {{.Date}}</button></span>
+{{- end}}{{end}}
+{{define "run_unload"}}{{if and .State.IsLoaded (not .Busy)}}<span data-run="{{.CompositeID}}"><button type="button" id="{{.DomID}}-unload" hx-post="{{path "/partials/discovered/"}}{{.CompositeID}}/unload" hx-swap="none" hx-disabled-elt="this" class="lnk" aria-label="Unload {{.LongDate}}"
+    hx-confirm="{{if .Gone}}Unload the {{.LongDate}} run? Its index is deleted from disk, and the run is no longer in S3, so it can't be loaded again.{{else}}Unload the {{.LongDate}} run? Its index is deleted from disk; loading it again rebuilds it.{{end}}">Unload</button></span>{{end}}{{end}}
+
+{{- /* An amount and how it changed since another run, for the totals
+       block: takes a templates.Change. */}}
+{{define "since"}}{{if .By}} {{.HTML}}{{end}}{{end}}

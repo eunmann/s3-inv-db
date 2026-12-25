@@ -24,6 +24,7 @@ type statsOutput struct {
 	TotalBytes      uint64             `json:"total_bytes_on_disk"`
 	Files           []indexFileInfo    `json:"files"`
 	CreatedAt       string             `json:"created_at,omitempty"`
+	Source          *format.Source     `json:"source,omitempty"`
 	Profile         *indexread.Profile `json:"profile,omitempty"`
 }
 
@@ -80,6 +81,7 @@ func runStats(args []string) error {
 		TotalBytes:      manifest.TotalBytes(),
 		Files:           files,
 		CreatedAt:       manifest.CreatedAt.Format("2006-01-02T15:04:05Z"),
+		Source:          manifest.Source,
 		Profile:         prof,
 	}
 
@@ -91,6 +93,9 @@ func runStats(args []string) error {
 	fmt.Fprintf(os.Stdout, "Created: %s\n", result.CreatedAt)
 	fmt.Fprintf(os.Stdout, "Manifest version: %d\n", result.ManifestVersion)
 	fmt.Fprintf(os.Stdout, "Nodes: %d  MaxDepth: %d  TierData: %v\n", result.NodeCount, result.MaxDepth, result.HasTierData)
+	if s := result.Source; s != nil {
+		printSource(s)
+	}
 	fmt.Fprintf(os.Stdout, "Total on-disk bytes: %d\n", result.TotalBytes)
 	fmt.Fprintln(os.Stdout, "Files (largest first):")
 	for _, f := range result.Files {
@@ -101,6 +106,26 @@ func runStats(args []string) error {
 	}
 
 	return nil
+}
+
+// printSource writes what the index covers.
+func printSource(s *format.Source) {
+	scanned := "at an unknown time"
+	if !s.ScannedAt.IsZero() {
+		scanned = s.ScannedAt.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	fmt.Fprintf(os.Stdout, "Source: bucket %s, scanned %s\n", s.Bucket, scanned)
+	versions := "current versions only"
+	switch {
+	case s.AllVersions && s.IsLatest:
+		versions = "all versions, noncurrent ones told apart"
+	case s.AllVersions:
+		versions = "all versions, not told apart (no IsLatest column)"
+	}
+	fmt.Fprintf(os.Stdout, "Covers: %s\n", versions)
+	if !s.StorageClass {
+		fmt.Fprintln(os.Stdout, "No StorageClass column: storage classes and costs are unknown")
+	}
 }
 
 // Quantiles printProfile shows per value.

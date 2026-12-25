@@ -89,7 +89,7 @@ func (r *CoreStatsRange) Start(row uint64, part *CoreStatsPart) error {
 
 // Add writes the range's next row, with the checks CoreStatsWriter.Add
 // makes within the range.
-func (r *CoreStatsRange) Add(count, bytes, childStart uint64, tierMask uint32) error {
+func (r *CoreStatsRange) Add(count, bytes, childStart, tierMask uint64) error {
 	w, p := r.w, r.part
 	row := p.first + p.rows
 	if row == w.plan.rows || childStart <= row || (p.rows > 0 && childStart < p.lastChild) || childStart > w.plan.rows || tierMask > w.plan.maxMask {

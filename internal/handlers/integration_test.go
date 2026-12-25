@@ -240,7 +240,7 @@ func TestGetDescendantsAPI_Pagination(t *testing.T) {
 func TestBrowsePage_FormReflectsURLParams(t *testing.T) {
 	h := buildLoadedTestHandlers(t)
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/browse?inventory_id=loaded&prefix=data/2024/", http.NoBody)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/browse?inventory=loaded&prefix=data/2024/", http.NoBody)
 	w := httptest.NewRecorder()
 	h.BrowsePage(w, req)
 
@@ -260,7 +260,7 @@ func TestBrowsePage_PartialSuccess(t *testing.T) {
 	h := buildLoadedTestHandlers(t)
 
 	// HX-Request flips /browse into partial mode.
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/browse?inventory_id=loaded&prefix=", http.NoBody)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/browse?inventory=loaded&prefix=", http.NoBody)
 	req.Header.Set("HX-Request", "true")
 	w := httptest.NewRecorder()
 	h.BrowsePage(w, req)
@@ -275,16 +275,10 @@ func TestBrowsePage_PartialSuccess(t *testing.T) {
 	}
 
 	body := w.Body.String()
-	// At root, breadcrumb shows "Root" and there should be a prefixes section.
-	if !strings.Contains(body, "Root") {
-		t.Errorf("rendered partial missing Root breadcrumb: %s", body)
-	}
-	if !strings.Contains(body, "Prefixes at this level") {
-		t.Errorf("rendered partial missing the prefixes section")
-	}
-	// The seeded inventory has tier data, so the breakdown should appear.
-	if !strings.Contains(body, "Storage classes") {
-		t.Errorf("rendered partial missing tier breakdown: %s", body)
+	for _, want := range []string{`id="level-title"`, `id="children-title"`, "By storage class"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("rendered partial lacks %s: %s", want, body)
+		}
 	}
 }
 

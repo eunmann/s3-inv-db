@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/eunmann/s3-inv-db/client"
-	"github.com/eunmann/s3-inv-db/internal/budget"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
 )
@@ -66,9 +65,6 @@ func (h *Handlers) JobManagerForTest() *jobs.Scheduler { return h.jobMgr }
 // ManagerForTest returns the inventory Manager wired into the handler.
 func (h *Handlers) ManagerForTest() *inventory.Catalog { return h.manager }
 
-// ConfigStoreForTest returns the ConfigStore wired into the handler.
-func (h *Handlers) ConfigStoreForTest() *inventory.ConfigStore { return h.configStore }
-
 // CompareViewOptionsForTest builds an opaque options struct for tests
 // that need to drive ComputeCompareLevelForTest directly.
 type CompareViewOptionsForTest struct {
@@ -112,19 +108,19 @@ func (h *Handlers) GroupDiscoveredForAPIForTest(r *http.Request, views []invento
 	return h.groupDiscoveredForAPI(r, views)
 }
 
+// GroupManagerForAPIForTest exposes groupManagerForAPI for tests.
+func (h *Handlers) GroupManagerForAPIForTest(all []inventory.Info) []client.Configuration {
+	return h.groupManagerForAPI(all)
+}
+
 // Exported aliases for unexported helpers used by external tests.
 var (
-	DescribeRunForTest           = describeRun
-	GroupManagerForAPIForTest    = groupManagerForAPI
-	GroupLoadedInventoriesForTst = groupLoadedInventories
-	ShareOfForTest               = shareOf
-	BuildComparePickerForTest    = buildComparePicker
-	SameConfigForTest            = sameConfig
-	SummarizeBuildErrorForTest   = summarizeBuildError
-	DomIDForTest                 = domID
-	RunDateLabelForTest          = runDateLabel
-	NewRunDeltaForTest           = newRunDelta
-	SummarizePollErrorForTest    = summarizePollError
+	DescribeRunForTest         = describeRun
+	ShareOfForTest             = shareOf
+	BuildComparePickerForTest  = buildComparePicker
+	SameConfigForTest          = sameConfig
+	SummarizeBuildErrorForTest = summarizeBuildError
+	DomIDForTest               = domID
 )
 
 // AcquireSSESlotForTest exposes acquireSSESlot.
@@ -139,12 +135,4 @@ func (h *Handlers) SSETrackedIPsForTest() int {
 	defer h.sseMu.Unlock()
 
 	return len(h.sseConnsByIP)
-}
-
-// DiskForTest is the dashboard's index disk view for a tracker.
-func DiskForTest(tracker *budget.Tracker) DashboardDisk {
-	var data DashboardData
-	(&Handlers{tracker: tracker}).fillDisk(&data)
-
-	return data.Disk
 }

@@ -27,7 +27,8 @@ const (
 var levelPages = map[string]func(t *testing.T, h *handlers.Handlers, q url.Values, hx bool) *httptest.ResponseRecorder{
 	"browse": func(t *testing.T, h *handlers.Handlers, q url.Values, hx bool) *httptest.ResponseRecorder {
 		t.Helper()
-		q.Set("inventory_id", levelID)
+		q.Set("inventory", "logs/inv")
+		q.Set("run", "2026-01-01T00-00Z")
 
 		return serveLevel(t, h.BrowsePage, "/browse?"+q.Encode(), hx)
 	},
@@ -80,7 +81,7 @@ func TestLevelPages_TypedPrefix(t *testing.T) {
 				t.Errorf("%s %q: box = %q, want %q", page, typed, got, want)
 			}
 			title := squash(doc.Find("#level-title").Text())
-			if found := !strings.HasPrefix(title, "Prefix not"); found != (want == "" || strings.HasPrefix(want, "data/")) {
+			if found := strings.HasPrefix(title, "s3://logs/"); found != (want == "" || strings.HasPrefix(want, "data/")) {
 				t.Errorf("%s %q: title %q", page, typed, title)
 			}
 		}
@@ -94,11 +95,11 @@ func TestLevelPages_KeysShownExactly(t *testing.T) {
 	const odd = "tab\there  two\u202egnp"
 	h := levelHandlers(t, []costObj{{odd + "/sub/x", 2, tiers.Standard}, {"/x", 1, tiers.Standard}})
 	for page, open := range levelPages {
-		rows := parseHTMLFragment(t, open(t, h, url.Values{"show_unchanged": {"true"}}, true).Body.String()).Find("table").Last().Find("tbody tr .font-mono")
+		rows := parseHTMLFragment(t, open(t, h, url.Values{"show_unchanged": {"true"}}, true).Body.String()).Find("table").Last().Find("tbody td.n")
 		var names []string
 		rows.Each(func(_ int, s *goquery.Selection) {
 			names = append(names, s.Text())
-			if s.Find("bdi.whitespace-pre-wrap").Length() == 0 && !strings.Contains(s.Text(), "(empty name)") {
+			if s.Find("bdi.key").Length() == 0 && !strings.Contains(s.Text(), "(empty name)") {
 				t.Errorf("%s: %q isn't isolated and pre-wrapped", page, s.Text())
 			}
 		})
@@ -191,12 +192,12 @@ func breakChildren(t *testing.T, dir string) {
 func TestLevelPages_UnpricedTiers(t *testing.T) {
 	h := levelHandlers(t, []costObj{{"a/x", gib, tiers.Outposts}, {"b/x", gib, tiers.Standard}})
 	doc := parseHTMLFragment(t, levelPages["browse"](t, h, url.Values{}, true).Body.String())
-	if got := squash(doc.Find("dl").Text()); !strings.Contains(got, "Without Outposts: not priced.") {
+	if got := squash(doc.Find(".hero").Text()); !strings.Contains(got, "Without Outposts: not priced.") {
 		t.Errorf("summary %q doesn't name the unpriced class", got)
 	}
 	rows := map[string]string{}
 	doc.Find("tbody tr").Each(func(_ int, tr *goquery.Selection) {
-		rows[squash(tr.Find("td").First().Text())] = squash(visibleText(tr.Find("td").Last()))
+		rows[squash(tr.Find("td").First().Text())] = squash(visibleText(tr.Find(`td[data-u="/mo"]`)))
 	})
 	for name, want := range map[string]string{"Outposts": "not priced", "a/": "not priced", "Standard": "$0.03", "b/": "$0.03"} {
 		if rows[name] != want {
@@ -275,6 +276,22 @@ func TestCompare_ClassesKnownOnOneSide(t *testing.T) {
 	}
 	if resp.DirectFrom != resp.DirectTo || resp.DirectFrom.MonthlyCostMicrodollars != 0 {
 		t.Errorf("direct = %+v, %+v; want the same objects without a cost", resp.DirectFrom, resp.DirectTo)
+	}
+}
+
+// TestBrowse_ClassesUnknownNow: a run whose classes are unknown doesn't
+// show those of the run before as gone.
+func TestBrowse_ClassesUnknownNow(t *testing.T) {
+	mgr := inventory.NewCatalog(nil)
+	t.Cleanup(func() { _ = mgr.Close() })
+	registerCostIndex(t, mgr, levelID, []costObj{{"a/x", 9 * gib, tiers.Standard}})
+	dir := buildTestIndex(t, []costObj{{"a/x", 9 * gib, tiers.Standard}}, false)
+	if err := mgr.Hydrate(t.Context(), inventory.Info{ID: levelNext, State: inventory.StateLoaded}, dir); err != nil {
+		t.Fatal(err)
+	}
+	doc := getBrowse(t, newWiredHandlers(t, mgr), "")
+	if doc.Find(".hero details").Length() != 0 || !strings.Contains(doc.Find(".hero .t").Text(), "changes since") {
+		t.Errorf("totals %s", squash(doc.Find(".hero").Text()))
 	}
 }
 

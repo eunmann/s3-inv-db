@@ -1,11 +1,12 @@
 // Package autoload polls S3 for new inventory runs and queues loads
-// for configurations whose auto_load flag is set.
+// for the configurations its policies turn on.
 package autoload
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -23,20 +24,17 @@ import (
 // server binary's CLI flag default stays in sync.
 const DefaultPollInterval = 15 * time.Minute
 
-// Backoff bounds for failed polls and failed loads. Fixed: the only
-// callers that varied them were unit tests, and the curve (1m base,
-// 1h ceiling, doubling) suits the polling cadence regardless of deploy.
+// Backoff bounds for failed loads: doubling from the first to the second.
 const (
 	minBackoff = time.Minute
 	maxBackoff = time.Hour
 )
 
-// Config holds the AutoLoader's runtime knobs. Zero values pick
-// sensible defaults (15m poll, 1m–1h backoff). Concurrency is owned by
-// the jobs scheduler, not the AutoLoader.
+// Config holds the AutoLoader's settings; a zero PollInterval means
+// DefaultPollInterval. Concurrency is owned by the jobs scheduler.
 type Config struct {
-	PollInterval     time.Duration
-	DefaultRetention uint32
+	Policies     inventory.Policies
+	PollInterval time.Duration
 }
 
 type Discovery interface {
@@ -50,7 +48,7 @@ type Discovery interface {
 // LoaderFunc loads a single discovered inventory, reporting progress.
 // Callers wire Discovery.AutoLoadWith here. The eventBus, if non-nil,
 // is plumbed to the build pipeline so jobs.Recorder can collect a
-// per-stage timeline for the drawer.
+// per-stage timeline for the build log.
 type LoaderFunc func(ctx context.Context, disc inventory.Inventory, onProgress events.ProgressFunc, eventBus *events.Bus) error
 
 // Submitter routes a load through the jobs scheduler so auto-loads get
@@ -66,32 +64,30 @@ type JobHistory interface {
 
 // AutoLoader polls Discovery on a ticker and submits new runs as jobs.
 type AutoLoader struct {
-	discovery   Discovery
-	loader      LoaderFunc
-	submitter   Submitter
-	history     JobHistory
-	configStore *inventory.ConfigStore
-	manager     *inventory.Catalog
-	logger      *zerolog.Logger
-	now         func() time.Time
-	stop        chan struct{}
-	kick        chan struct{} // a pending PollNow; one is enough
-	cfg         Config
-	wg          sync.WaitGroup
-	mu          sync.Mutex
-	stopped     bool
+	discovery Discovery
+	loader    LoaderFunc
+	submitter Submitter
+	history   JobHistory
+	manager   *inventory.Catalog
+	logger    *zerolog.Logger
+	now       func() time.Time
+	stop      chan struct{}
+	kick      chan struct{} // a pending PollNow; one is enough
+	cfg       Config
+	wg        sync.WaitGroup
+	mu        sync.Mutex
+	stopped   bool
 }
 
 // Deps groups the required collaborators for an AutoLoader. All
 // fields must be non-nil; nil values produce nil-deref panics on first
 // use rather than at construction.
 type Deps struct {
-	Discovery   Discovery
-	Loader      LoaderFunc
-	Submitter   Submitter
-	History     JobHistory
-	ConfigStore *inventory.ConfigStore
-	Manager     *inventory.Catalog
+	Discovery Discovery
+	Loader    LoaderFunc
+	Submitter Submitter
+	History   JobHistory
+	Manager   *inventory.Catalog
 }
 
 // New constructs an AutoLoader; logger may be nil.
@@ -99,26 +95,22 @@ func New(cfg Config, deps Deps, logger *zerolog.Logger) *AutoLoader {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = DefaultPollInterval
 	}
-	if cfg.DefaultRetention == 0 {
-		cfg.DefaultRetention = inventory.DefaultRetentionCount
-	}
 	if logger == nil {
 		nop := zerolog.Nop()
 		logger = &nop
 	}
 
 	return &AutoLoader{
-		cfg:         cfg,
-		discovery:   deps.Discovery,
-		loader:      deps.Loader,
-		submitter:   deps.Submitter,
-		history:     deps.History,
-		configStore: deps.ConfigStore,
-		manager:     deps.Manager,
-		logger:      logger,
-		now:         time.Now,
-		stop:        make(chan struct{}),
-		kick:        make(chan struct{}, 1),
+		cfg:       cfg,
+		discovery: deps.Discovery,
+		loader:    deps.Loader,
+		submitter: deps.Submitter,
+		history:   deps.History,
+		manager:   deps.Manager,
+		logger:    logger,
+		now:       time.Now,
+		stop:      make(chan struct{}),
+		kick:      make(chan struct{}, 1),
 	}
 }
 
@@ -175,62 +167,32 @@ func (a *AutoLoader) tick(ctx context.Context) {
 	if !a.discovery.Enabled() {
 		return
 	}
-	configs, err := a.configStore.List(ctx)
-	if err != nil {
-		a.logger.Error().Err(err).Msg("autoload: list configs")
-
-		return
-	}
-	enabled := map[string]inventory.Config{}
-	for _, c := range configs {
-		if c.AutoLoad && (c.PollBackoffUntil.IsZero() || a.now().After(c.PollBackoffUntil)) {
-			enabled[c.ConfigID()] = c
-		}
-	}
-	if len(enabled) == 0 {
-		return
-	}
 	merged, err := a.discovery.List(ctx)
 	if err != nil {
 		a.logger.Error().Err(err).Msg("autoload: discover")
-		a.recordPollFailure(ctx, enabled, err.Error())
 
 		return
 	}
 	byConfig := map[string][]inventory.MergedInventory{}
 	for i := range merged {
 		key := merged[i].ConfigID()
-		byConfig[key] = append(byConfig[key], merged[i])
-	}
-	queue := a.pickTargets(ctx, byConfig, enabled)
-	for k := range enabled {
-		c := enabled[k]
-		if err := a.configStore.RecordPoll(ctx, c.Source, c.Name, inventory.PollState{LastPolledAt: a.now()}); err != nil {
-			a.logger.Warn().Err(err).Str("config_id", c.ConfigID()).Msg("autoload: persist poll-success state")
+		if merged[i].Run != "" && merged[i].ManifestKey != "" && a.cfg.Policies.For(key).AutoLoad {
+			byConfig[key] = append(byConfig[key], merged[i])
 		}
 	}
-	a.runQueue(ctx, queue)
+	a.runQueue(ctx, a.pickTargets(ctx, byConfig))
 }
 
-// pickTargets returns, per enabled configuration, the newest run that
-// should be loaded next. Only the newest `retention` runs are
-// candidates: once they are loaded (or deliberately unloaded, or their
+// pickTargets returns, per configuration, the newest run that should be
+// loaded next. Only the newest runs its policy keeps are candidates: once they are loaded (or deliberately unloaded, or their
 // build cancelled, or backing off) nothing older is loaded, otherwise loading an older run would
 // evict a newer one and the next tick would reload it, forever.
-func (a *AutoLoader) pickTargets(ctx context.Context, byConfig map[string][]inventory.MergedInventory, enabled map[string]inventory.Config) []inventory.Inventory {
+func (a *AutoLoader) pickTargets(ctx context.Context, byConfig map[string][]inventory.MergedInventory) []inventory.Inventory {
 	var queue []inventory.Inventory
-	for cfgID, cfg := range enabled {
-		runs := slices.DeleteFunc(slices.Clone(byConfig[cfgID]), func(r inventory.MergedInventory) bool {
-			return r.Run == "" || r.ManifestKey == ""
-		})
+	for _, cfgID := range slices.Sorted(maps.Keys(byConfig)) {
+		runs := byConfig[cfgID]
 		slices.SortStableFunc(runs, func(a, b inventory.MergedInventory) int { return strings.Compare(b.Run, a.Run) })
-		retention := cfg.RetentionCount
-		if retention == 0 {
-			retention = a.cfg.DefaultRetention
-		}
-		if uint32(len(runs)) > retention {
-			runs = runs[:retention]
-		}
+		runs = runs[:min(len(runs), int(a.cfg.Policies.For(cfgID).Keep))]
 		var target inventory.Inventory
 		for i := range runs {
 			r := &runs[i]
@@ -299,8 +261,7 @@ func (a *AutoLoader) loadOne(ctx context.Context, target inventory.Inventory) {
 	id := target.CompositeID()
 	work := func(jobCtx context.Context, report func(jobs.Update)) error {
 		// Recorder translates extsort pipeline events into Update.Stages so
-		// the drawer's per-stage timeline is populated for auto-loaded runs
-		// the same way it is for manual loads.
+		// auto-loaded runs have a build log like those loaded by hand.
 		recorder := jobs.NewRecorder(report)
 		defer recorder.Close()
 		err := a.loader(jobCtx, target, recorder.OnProgress, recorder.Bus())
@@ -334,7 +295,7 @@ func (a *AutoLoader) loadOne(ctx context.Context, target inventory.Inventory) {
 	case errors.Is(err, jobs.ErrShutdown):
 		a.logger.Debug().Str("id", string(id)).Msg("autoload: scheduler shut down, skipping submit")
 	default:
-		// Recorded on the run, so the row and the issues banner show it.
+		// Recorded on the run, so the row and the notifications show it.
 		a.recordLoadFailure(ctx, id, fmt.Errorf("queue auto-load: %w", err))
 	}
 }
@@ -352,21 +313,6 @@ func (a *AutoLoader) recordLoadFailure(ctx context.Context, id inventory.ID, err
 		level = zerolog.WarnLevel
 	}
 	a.logger.WithLevel(level).Str("id", string(id)).Time("retry_at", retryAt).Err(err).Msg("autoload: not loaded; backing off")
-}
-
-func (a *AutoLoader) recordPollFailure(ctx context.Context, enabled map[string]inventory.Config, msg string) {
-	for _, c := range enabled {
-		failures := c.PollFailureCount + 1
-		state := inventory.PollState{
-			LastPolledAt: c.LastPolledAt,
-			BackoffUntil: a.now().Add(backoffDelay(minBackoff, maxBackoff, failures)),
-			LastError:    msg,
-			FailureCount: failures,
-		}
-		if err := a.configStore.RecordPoll(ctx, c.Source, c.Name, state); err != nil {
-			a.logger.Warn().Err(err).Str("config_id", c.ConfigID()).Msg("autoload: persist poll-failure state")
-		}
-	}
 }
 
 // backoffDelay returns minBackoff * 2^count, clamped to maxBackoff and

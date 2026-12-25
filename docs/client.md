@@ -82,6 +82,23 @@ escapes them where they go in a path. Costs are in microdollars
 (millionths of a US dollar), and fields ending in `Human` are numbers
 formatted for people.
 
+Where a run's bytes are, and what grew since the run before, without
+walking the tree:
+
+```go
+space, err := c.Space(ctx, client.SpaceQuery{InventoryID: newest.ID})
+for _, p := range space.Parts {
+    fmt.Printf("%s: %d bytes\n", p.Prefix, p.Own.TotalBytes)
+}
+changes, err := c.Changes(ctx, client.ChangesQuery{From: previous.ID, To: newest.ID})
+```
+
+A prefix spread evenly over very many children has few parts or none;
+`Children` and `LargestChildBytes` say so.
+
+`Inventory` and `Configurations` give each run's `Totals`, also after it
+is unloaded.
+
 ## Errors
 
 A non-2xx answer is a `*client.Error` with the status code and the
@@ -92,7 +109,7 @@ apart:
 | Sentinel | Status | For example |
 |---|---|---|
 | `client.ErrNotFound` | 404 | no such inventory, prefix or running job |
-| `client.ErrConflict` | 409 | the inventory is not loaded, or a setting is in the server's config file |
+| `client.ErrConflict` | 409 | the inventory is not loaded, or is loading |
 | `client.ErrTooLarge` | 413 | a `BatchStats` body over the server's limit |
 | `client.ErrTooManyRequests` | 429 | a proxy in front of the server is rate limiting |
 | `client.ErrUnavailable` | 503 | the server has no S3 or index source for a route that needs one |

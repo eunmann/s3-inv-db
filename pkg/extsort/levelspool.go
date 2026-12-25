@@ -103,6 +103,8 @@ type spoolEntry struct {
 	// tierCounts and tierBytes are the row's tier stats by tier ID, for
 	// the plan to turn into rec's tier slots.
 	tierCounts, tierBytes [tiers.NumTiers]uint64
+	// old is the row's Old.
+	old *tiers.Stats
 }
 
 // errSpoolStopped is returned by commit once the spool was finished.
@@ -276,7 +278,7 @@ type spoolRecord struct {
 	// filler owns.
 	tiers    []uint64
 	segID    uint32
-	tierMask uint32
+	tierMask uint64
 }
 
 func (s *levelSpool) file(depth int) (*spoolFile, error) {
@@ -307,7 +309,7 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 	buf = binary.AppendUvarint(buf, r.childLocal)
 	buf = binary.AppendUvarint(buf, r.parentLocal)
 	buf = binary.AppendUvarint(buf, uint64(r.segID))
-	buf = binary.AppendUvarint(buf, uint64(r.tierMask))
+	buf = binary.AppendUvarint(buf, r.tierMask)
 	for _, v := range r.tiers {
 		buf = binary.AppendUvarint(buf, v)
 	}
@@ -324,7 +326,7 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 	}
 	sf.rows++
 	sf.size += uint64(len(head) + len(buf))
-	if n := uint64(bits.OnesCount32(r.tierMask)); n >= 2 {
+	if n := uint64(bits.OnesCount64(r.tierMask)); n >= 2 {
 		sf.multi++
 		sf.stored += n - 1
 	}
@@ -491,12 +493,12 @@ func decodeSpoolRecord(buf []byte, r *spoolRecord, vals []uint64) ([]uint64, err
 	}
 	r.segID = uint32(segID)
 	mask := next()
-	if mask>>tiers.NumTiers != 0 {
+	if mask>>tiers.NumSlots != 0 {
 		return vals, fmt.Errorf("%w: tier mask %#x", errSpoolTruncated, mask)
 	}
-	r.tierMask = uint32(mask)
+	r.tierMask = mask
 	start := len(vals)
-	for range 2 * bits.OnesCount32(r.tierMask) {
+	for range 2 * bits.OnesCount64(r.tierMask) {
 		vals = append(vals, next())
 	}
 	if buf == nil || len(buf) != 0 {

@@ -68,9 +68,7 @@ aws s3 ls s3://my-inventory-bucket/inventory/my-data-bucket/daily/   # pick a ru
 {
   "s3_source": "s3://my-inventory-bucket/inventory/",
   "cache_dir": "./s3inv-cache",
-  "auto_load": true,
-  "max_index_disk": "50GB",
-  "inventories": [{"source": "my-data-bucket", "name": "daily", "auto_load": true}]
+  "max_index_disk": "50GB"
 }
 ```
 
@@ -79,8 +77,8 @@ aws s3 ls s3://my-inventory-bucket/inventory/my-data-bucket/daily/   # pick a ru
 ./s3-inv-db-server --config config.json   # http://localhost:8080
 ```
 
-The server lists every run under `s3_source`. With `auto_load`, it
-keeps the newest runs (two by default) of `my-data-bucket`/`daily`
-built within the 50 GB budget; any other run loads from the
-Inventories page. Next: [configuration](configuration.md),
+The server lists every inventory under `s3_source` and keeps the newest
+two runs of each loaded, within the 50 GB budget. Set `"auto_load":
+false` to load by hand only. Any older run loads from its inventory's
+Runs page. Next: [configuration](configuration.md),
 [operations](operations.md).

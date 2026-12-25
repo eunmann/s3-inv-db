@@ -198,6 +198,7 @@ func uploadCSVFiles(t *testing.T, fc *s3fetch.Client, gzipped bool, schema strin
 		"sourceBucket":      "src",
 		"destinationBucket": "arn:aws:s3:::" + bucket,
 		"version":           "2016-11-30",
+		"creationTimestamp": "1766534400000",
 		"fileFormat":        "CSV",
 		"fileSchema":        schema,
 		"files":             listed,

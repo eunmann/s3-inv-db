@@ -238,7 +238,7 @@ func TestDiscoveryService_Snapshot_ColdStartLoadsLive(t *testing.T) {
 // TestDiscoveryService_Snapshot_OverlaysLiveManagerState pins the
 // regression: after a Load completes the next Snapshot must reflect the
 // live Catalog.State even though the cached views captured an earlier
-// "not loaded" state. Without the overlay the inventories page renders
+// "not loaded" state. Without the overlay the overview renders
 // stale "not loaded" until the next discovery Refresh tick and a user
 // click submits a no-op Load that fails with ErrInvalidState.
 func TestDiscoveryService_Snapshot_OverlaysLiveManagerState(t *testing.T) {

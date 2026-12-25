@@ -1,18 +1,17 @@
-{{range .}}
-<tr{{if .Direct}} data-direct{{end}} class="align-top{{if .Href}} hover:bg-gray-50 dark:hover:bg-gray-700{{end}}">
-    <td class="w-full px-3 sm:px-6 py-3 [overflow-wrap:anywhere]">
-        {{- if .Direct}}
-        <span class="text-gray-700 dark:text-gray-200">Objects directly at this level</span>
-        {{- else if .Href}}
-        <a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#browse-target" hx-push-url="true"
-           class="font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 hover:underline font-mono">{{.Name}}/</a>
-        {{- else}}
-        <span class="font-medium text-gray-700 dark:text-gray-200 font-mono">{{.Name}}/</span>
-        {{- end -}}
-    </td>
-    <td class="px-3 sm:px-6 py-3 whitespace-nowrap text-right tabular-nums text-gray-900 dark:text-gray-100">{{.Size.HTML}}<div class="sm:hidden text-xs text-gray-600 dark:text-gray-400"><div class="mt-1">{{.Objects.HTML}}</div>{{if .ShowCost}}<div class="mt-1">{{.Cost.HTML}}</div>{{end}}</div></td>
-    <td class="px-3 sm:px-6 py-3 whitespace-nowrap">{{template "share_bar" .}}</td>
-    <td class="hidden sm:table-cell px-6 py-3 whitespace-nowrap text-right tabular-nums text-gray-600 dark:text-gray-400">{{.Objects.HTML}}</td>
-    {{if .ShowCost}}<td class="hidden sm:table-cell px-6 py-3 whitespace-nowrap text-right tabular-nums text-gray-600 dark:text-gray-400">{{.Cost.HTML}}</td>{{end}}
+{{- /* Rows of the children table. Takes a handlers.ChildrenView. */ -}}
+{{- $v := . -}}
+{{range .Rows}}<tr role="row"{{if .Direct}} data-direct{{end}}>
+    <td class="n" role="cell">{{if .Direct}}<span class="m">objects directly here</span>{{else if .Href}}<a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#browse-target" hx-push-url="true">{{.Name}}</a>{{else}}{{.Name}}{{end}}{{with .Tag}} <span class="s m">{{.}}</span>{{end}}</td>
+    <td role="cell">{{if .Gone}}<span class="m">—</span>{{else}}{{.SizeH.HTML}}{{end}}</td>
+    <td role="cell" data-u="of size">{{if .Gone}}<span class="m">—</span>{{else}}{{.ShareH}}{{end}}</td>
+    {{- if $v.Since}}
+    <td role="cell">{{with .Change}}{{.Size.HTML}}{{end}}</td>
+    {{- end}}
+    {{- if $v.HasCost}}
+    <td role="cell" data-u="/mo">{{if .Gone}}<span class="m">—</span>{{else}}{{.CostH.HTML}}{{end}}</td>
+    {{- if $v.Since}}
+    <td role="cell" data-u="/mo">{{with .Change}}{{.Cost.HTML}}{{end}}</td>
+    {{- end}}{{end}}
+    <td role="cell" data-u="objects">{{if .Gone}}<span class="m">—</span>{{else}}{{.ObjectsH.HTML}}{{end}}</td>
 </tr>
 {{end}}

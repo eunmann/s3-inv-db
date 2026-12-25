@@ -6,10 +6,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/internal/handlers"
+	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
 )
 
@@ -31,7 +33,7 @@ func assertUnderBase(t *testing.T, name, body string) {
 	t.Helper()
 	for _, m := range attrValue.FindAllStringSubmatch(body, -1) {
 		v := html.UnescapeString(m[2])
-		if strings.HasPrefix(v, "/") && v != testBase && !strings.HasPrefix(v, testBase+"/") {
+		if strings.HasPrefix(v, "/") && m[1] != "data-u" && v != testBase && !strings.HasPrefix(v, testBase+"/") {
 			t.Errorf("%s: %s=%q is outside %s", name, m[1], v, testBase)
 		}
 	}
@@ -50,7 +52,7 @@ func assertUnderBase(t *testing.T, name, body string) {
 // it: not in a link, a form, an htmx attribute, a script, a redirect or
 // an htmx header.
 func TestBasePath_EveryPageAndPartial(t *testing.T) {
-	h := newOverviewHandlersAt(t, testBase, []handlers.Option{handlers.WithAutoLoad(true)})
+	h := newOverviewHandlersAt(t, testBase, []handlers.Option{handlers.WithAutoLoad(true), handlers.WithPolicies(inventory.Policies{Default: inventory.Policy{AutoLoad: true}})})
 	building := runID(overviewRuns[2])
 	if err := h.ManagerForTest().Register(t.Context(), building, "inv", "s3://dst/manifest.json"); err != nil {
 		t.Fatal(err)
@@ -64,29 +66,30 @@ func TestBasePath_EveryPageAndPartial(t *testing.T) {
 		params  []string
 		htmx    bool
 	}
-	pages := []request{
-		{h.Dashboard, "/", nil, false},
-		{h.InventoriesPage, "/inventories", nil, false},
+	runs := []string{"src", "src", "name", "inv"}
+	requests := []request{
+		{h.Overview, "/", nil, false},
+		{h.Overview, "/", nil, true},
+		{h.RunsPage, "/runs/src/inv", runs, false},
+		{h.RunsPage, "/runs/src/inv?all=1", runs, true},
 		{h.BrowsePage, "/browse", nil, false},
-		{h.BrowsePage, "/browse?inventory_id=" + to, nil, false},
-		{h.BrowsePage, "/browse?inventory_id=" + to + "&prefix=a%2F", nil, true},
+		{h.BrowsePage, "/browse?inventory=src%2Finv&run=2026-10-26T03-00Z&page_size=1", nil, false},
+		{h.BrowsePage, "/browse?inventory=src%2Finv&prefix=a%2F", nil, true},
+		{h.BrowsePage, "/browse?inventory=src%2Finv&prefix=zz", nil, true},
+		{h.BrowsePage, "/browse?inventory=src%2Fother", nil, false},
+		{h.BrowseNotePartial, "/partials/browse/note/src/inv?shown=2026-10-26T03-00Z&since=2026-10-23T03-00Z&latest=true", runs, true},
+		{h.BrowseNotePartial, "/partials/browse/note/src/inv?shown=2026-10-25T03-00Z", runs, true},
 		{h.ComparePage, "/compare", nil, false},
 		{h.ComparePage, "/compare?from=" + from + "&to=" + to, nil, false},
 		{h.ComparePage, "/compare?from=" + from + "&to=" + to + "&prefix=a%2F&page_size=10", nil, true},
-		{h.HelpPage, "/help", nil, false},
-		{h.NotificationsPartial, "/partials/notifications", nil, true},
-		{h.RunDrawerClose, "/partials/drawer-close", nil, true},
+		{h.AboutPage, "/about", nil, false},
 	}
-	requests := make([]request, 0, len(pages)+2*len(overviewRuns))
-	requests = append(requests, pages...)
-	for _, run := range overviewRuns {
-		params := []string{"src", "src", "id", "inv", "run", run}
-		requests = append(requests,
-			request{h.RunGroupPartial, "/partials/runs/src/inv", []string{"src", "src", "name", "inv"}, true},
-			request{h.RunDrawer, "/partials/drawer/src/inv/" + run, params, true})
+	logs := make([]request, len(overviewRuns))
+	for i, run := range overviewRuns {
+		logs[i] = request{h.RunsPage, "/runs/src/inv?log=" + run, runs, true}
 	}
 
-	for _, rq := range requests {
+	for _, rq := range slices.Concat(requests, logs) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, rq.target, http.NoBody)
 		if rq.htmx {
 			req.Header.Set("HX-Request", "true")
@@ -107,37 +110,5 @@ func TestBasePath_EveryPageAndPartial(t *testing.T) {
 				t.Errorf("%s: %s %q is outside %s", rq.target, hdr, v, testBase)
 			}
 		}
-	}
-}
-
-// TestBasePath_RedirectsAndHeaders: the script-free auto-load form
-// lands on the inventories page, and the drawer's history entries name
-// it, under the base path.
-func TestBasePath_RedirectsAndHeaders(t *testing.T) {
-	h := newOverviewHandlersAt(t, testBase, nil)
-
-	form := url.Values{"auto_load": {"on"}}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, testBase+"/api/configurations/src/inv/auto-load", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "text/html")
-	w := httptest.NewRecorder()
-	h.SetAutoLoadConfigAPI(w, chiCtxWithParams(req, "src", "src", "name", "inv"))
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != testBase+"/inventories" {
-		t.Errorf("form submit: %d to %q, want 303 to %s/inventories", w.Code, w.Header().Get("Location"), testBase)
-	}
-
-	run := overviewRuns[1]
-	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, testBase+"/partials/drawer/src/inv/"+run, http.NoBody)
-	req.Header.Set("Hx-Target", "run-drawer")
-	w = httptest.NewRecorder()
-	h.RunDrawer(w, chiCtxWithParams(req, "src", "src", "id", "inv", "run", run))
-	if got, want := w.Header().Get("Hx-Replace-Url"), testBase+"/inventories#run=src/inv/"+run; got != want {
-		t.Errorf("Hx-Replace-Url = %q, want %q", got, want)
-	}
-
-	w = httptest.NewRecorder()
-	h.RunDrawerClose(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, testBase+"/partials/drawer-close", http.NoBody))
-	if got := w.Header().Get("HX-Replace-Url"); got != testBase+"/inventories" {
-		t.Errorf("HX-Replace-Url = %q", got)
 	}
 }

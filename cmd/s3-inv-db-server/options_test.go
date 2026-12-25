@@ -184,6 +184,42 @@ func TestResolveRuntimeOptions_LevelCache(t *testing.T) {
 	}
 }
 
+// Unset stays unset, so the server can turn auto-load on with a disk cap.
+func TestResolveRuntimeOptions_AutoLoad(t *testing.T) {
+	on, off := &appconfig.Config{AutoLoad: new(true)}, &appconfig.Config{AutoLoad: new(false)}
+	cases := []struct {
+		name string
+		args []string
+		file *appconfig.Config
+		want *bool
+	}{
+		{"neither says", nil, &appconfig.Config{}, nil},
+		{"no file", nil, nil, nil},
+		{"file on", nil, on, new(true)},
+		{"file off", nil, off, new(false)},
+		{"flag off over file", []string{"--auto-load=false"}, on, new(false)},
+		{"flag on over file", []string{"--auto-load"}, off, new(true)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			f := defineFlags(fs)
+			if err := fs.Parse(c.args); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			explicit := map[string]bool{}
+			fs.Visit(func(fl *flag.Flag) { explicit[fl.Name] = true })
+			opts, err := resolveRuntimeOptions(f, c.file, explicit, zerolog.Nop())
+			if err != nil {
+				t.Fatalf("resolveRuntimeOptions: %v", err)
+			}
+			if (opts.AutoLoad == nil) != (c.want == nil) || c.want != nil && *opts.AutoLoad != *c.want {
+				t.Errorf("AutoLoad = %v, want %v", opts.AutoLoad, c.want)
+			}
+		})
+	}
+}
+
 // TestResolveRuntimeOptions_BasePath: --base-path wins over the file's
 // base_path, which wins over the default, the root.
 func TestResolveRuntimeOptions_BasePath(t *testing.T) {

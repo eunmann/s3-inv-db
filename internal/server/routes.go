@@ -184,7 +184,8 @@ func (s *Server) setupRoutes() {
 func (s *Server) appRoutes(r chi.Router) {
 	// Embedded CSS and scripts; see staticAsset for caching.
 	r.Get("/static/tailwind.css", staticAsset("text/css; charset=utf-8", templates.TailwindCSS(), templates.AssetVersion("tailwind.css")))
-	r.Get("/static/help.js", staticAsset("application/javascript; charset=utf-8", templates.HelpJS(), templates.AssetVersion("help.js")))
+	r.Get("/static/source-sans-3.woff2", staticAsset("font/woff2", templates.FontWOFF2(), templates.AssetVersion("source-sans-3.woff2")))
+	r.Get("/static/source-sans-3.txt", staticAsset("text/plain; charset=utf-8", templates.FontLicence(), templates.AssetVersion("source-sans-3.txt")))
 	r.Get("/static/levels.js", staticAsset("application/javascript; charset=utf-8", templates.LevelsJS(), templates.AssetVersion("levels.js")))
 	r.Get("/static/live.js", staticAsset("application/javascript; charset=utf-8", templates.LiveJS(), templates.AssetVersion("live.js")))
 	r.Get("/static/htmx.min.js", staticAsset("application/javascript; charset=utf-8", templates.HtmxJS(), templates.AssetVersion("htmx.min.js")))
@@ -193,31 +194,28 @@ func (s *Server) appRoutes(r chi.Router) {
 	r.NotFound(s.handlers.NotFoundPage)
 	r.Group(func(r chi.Router) {
 		r.Use(recoverer(s.handlers.InternalErrorPage))
-		r.Get("/", s.handlers.Dashboard)
-		r.Get("/inventories", s.handlers.InventoriesPage)
+		r.Get("/", s.handlers.Overview)
+		r.Get("/runs/{src}/{name}", s.handlers.RunsPage)
 		r.Get("/browse", s.handlers.BrowsePage)
 		r.Get("/compare", s.handlers.ComparePage)
-		r.Get("/help", s.handlers.HelpPage)
+		r.Get("/about", s.handlers.AboutPage)
 	})
 
 	// HTMX partials. The mutating routes answer without a body; the page
-	// then refreshes the runs it shows. The Browse page
-	// itself content-negotiates via the HX-Request header rather than
-	// living at a separate /partials/ URL.
+	// then refreshes the runs it shows. The pages themselves answer htmx
+	// with the part that changes, by the HX-Request header, rather than
+	// at separate /partials/ URLs.
 	r.Get("/partials/browse/direct", s.handlers.BrowseDirectPartial)
-	r.Get("/partials/notifications", s.handlers.NotificationsPartial)
+	r.Get("/partials/browse/note/{src}/{name}", s.handlers.BrowseNotePartial)
+	// Needs no source: a loaded run may outlast its server's.
+	r.Post("/partials/discovered/{src}/{id}/{run}/unload", s.handlers.UnloadDiscoveredRun)
 	// Discovery-dependent partials. The group-scoped middleware
 	// short-circuits with 503 when neither --s3-source nor
 	// --index-source is configured, so every route in here can assume
 	// Enabled() == true.
 	r.Group(func(r chi.Router) {
 		r.Use(requireDiscoveryMiddleware(s.handlers.DiscoveryEnabled))
-		r.Get("/partials/runs/{src}/{name}", s.handlers.RunGroupPartial)
 		r.Post("/partials/discovered/{src}/{id}/{run}/load", s.handlers.LoadDiscoveredRun)
-		r.Post("/partials/discovered/{src}/{id}/{run}/unload", s.handlers.UnloadDiscoveredRun)
-		r.Post("/partials/discovered/{src}/{id}/{run}/pin", s.handlers.PinDiscoveredRun)
-		r.Get("/partials/drawer/{src}/{id}/{run}", s.handlers.RunDrawer)
-		r.Get("/partials/drawer-close", s.handlers.RunDrawerClose)
 	})
 
 	// API routes
@@ -245,11 +243,10 @@ func (s *Server) appRoutes(r chi.Router) {
 		r.Get("/configurations", s.handlers.ListConfigurationsAPI)
 		r.Get("/browse", s.handlers.BrowseLevelAPI)
 		r.Get("/compare", s.handlers.CompareLevelAPI)
+		r.With(s.handlers.MetricsMiddleware("space")).Get("/space", s.handlers.SpaceAPI)
+		r.With(s.handlers.MetricsMiddleware("changes")).Get("/changes", s.handlers.ChangesAPI)
 
-		// Auto-load + disk-budget controls.
-		r.Post("/configurations/{src}/{name}/auto-load", s.handlers.SetAutoLoadConfigAPI)
 		r.Post("/indexes/refresh", s.refreshIndexes)
-		r.Post("/inventories/{id}/pin", s.handlers.SetPinAPI)
 		r.Get("/disk-budget", s.handlers.DiskBudgetAPI)
 		r.Get("/notifications", s.handlers.NotificationsAPI)
 

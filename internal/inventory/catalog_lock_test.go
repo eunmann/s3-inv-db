@@ -155,7 +155,7 @@ func TestCatalog_ReadsDoNotWaitOnStoreWrites(t *testing.T) {
 	c.SetMirrorForTest(store)
 	defer close(store.release)
 
-	go func() { _ = c.SetPinned(ctx, id, true) }()
+	go func() { _ = c.RecordAutoLoadFailure(ctx, id, "boom", time.Now(), time.Now()) }()
 	<-store.entered
 
 	read := make(chan struct{})

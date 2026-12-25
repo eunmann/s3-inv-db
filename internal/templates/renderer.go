@@ -14,33 +14,6 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 )
 
-// State name literals shared by stateLabel / stateClass / stateBorderClass.
-// Kept aligned with the inventory.State constants but as plain strings
-// here so renderer.go doesn't import the inventory package.
-const (
-	stateLoaded    = "loaded"
-	stateNotLoaded = "not_loaded"
-	stateLoading   = "loading"
-	stateErrored   = "error"
-)
-
-// stateLabel turns internal inventory state names into user-facing
-// language. Kept aligned with the inventory.State constants.
-func stateLabel(state string) string {
-	switch state {
-	case stateLoaded:
-		return "Loaded"
-	case stateNotLoaded:
-		return "Not loaded"
-	case stateLoading:
-		return "Loading…"
-	case stateErrored:
-		return "Error"
-	default:
-		return state
-	}
-}
-
 // formatETAAt produces a human-readable remaining-time estimate
 // relative to the provided "now". Returns the empty string when an
 // estimate isn't meaningful — no start time, no progress yet, or
@@ -96,30 +69,6 @@ func stageLabel(stage string) string {
 	}
 }
 
-// stageDescription is the tooltip body for a pipeline phase.
-func stageDescription(stage string) string {
-	switch stage {
-	case "preparing":
-		return "Wiping any stale cache and reserving the build directory"
-	case "initializing":
-		return "Starting the build pipeline workers"
-	case stageDownloading:
-		return "Streaming inventory chunks from S3 and aggregating prefixes in memory"
-	case stageMerging:
-		return "Merging the sorted runs spilled to disk during download, in rounds, until few enough remain to stream into the index"
-	case stageFetching:
-		return "Copying a published index from S3 and verifying its checksums"
-	case stageBuilding:
-		return "Streaming the merged prefixes into the on-disk index"
-	case stageFinalizing:
-		return "Writing the MPHF, depth index, prefix dictionary, tier stats, and manifest checksums"
-	case "done":
-		return "Index materialised on disk and opened in memory"
-	default:
-		return ""
-	}
-}
-
 // durationFromNs renders a nanosecond count as a humanised duration.
 // Returns "" for non-positive inputs so templates can hide empty slots.
 func durationFromNs(ns int64) string {
@@ -130,17 +79,11 @@ func durationFromNs(ns int64) string {
 	return humanfmt.Duration(time.Duration(ns))
 }
 
-// Span exposes span to other packages: d in whole units, "1m5s".
-func Span(d time.Duration) string { return span(d) }
-
 // Clock exposes clockSince to other packages.
 func Clock(now, t time.Time) string { return clockSince(now, t) }
 
-// StageLabel exposes stageLabel to other packages (drawer view assembly).
+// StageLabel exposes stageLabel to other packages (the build log).
 func StageLabel(stage string) string { return stageLabel(stage) }
-
-// StageDescription exposes stageDescription to other packages.
-func StageDescription(stage string) string { return stageDescription(stage) }
 
 // DurationFromNs exposes durationFromNs to other packages.
 func DurationFromNs(ns int64) string { return durationFromNs(ns) }
@@ -157,11 +100,11 @@ func ThroughputRate(rows uint64, d time.Duration) string {
 	return humanfmt.Count(int64(rate)) + "/s"
 }
 
-// tierLabel converts a raw S3 storage-class identifier (e.g.
+// TierLabel converts a raw S3 storage-class identifier (e.g.
 // "INTELLIGENT_TIERING_FREQUENT_SMALL") into a friendlier label
 // ("Intelligent-Tiering Frequent (< 128 KiB)") for UI rendering.
 // Unknown tiers fall back to the raw name.
-func tierLabel(raw string) string {
+func TierLabel(raw string) string {
 	switch raw {
 	case "STANDARD":
 		return "Standard"
@@ -262,19 +205,12 @@ func (r *Renderer) buildFuncMap() template.FuncMap {
 	for _, sub := range []template.FuncMap{
 		r.formatFuncs(),
 		r.urlFuncs(),
-		stateFuncs(),
-		compareFuncs(),
+		jobFuncs(),
 	} {
 		maps.Copy(out, sub)
 	}
 
 	return out
-}
-
-// FuncMap returns a default-clock, root-served function map. Kept for
-// tests and callers that don't need the time-injection plumbing.
-func FuncMap() template.FuncMap {
-	return (&Renderer{now: time.Now}).buildFuncMap()
 }
 
 // urlFuncs build every URL a template writes, under the renderer's base
@@ -307,81 +243,17 @@ func (r *Renderer) formatFuncs() template.FuncMap {
 			return formatETAAt(now(), startedAt, done, total)
 		},
 		"progressPct": progressPct,
-		"tierLabel":   tierLabel,
+		"tierLabel":   TierLabel,
 		"plural":      Plural,
 	}
 }
 
-// stateFuncs handles inventory state labels and the badge/border colors
-// the page renders alongside them.
-func stateFuncs() template.FuncMap {
+// jobFuncs renders a build's progress.
+func jobFuncs() template.FuncMap {
 	return template.FuncMap{
-		"stateLabel":   stateLabel,
 		"stageLabel":   stageLabel,
 		"liveSegments": liveSegments,
 		"rfc3339":      rfc3339,
-		"stateClass": func(state string) string {
-			switch state {
-			case stateLoaded:
-				return "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300"
-			case stateNotLoaded:
-				// Neutral: not loaded is the normal resting state, not a warning.
-				return "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200"
-			case stateLoading:
-				return "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300"
-			case stateErrored:
-				return "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300"
-			default:
-				return "bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200"
-			}
-		},
-		"stateBorderClass": func(state string) string {
-			switch state {
-			case stateLoaded:
-				return "border-l-4 border-green-500 dark:border-green-400"
-			case stateNotLoaded:
-				return "border-l-4 border-gray-300 dark:border-gray-600"
-			case stateLoading:
-				return "border-l-4 border-blue-500 dark:border-blue-400"
-			case stateErrored:
-				return "border-l-4 border-red-500 dark:border-red-400"
-			default:
-				return "border-l-4 border-gray-300 dark:border-gray-600"
-			}
-		},
-	}
-}
-
-// compareFuncs covers the compare page's colours. Growth is red and
-// shrinkage green, for numbers and the added/removed badges alike: the
-// page is read for what costs more.
-func compareFuncs() template.FuncMap {
-	return template.FuncMap{
-		"compareStatusClass": func(status string) string {
-			switch status {
-			case "added":
-				return "bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300"
-			case "removed":
-				return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
-			default:
-				return ""
-			}
-		},
-		"deltaClass": deltaClass,
-	}
-}
-
-// deltaClass is the text colour of a change with the given sign: red
-// for growth, green for shrinkage, grey for none. The light shades are
-// 700 so both pass AA contrast on white; dark mode uses the 400s.
-func deltaClass(sign int) string {
-	switch {
-	case sign > 0:
-		return "text-rose-700 dark:text-rose-400"
-	case sign < 0:
-		return "text-emerald-700 dark:text-emerald-400"
-	default:
-		return "text-gray-600 dark:text-gray-400"
 	}
 }
 

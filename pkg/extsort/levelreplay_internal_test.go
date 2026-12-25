@@ -39,6 +39,8 @@ func replayCases() []replayCase {
 		{"tiers=16/dense", tiers.AllTierIDs(), goldenTierRows(tiers.AllTierIDs(), 0.98, 1)},
 		{"tiers=3/multi", three, goldenTierRows(three, 0.15, 2)},
 		{"tiers=3/dense", three, goldenTierRows(three, 0.95, 3)},
+		{"noncurrent/multi", goldenVersioned, goldenTierRows(goldenVersioned, 0.15, 5)},
+		{"noncurrent/dense", goldenVersioned, goldenTierRows(goldenVersioned, 0.95, 6)},
 		{"tiers=1", []tiers.ID{tiers.Outposts}, goldenTierRows([]tiers.ID{tiers.Outposts}, 0.7, 4)},
 		{"patched core, wide", []tiers.ID{tiers.Standard, tiers.GlacierIR, tiers.DeepArchive}, edgeTreeRows(3000, 900, 2000)},
 		{"dense tiers, deep", three, deepTierRows(9, three)},
@@ -98,7 +100,7 @@ func TestParallelReplayMatchesSequential(t *testing.T) {
 				if gotFiles := indexFiles(t, got); !slices.Equal(gotFiles, wantFiles) {
 					t.Errorf("files differ from the sequential replay's:\n%q\nwant\n%q", gotFiles, wantFiles)
 				}
-				reread, err := format.WriteManifest(got, b.posCount, b.maxDepth, b.checksums, nil)
+				reread, err := format.WriteManifest(got, b.posCount, b.maxDepth, b.source, b.checksums, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
