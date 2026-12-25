@@ -5,11 +5,16 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 func TestDownloaderConfigFor(t *testing.T) {
@@ -243,6 +248,61 @@ func TestDownloadResult(t *testing.T) {
 	}
 	if result.PartSize != 16*1024*1024 {
 		t.Errorf("PartSize = %d, want 16MB", result.PartSize)
+	}
+}
+
+// zeroObject answers every request with an object of that many zero bytes.
+type zeroObject int64
+
+func (n zeroObject) Do(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header: http.Header{
+			"Etag":           {`"e1"`},
+			"Content-Length": {strconv.FormatInt(int64(n), 10)},
+		},
+		ContentLength: int64(n),
+		Body:          io.NopCloser(io.LimitReader(zeros{}, int64(n))),
+		Request:       req,
+	}, nil
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+
+	return len(p), nil
+}
+
+// TestDownloadToReader_MemoryIsBounded: a download goes to its temp file
+// through small buffers. Builds run many at once, and the memory limit's
+// budget has no share for them.
+func TestDownloadToReader_MemoryIsBounded(t *testing.T) {
+	const (
+		size     = 64 << 20
+		maxAlloc = 4 << 20
+	)
+	d := NewDownloader(s3.New(s3.Options{
+		Region:      "us-east-1",
+		Credentials: aws.AnonymousCredentials{},
+		HTTPClient:  zeroObject(size),
+	}), DefaultDownloaderConfig())
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	obj, result, err := d.DownloadToReader(t.Context(), "bkt", "key", t.TempDir())
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("DownloadToReader: %v", err)
+	}
+	defer obj.Close()
+
+	if result.BytesDownloaded != size {
+		t.Errorf("BytesDownloaded = %d, want %d", result.BytesDownloaded, size)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > maxAlloc {
+		t.Errorf("a %d MiB download allocated %d KiB, want at most %d KiB", size>>20, got>>10, maxAlloc>>10)
 	}
 }
 
