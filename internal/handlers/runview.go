@@ -94,7 +94,7 @@ type RunView struct {
 	// Date and LongDate name the run among its configuration's.
 	Date, LongDate       string
 	AutoLoadBackoffUntil string
-	// NoRoom says why the disk budget refuses to load the run.
+	// NoRoom says why a load by hand would be refused.
 	NoRoom string
 	// PrevLoaded is the loaded run of the configuration before this one.
 	PrevLoaded           inventory.ID
@@ -241,14 +241,25 @@ func (h *Handlers) runView(v inventory.MergedInventory, job *jobs.Job) RunView {
 	return run
 }
 
-// addFit says on a run that could be loaded whether the disk budget lets
-// it.
+// addFit says on a run that could be loaded whether a load by hand would
+// be admitted.
 func (h *Handlers) addFit(ctx context.Context, run *RunView) {
 	if !run.CanLoad() {
 		return
 	}
-	if fit := h.discovery.Fit(ctx, run.Inventory); !fit.Fits {
-		run.NoRoom = fmt.Sprintf("Not enough index disk: needs about %s, %s free.", humanfmt.BytesUint64(fit.NeedBytes), humanfmt.BytesUint64(fit.FreeBytes))
+	run.NoRoom = noRoom(h.discovery.Fit(ctx, run.Inventory))
+}
+
+// noRoom is why fit doesn't fit, or "".
+func noRoom(fit inventory.LoadFit) string {
+	need, free := humanfmt.BytesUint64(fit.NeedBytes), humanfmt.BytesUint64(fit.FreeBytes)
+	switch {
+	case fit.Fits:
+		return ""
+	case fit.VolumeShort:
+		return fmt.Sprintf("Not enough disk to build it beside the runs it replaces: needs about %s, %s free. Unload a run first.", need, free)
+	default:
+		return fmt.Sprintf("Not enough index disk: needs about %s, %s free.", need, free)
 	}
 }
 

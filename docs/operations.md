@@ -20,10 +20,15 @@ disk and memory, and what to watch. Settings are in
   loaded: every inventory's newest run first, then the second ones, so
   when the disk can't hold them all it holds the newest. It doesn't
   bring back a run you unloaded or whose build you cancelled. A failed
-  auto-load backs off from 1 minute to 1 hour. To make room it unloads
-  older runs, once the new index is built, and never another
-  inventory's newest loaded one; with no room left it fails and says
-  so. Turn it off for one inventory in
+  auto-load is tried again at the first poll after a wait that doubles
+  from 1 minute to 24 hours (to 1 hour when only the disk budget refused
+  it). A build the server was killed in, for running out of memory say,
+  counts as failed; one cut off by a shutdown (SIGTERM or SIGINT)
+  doesn't. The waits end early when the server is restarted cleanly or
+  another run that had failed loads, and loading by hand ignores them.
+  To make room it unloads older runs, once the new index is built, and
+  never another inventory's newest loaded one; with no room left it
+  fails and says so. Turn it off for one inventory in
   [`inventories[]`](configuration.md#inventories).
 - **Keeps history.** A run's objects, bytes and storage classes stay on
   its inventory's Runs page after the run is unloaded.
@@ -97,11 +102,15 @@ which stays until it is unloaded (a load by hand that fails, is
 cancelled or is cut off by a restart doesn't count), or one being read:
 eviction waits for in-flight queries before deleting.
 
-A load by hand makes room before it builds. An auto-load unloads
-nothing until its index is built: a run whose build fails, once or
-every time, never costs a loaded run, and it is tried again after its
-backoff. Meanwhile both indexes are on disk, which the scratch space
-below allows for.
+No load, by hand or automatic, unloads anything until its index is
+built: a run whose build fails or is cancelled never costs a loaded
+one. Meanwhile both are on disk, so for as long as the build runs the
+indexes can exceed `max_index_disk` by the new one; the scratch space
+below allows for it. A load by hand that would replace runs is refused
+before it builds when the volume has less free space than its estimate:
+unload a run first, which frees its disk at once, or enlarge the
+volume. While a load is building, the runs it replaces can't make room
+for another.
 
 Once built, a load counts at its measured size. If that puts the
 loaded indexes over `max_index_disk` (the headroom absorbs smaller
@@ -138,17 +147,26 @@ Measured with `BenchmarkPipeline` (`peak_disk_B`, with
 ```
 <cache_dir>/
 ├── state.db
+├── server.lock                     # locked while a server runs
 └── <source-bucket>/<inventory-id>/
     ├── <run>/                      # a loaded index
     ├── .<run>.building-*/          # being built, renamed into place when complete
     └── .<run>.scratch-*/           # build scratch
 ```
 
+One server per cache directory: a second one refuses to start, before it
+touches anything. The lock is the kernel's, so it ends with the server
+however it exits; the file stays and needs no cleanup. A rolling deploy
+that starts the new server before stopping the old one needs a cache
+directory for each. On a volume without file locks the server warns and
+starts anyway.
+
 A build never leaves a partial index: it writes to the hidden
 directory and renames it into place only when complete. At startup the
 server marks interrupted jobs `aborted` and interrupted loads `error`
 (with Retry), reopens loaded runs, and removes leftover hidden
-directories and runs it no longer has loaded. It removes only
+directories and runs it no longer has loaded, including one that won't
+open: the log says why, and the run is rebuilt. It removes only
 directories that hold an index manifest, but keep indexes you build
 yourself outside `cache_dir`.
 
@@ -264,4 +282,4 @@ builds.
 | Long final build phase | Ordering rows by depth and building the prefix hash | Expected past ~5M prefixes; both use more cores |
 | A finalize step with high `major_faults` | Its scratch files don't fit in the page cache | More RAM, or fewer indexes loaded during builds |
 | First queries slow | Cold page cache | Expected; prefault covers new loads |
-| Load refused | Budget full of runs loaded by hand | Unload one or raise `max_index_disk` |
+| Load refused | Budget full of runs loaded by hand, or the volume can't hold the new index beside the runs it replaces | Unload one, raise `max_index_disk` or enlarge the volume |

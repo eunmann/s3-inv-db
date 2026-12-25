@@ -81,6 +81,10 @@ type Config struct {
 	// name in Host. Empty: any.
 	AllowedHosts []string
 
+	// Crashed says the previous server on CacheDir died without being told
+	// to stop: a build it was running counts as a failed load.
+	Crashed bool
+
 	// BasePath is the URL prefix every route is served under, such as
 	// "/admin/inventory" behind a reverse proxy; "" serves at the root.
 	// /healthz also answers at the root. New refuses a value
@@ -141,10 +145,12 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	tracker := budget.New(cfg.MaxIndexDisk, cfg.IndexHeadroomBytes, stores.catalog.LoadedBytes)
 	planner := budget.NewPlanner(tracker, cfg.Policies)
-	gate := loadcontrol.New(stores.catalog, tracker, planner)
+	var gateOpts []loadcontrol.Option
 	if wiring != nil {
+		gateOpts = append(gateOpts, loadcontrol.WithDiskFree(wiring.Loader.DiskFree))
 		stores.catalog.SetIndexRemover(cacheRemover(wiring.Loader))
 	}
+	gate := loadcontrol.New(stores.catalog, tracker, planner, gateOpts...)
 	discovery, bldr := newDiscovery(cfg, stores, gate, wiring)
 
 	h := handlers.New(
@@ -391,6 +397,12 @@ func (s *Server) recover(ctx context.Context, logger zerolog.Logger) bool {
 		if info.State == inventory.StateLoading {
 			info.State = inventory.StateError
 			info.Error = "interrupted by server restart"
+			if s.config.Crashed {
+				info.Error = "the server was killed during this build"
+				if s.loadsByItself(info, infos) {
+					countCrashedBuild(info, time.Now())
+				}
+			}
 		}
 		indexDir := ""
 		if info.State == inventory.StateLoaded && s.bldr != nil {
@@ -416,13 +428,47 @@ func (s *Server) recover(ctx context.Context, logger zerolog.Logger) bool {
 		}
 		final, _ := s.manager.Get(info.ID)
 		logger.Info().Stringer("id", final.ID).Str("state", string(final.State)).Msg("hydrated inventory")
+		if info.State == inventory.StateLoaded && final.State != inventory.StateLoaded {
+			logger.Warn().Stringer("id", final.ID).Str("reason", final.Error).Msg("a loaded run's index didn't open")
+		}
 		// Manager.Hydrate already mirrors to invStore (via SetStore),
 		// so no explicit Upsert is required here — but for the
 		// StateLoading→StateError flip we performed above the input,
 		// Hydrate's mirror already wrote the corrected state.
 	}
 
+	if !s.config.Crashed {
+		// The operator may have fixed what failed.
+		s.manager.EndBackoffs(ctx)
+	}
+
 	return true
+}
+
+// loadsByItself reports whether the auto-loader would load the run info
+// again, among the runs the server knows.
+func (s *Server) loadsByItself(info *inventory.Info, known []inventory.Info) bool {
+	config := info.ID.ConfigID()
+	policy := s.config.Policies.For(config)
+	if !s.config.AutoLoad || !policy.AutoLoad || !info.UserUnloadedAt.IsZero() {
+		return false
+	}
+	var newer uint32
+	for i := range known {
+		if known[i].ID.ConfigID() == config && known[i].ID > info.ID {
+			newer++
+		}
+	}
+
+	return newer < policy.Keep
+}
+
+// countCrashedBuild counts the build a server died in as a failed load,
+// so one that runs it out of memory doesn't take it down at every start.
+func countCrashedBuild(info *inventory.Info, now time.Time) {
+	info.AutoLoadBackoffUntil = autoload.RetryAt(info, now)
+	info.LastAutoLoadFailedAt = now
+	info.AutoLoadFailureCount++
 }
 
 // reconcileCache removes, after recover, the cache directories of runs
@@ -668,7 +714,7 @@ func (s *Server) shutdownResources(ctx context.Context) {
 	if err := s.jobMgr.Shutdown(shutdownCtx); err != nil {
 		s.config.Logger.Error().Err(err).Msg("shutdown job manager")
 	}
-	if err := s.manager.Close(); err != nil {
+	if err := s.manager.Close(); err != nil { //nolint:contextcheck // its last writes must land, whatever ctx says
 		s.config.Logger.Error().Err(err).Msg("close inventory manager")
 	}
 }

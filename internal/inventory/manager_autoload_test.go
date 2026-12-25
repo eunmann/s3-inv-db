@@ -123,3 +123,43 @@ func TestManagerRetract_RestoresPreLoadIntent(t *testing.T) {
 		m.Close()
 	}
 }
+
+// A run that loads after failing is a sign that what broke it is over, so
+// the others backing off may try again. One that never failed says nothing.
+func TestCatalog_RecoveredLoadEndsOtherBackoffs(t *testing.T) {
+	dir := buildKeysIndexDir(t, "a/x")
+	for _, tc := range []struct {
+		name     string
+		failures int
+		wantHeld bool
+	}{{"recovered", 1, false}, {"never failed", 0, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := inventory.NewCatalog(nil)
+			t.Cleanup(func() { _ = m.Close() })
+			const loads, held inventory.ID = "a/inv/run", "b/inv/run"
+			for _, id := range []inventory.ID{loads, held} {
+				if err := m.Register(t.Context(), id, "n", dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			until := time.Now().Add(time.Hour)
+			fail := func(id inventory.ID) {
+				if err := m.RecordAutoLoadFailure(t.Context(), id, "boom", time.Now(), until); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fail(held)
+			for range tc.failures {
+				fail(loads)
+			}
+			// By hand, whatever its own backoff.
+			if err := m.Load(t.Context(), loads); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := m.Get(held)
+			if stillHeld := got.AutoLoadBackoffUntil.After(time.Now()); stillHeld != tc.wantHeld || got.AutoLoadFailureCount != 1 {
+				t.Errorf("held back = %v after %d failures, want %v after 1", stillHeld, got.AutoLoadFailureCount, tc.wantHeld)
+			}
+		})
+	}
+}

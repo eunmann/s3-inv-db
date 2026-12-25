@@ -271,26 +271,37 @@ func TestAutoLoader_SkipsUserUnloadedRuns(t *testing.T) {
 	}
 }
 
-func TestBackoffDelay(t *testing.T) {
-	const minB = time.Minute
-	const maxB = time.Hour
-	cases := []struct {
-		count uint32
-		want  time.Duration
-	}{
-		{0, time.Minute},
-		{1, 2 * time.Minute},
-		{2, 4 * time.Minute},
-		{5, 32 * time.Minute},
-		{6, time.Hour},
-		{32, time.Hour},
-		{99, time.Hour},
-	}
-	for _, c := range cases {
-		got := autoload.BackoffDelay(minB, maxB, c.count)
-		if got != c.want {
-			t.Errorf("backoffDelay(%d) = %v, want %v", c.count, got, c.want)
-		}
+// Failure after failure, a run waits twice as long, from a minute to a
+// day; one the disk budget refuses, which costs no build, at most an hour.
+func TestAutoLoader_BackoffDoublesToItsCap(t *testing.T) {
+	const id = inventory.ID("a/inv/2026-01-01T00-00Z")
+	refused := &loadcontrol.BudgetRefusedError{Plan: budget.Plan{Refusal: "full"}}
+	for _, tc := range []struct {
+		name string
+		err  error
+		last time.Duration
+	}{{"build failure", errBoom, 24 * time.Hour}, {"budget refusal", refused, time.Hour}} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := newCatalog(t)
+			disc := &fakeDiscovery{enabled: true, catalog: mgr, views: []inventory.MergedInventory{view("a", id.Split().Run)}}
+			sub := &inlineSubmitter{}
+			ldr := &fakeLoader{loadErr: tc.err}
+			a := autoload.New(autoload.Config{Policies: keep(1)}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sub, History: noJobs{}, Manager: mgr}, nil)
+			now := time.Unix(1_700_000_000, 0)
+			a.SetClock(func() time.Time { return now })
+			want := time.Minute
+			for try := range 14 {
+				a.Tick(t.Context())
+				info, _ := mgr.Get(id)
+				if got := info.AutoLoadBackoffUntil.Sub(now); got != want || len(sub.submitted) != try+1 {
+					t.Fatalf("after try %d: wait = %v, %d submitted; want %v", try+1, got, len(sub.submitted), want)
+				}
+				now = info.AutoLoadBackoffUntil.Add(-time.Second)
+				a.Tick(t.Context()) // too early
+				now = now.Add(time.Second)
+				want = min(2*want, tc.last)
+			}
+		})
 	}
 }
 
@@ -668,7 +679,7 @@ func testSharedCap(t *testing.T, order []inventory.ID, fits, workers int) {
 		if diff := cmp.Diff(order[:fits], loaded, cmpopts.EquateEmpty()); diff != "" {
 			t.Fatalf("loaded after tick %d (-want +got):\n%s", tick+1, diff)
 		}
-		clk.advance(2 * time.Hour) // past every backoff
+		clk.advance(25 * time.Hour) // past every backoff
 	}
 	if got := builds.Load(); got != int32(fits) {
 		t.Errorf("%d builds over 4 ticks, want %d", got, fits)
@@ -879,7 +890,7 @@ func TestAutoLoader_BrokenNewestRunKeepsTheOlderLoaded(t *testing.T) {
 	disc.views = append(disc.views, view("a", newest.Split().Run))
 	const ticks = 12
 	for tick := range ticks {
-		clk.advance(2 * time.Hour) // past every backoff
+		clk.advance(25 * time.Hour) // past every backoff
 		a.Tick(ctx)
 		if got := state(older); got != inventory.StateLoaded {
 			t.Fatalf("tick %d: the older run is %s, want loaded", tick+1, got)
@@ -889,7 +900,7 @@ func TestAutoLoader_BrokenNewestRunKeepsTheOlderLoaded(t *testing.T) {
 		t.Errorf("builds = %v, want the older run once and the newest retried %d times", builds, ticks)
 	}
 	broken = false
-	clk.advance(2 * time.Hour)
+	clk.advance(25 * time.Hour)
 	a.Tick(ctx)
 	if n, o := state(newest), state(older); n != inventory.StateLoaded || o != inventory.StateNotLoaded {
 		t.Errorf("after the repair the newest is %s and the older %s, want loaded and not_loaded", n, o)

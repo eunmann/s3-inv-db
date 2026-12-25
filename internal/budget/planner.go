@@ -31,6 +31,10 @@ const (
 	KeptOwnReason   = "auto-load does not unload a newer run of the same configuration"
 )
 
+// BothOnDiskReason is in the refusal of a load by hand that would fit the
+// budget but not the volume.
+const BothOnDiskReason = "the runs it replaces stay loaded until its index is built"
+
 // Plan is the eviction plan for a pending load.
 type Plan struct {
 	Refusal string
@@ -169,6 +173,10 @@ func (p *Planner) Plan(in Input) (Plan, error) {
 			plan.Refusal = fmt.Sprintf(
 				"need %d bytes but only %d available, and %s; unload a run or raise --max-index-disk",
 				in.EstimateBytes, plan.FreeBytes, pool.kept)
+		case pool.claimed:
+			plan.Refusal = fmt.Sprintf(
+				"need %d bytes but only %d available while another load replaces the runs this one could; try again once it ends, unload a run or raise --max-index-disk",
+				in.EstimateBytes, plan.FreeBytes)
 		case pool.pinned:
 			plan.Refusal = fmt.Sprintf(
 				"need %d bytes after planned evictions but every remaining run was loaded by hand; unload one or raise --max-index-disk",
@@ -204,6 +212,7 @@ func (p *Planner) Retire(target inventory.ID, all []inventory.Info) []inventory.
 type planPool struct {
 	eligible []inventory.Info
 	pinned   bool   // a pinned run, or one of unknown size, is held back
+	claimed  bool   // another load in progress replaces a run
 	kept     string // why the runs an auto-load may not evict are held back, or ""
 }
 
@@ -217,7 +226,12 @@ func (p *Planner) candidates(in Input) planPool {
 			continue
 		}
 		cfg := configOf(info.ID)
-		if info.State != inventory.StateLoaded || in.spokenFor(info.ID) {
+		if info.State != inventory.StateLoaded {
+			continue
+		}
+		if in.spokenFor(info.ID) {
+			pool.claimed = true
+
 			continue
 		}
 		if info.Pinned {

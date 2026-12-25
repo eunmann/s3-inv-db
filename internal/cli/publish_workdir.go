@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/eunmann/s3-inv-db/internal/filelock"
 	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/rs/zerolog"
-	"golang.org/x/sys/unix"
 )
 
 // A publish build stages its index in a hidden directory under
@@ -74,38 +74,15 @@ var errLockHeld = errors.New("lock already held")
 
 // lockFile takes f's lock, which nothing else can hold yet.
 func lockFile(f *os.File) error {
-	locked, err := tryLock(f)
+	locked, err := filelock.Try(f)
 	if err != nil {
-		return err
+		return fmt.Errorf("take lock: %w", err)
 	}
 	if !locked {
 		return fmt.Errorf("%s: %w", f.Name(), errLockHeld)
 	}
 
 	return nil
-}
-
-// tryLock takes an exclusive flock on f without waiting and reports
-// whether it got it.
-func tryLock(f *os.File) (bool, error) {
-	conn, err := f.SyscallConn()
-	if err != nil {
-		return false, fmt.Errorf("lock %s: %w", f.Name(), err)
-	}
-	var lockErr error
-	if err := conn.Control(func(fd uintptr) {
-		lockErr = unix.Flock(int(fd), unix.LOCK_EX|unix.LOCK_NB)
-	}); err != nil {
-		return false, fmt.Errorf("lock %s: %w", f.Name(), err)
-	}
-	if errors.Is(lockErr, unix.EWOULDBLOCK) {
-		return false, nil
-	}
-	if lockErr != nil {
-		return false, fmt.Errorf("lock %s: %w", f.Name(), lockErr)
-	}
-
-	return true, nil
 }
 
 // Close removes the directory, then releases its lock.
@@ -172,9 +149,12 @@ func reclaimPublishDir(dir string) (bool, error) {
 		return false, fmt.Errorf("open lock: %w", err)
 	}
 	defer f.Close()
-	locked, err := tryLock(f)
-	if err != nil || !locked {
-		return false, err
+	locked, err := filelock.Try(f)
+	if err != nil {
+		return false, fmt.Errorf("take lock: %w", err)
+	}
+	if !locked {
+		return false, nil
 	}
 	// The lock taken must be the one at lockPath now: not a file swapped
 	// in since the Lstat, nor one whose directory another build already

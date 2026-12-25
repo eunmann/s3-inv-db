@@ -44,6 +44,11 @@ func TestSummarizeBuildError(t *testing.T) {
 			want: "Interrupted by a server restart. Load it again to rebuild it.",
 		},
 		{
+			name: "server killed during the build",
+			raw:  "the server was killed during this build",
+			want: "The server was killed during this build, often for running out of memory. Give it more memory, or load the run again.",
+		},
+		{
 			name: "shutdown while the job ran",
 			raw:  "interrupted: the server shut down",
 			want: "Interrupted by a server restart. Load it again to rebuild it.",
@@ -52,6 +57,11 @@ func TestSummarizeBuildError(t *testing.T) {
 			name: "disk budget refused",
 			raw:  "gated load b/i/r: load refused by disk-budget planner: need 1048576 bytes but only 0 available even after evicting every auto-loaded run; raise --max-index-disk",
 			want: "Not enough room in the index disk budget. Unload a run, or raise --max-index-disk.",
+		},
+		{
+			name: "no room beside the runs it replaces",
+			raw:  "gated load b/i/r: load refused by disk-budget planner: " + budget.BothOnDiskReason + ", which needs about 5 MiB of disk, but the volume has 1 MiB free",
+			want: "Not enough disk for the index beside the runs it replaces, which stay loaded until it is built. Unload a run first, or enlarge the volume.",
 		},
 		{
 			name: "disk budget held by its own newer run",

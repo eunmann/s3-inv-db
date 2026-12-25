@@ -35,6 +35,8 @@ func summarizeBuildError(raw string) string {
 	switch {
 	case strings.Contains(lower, "context canceled"):
 		return "Cancelled."
+	case strings.Contains(lower, "server was killed during this build"):
+		return "The server was killed during this build, often for running out of memory. Give it more memory, or load the run again."
 	case strings.Contains(lower, "server restart"), strings.Contains(lower, "server shut down"):
 		return "Interrupted by a server restart. Load it again to rebuild it."
 	case strings.Contains(lower, "lost track of this build"):
@@ -51,6 +53,8 @@ func summarizeBuildError(raw string) string {
 		return "Not enough room in the index disk budget, and auto-load does not unload a newer run of the same configuration. Unload a run, or raise --max-index-disk."
 	case strings.Contains(raw, budget.KeptOtherReason):
 		return "Not enough room in the index disk budget, and auto-load does not unload another configuration's newest run. Unload a run, or raise --max-index-disk."
+	case strings.Contains(raw, budget.BothOnDiskReason):
+		return "Not enough disk for the index beside the runs it replaces, which stay loaded until it is built. Unload a run first, or enlarge the volume."
 	case containsAny(lower, "disk-budget", "disk budget"):
 		return "Not enough room in the index disk budget. Unload a run, or raise --max-index-disk."
 	case containsAny(lower, "no space left", "enospc"):

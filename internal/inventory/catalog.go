@@ -83,6 +83,13 @@ type Catalog struct {
 	seq       uint64
 	persistMu sync.Mutex
 	persisted map[ID]uint64
+	// unsaved holds each inventory's newest change whose write failed,
+	// until saveRetry or Close writes it. Guarded by persistMu, as are
+	// saveRetry and closed.
+	unsaved        map[ID]pendingWrite
+	saveRetry      *time.Timer
+	saveRetryEvery time.Duration
+	closed         bool
 	// prefaultLimit bounds the bytes of the indexes the catalog
 	// prefaults together (planPrefaultLocked).
 	prefaultLimit uint64
@@ -124,6 +131,9 @@ type restoredIndex struct {
 	manifest *format.Manifest
 }
 
+// defaultSaveRetryEvery spaces the retries of failed store writes.
+const defaultSaveRetryEvery = 5 * time.Second
+
 // pendingWrite is one state change to persist, stamped with its
 // position in the catalog's mutation order.
 type pendingWrite struct {
@@ -141,9 +151,12 @@ func NewCatalog(store *Store) *Catalog {
 		inventories:   make(map[ID]*managedInventory),
 		store:         noopMirrorStore{},
 		persisted:     make(map[ID]uint64),
+		unsaved:       make(map[ID]pendingWrite),
 		freeing:       make(map[ID]chan struct{}),
 		prefaultLimit: prefaultLimit(),
 		prefault:      format.Prefault,
+
+		saveRetryEvery: defaultSaveRetryEvery,
 	}
 	if store != nil {
 		c.store = store
@@ -204,18 +217,83 @@ func (c *Catalog) persist(ctx context.Context, w pendingWrite) error {
 	return err
 }
 
+// write logs a failure and keeps the change for a retry, so callers with
+// nobody to tell may drop the error.
 func (c *Catalog) write(ctx context.Context, w pendingWrite) error {
 	c.persistMu.Lock()
 	defer c.persistMu.Unlock()
-	if w.seq <= c.persisted[w.info.ID] {
+	id := w.info.ID
+	if w.seq <= max(c.persisted[id], c.unsaved[id].seq) {
 		return nil
 	}
-	c.persisted[w.info.ID] = w.seq
-	if w.delete {
-		return c.mirrorDelete(ctx, w.info.ID)
+	err := c.saveLocked(ctx, w)
+	if err != nil {
+		c.unsaved[id] = w
+		c.scheduleSaveLocked(context.WithoutCancel(ctx))
 	}
 
-	return c.mirror(ctx, w.info)
+	return err
+}
+
+// saveLocked writes w. The change has happened, so the caller giving up
+// doesn't stop the write. Caller holds persistMu.
+func (c *Catalog) saveLocked(ctx context.Context, w pendingWrite) error {
+	ctx = context.WithoutCancel(ctx)
+	id := w.info.ID
+	save := c.mirror
+	if w.delete {
+		save = func(ctx context.Context, info Info) error { return c.mirrorDelete(ctx, info.ID) }
+	}
+	if err := save(ctx, w.info); err != nil {
+		logging.L().Error().Err(err).Stringer("id", id).Str("state", string(w.info.State)).Bool("delete", w.delete).
+			Msg("save run state; will retry")
+
+		return err
+	}
+	c.persisted[id] = w.seq
+	delete(c.unsaved, id)
+
+	return nil
+}
+
+// scheduleSaveLocked arms the retry of the unsaved changes. Caller holds
+// persistMu.
+func (c *Catalog) scheduleSaveLocked(ctx context.Context) {
+	if c.saveRetry != nil || c.closed {
+		return
+	}
+	c.saveRetry = time.AfterFunc(c.saveRetryEvery, func() {
+		c.persistMu.Lock()
+		defer c.persistMu.Unlock()
+		c.saveRetry = nil
+		if c.closed {
+			return
+		}
+		c.saveUnsavedLocked(ctx)
+		if len(c.unsaved) > 0 {
+			c.scheduleSaveLocked(ctx)
+		}
+	})
+}
+
+// saveUnsavedLocked retries every unsaved change once. Caller holds
+// persistMu.
+func (c *Catalog) saveUnsavedLocked(ctx context.Context) {
+	for id := range c.unsaved {
+		_ = c.saveLocked(ctx, c.unsaved[id]) // logged; stays unsaved
+	}
+}
+
+// stopSaving makes a last attempt at the unsaved changes and ends the
+// retries, as the store may close next.
+func (c *Catalog) stopSaving() {
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
+	c.closed = true
+	if c.saveRetry != nil {
+		c.saveRetry.Stop()
+	}
+	c.saveUnsavedLocked(context.Background())
 }
 
 func (c *Catalog) mirror(ctx context.Context, info Info) error {
@@ -341,13 +419,45 @@ func (c *Catalog) loadInternal(ctx context.Context, id ID, build BuildFunc, pin 
 
 	c.mu.Lock()
 	w, err := c.finishLoadLocked(ctx, id, idx, buildErr, openErr, bytes, loadStartedAt, pin)
+	var unheld []pendingWrite
+	if err == nil && snapshot.AutoLoadFailureCount > 0 {
+		// What broke this run's loads may have broken others'.
+		unheld = c.endBackoffsLocked()
+	}
 	c.mu.Unlock()
 	if w.seq != 0 {
-		// A fresh ctx: ctx may be cancelled, but the outcome must persist.
-		_ = c.persist(context.WithoutCancel(ctx), w)
+		_ = c.persist(ctx, w)
+	}
+	for i := range unheld {
+		_ = c.persist(ctx, unheld[i])
 	}
 
 	return err
+}
+
+// EndBackoffs lets every run held back by failed auto-loads try again. A
+// run that fails again waits from about where it left off.
+func (c *Catalog) EndBackoffs(ctx context.Context) {
+	c.mu.Lock()
+	unheld := c.endBackoffsLocked()
+	c.mu.Unlock()
+	for i := range unheld {
+		_ = c.persist(ctx, unheld[i])
+	}
+}
+
+// endBackoffsLocked returns the changes to persist. Caller holds c.mu.
+func (c *Catalog) endBackoffsLocked() []pendingWrite {
+	now := time.Now()
+	var changed []pendingWrite
+	for _, inv := range c.inventories {
+		if inv.info.AutoLoadBackoffUntil.After(now) {
+			inv.info.AutoLoadBackoffUntil = now
+			changed = append(changed, c.stageLocked(inv.info))
+		}
+	}
+
+	return changed
 }
 
 // waitFreed returns once freed is closed; a nil freed is already free.
@@ -916,6 +1026,7 @@ func (c *Catalog) Remove(ctx context.Context, id ID) error {
 // Close closes all loaded inventories and clears the manager. It blocks
 // until any in-flight WithIndex readers have returned.
 func (c *Catalog) Close() error {
+	c.stopSaving()
 	c.mu.Lock()
 	invs := c.inventories
 	c.inventories = make(map[ID]*managedInventory)

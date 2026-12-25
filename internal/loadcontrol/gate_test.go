@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -472,58 +473,25 @@ func pinSecondVictim(t *testing.T, mgr *inventory.Catalog, dir string, load func
 	return pinned, <-loadErr
 }
 
-// A run the user pins after the gate planned to evict it for disk stays
-// loaded with its cache, and the load is refused for the space it then
-// lacks.
-func TestGate_Load_PinnedAfterPlanningSkipsDiskEviction(t *testing.T) {
-	ctx := t.Context()
+// A run the user pins while the load that would replace it builds stays
+// loaded; with nothing else to evict, the new index is retracted.
+func TestGate_Load_PinnedDuringManualBuildIsKept(t *testing.T) {
 	mgr := inventory.NewCatalog(nil)
 	defer mgr.Close()
 	dir := buildIndexDir(t)
 	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
-	a := inventory.ID("a/inv/2026-01-01T00-00Z")
-	b := inventory.ID("b/inv/2026-01-01T00-00Z")
-	c := inventory.ID("c/inv/2026-01-01T00-00Z")
-	for _, id := range []inventory.ID{a, b, c} {
-		if err := mgr.Register(ctx, id, "n", ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	setup := budget.New(0, 0, mgr.LoadedBytes)
-	setupGate := loadcontrol.New(mgr, setup, budget.NewPlanner(setup, inventory.Policies{}))
-	for _, id := range []inventory.ID{a, b} {
-		if err := setupGate.Load(ctx, id, ok, inventory.GatedLoadOptions{EstimateBytes: 1}); err != nil {
-			t.Fatalf("load %s: %v", id, err)
-		}
-	}
-	info, _ := mgr.Get(a)
-	size := info.IndexBytes
-
-	// c needs the disk of both a and b.
-	tracker := budget.New(2*size, 0, mgr.LoadedBytes)
-	var removed []inventory.ID
-	var removedMu sync.Mutex
-	mgr.SetIndexRemover(func(id inventory.ID) error {
-		removedMu.Lock()
-		defer removedMu.Unlock()
-		removed = append(removed, id)
-
-		return nil
-	})
-	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, inventory.Policies{}))
-	pinned, err := pinSecondVictim(t, mgr, dir, func() error {
-		return gate.Load(ctx, c, ok, inventory.GatedLoadOptions{EstimateBytes: 2 * size, Pin: true})
-	}, [2]inventory.ID{a, b})
-
+	a1, c1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("c/inv/2026-01-01T00-00Z")
+	gate, _, size := budgetedRuns(t, mgr, ok, 0, []inventory.ID{a1}, c1)
+	err := gate.Load(t.Context(), c1, func(ctx context.Context, _ inventory.Info) (string, error) {
+		return dir, reloadByHand(ctx, mgr, a1, dir)
+	}, inventory.GatedLoadOptions{EstimateBytes: size, Pin: true})
 	if _, refused := errors.AsType[*loadcontrol.BudgetRefusedError](err); !refused {
-		t.Errorf("load %s = %v, want BudgetRefusedError", c, err)
+		t.Errorf("load %s = %v, want BudgetRefusedError", c1, err)
 	}
-	if got, _ := mgr.Get(pinned); got.State != inventory.StateLoaded {
-		t.Errorf("pinned %s state = %s, want loaded", pinned, got.State)
-	}
-	// Its reload removed its first index; the gate removes only the other.
-	if got := slices.DeleteFunc(removed, func(id inventory.ID) bool { return id != pinned }); len(got) != 1 {
-		t.Errorf("the pinned %s was removed %d times, want once, by its reload", pinned, len(got))
+	for id, want := range map[inventory.ID]inventory.State{a1: inventory.StateLoaded, c1: inventory.StateNotLoaded} {
+		if got, _ := mgr.Get(id); got.State != want {
+			t.Errorf("%s state = %s, want %s", id, got.State, want)
+		}
 	}
 }
 
@@ -959,22 +927,86 @@ func TestGate_Load_OverlappingAutoLoadsReplaceDifferentRuns(t *testing.T) {
 	}
 }
 
-// A manual load still makes room before it builds.
-func TestGate_Load_ManualLoadEvictsBeforeBuilding(t *testing.T) {
-	mgr := inventory.NewCatalog(nil)
-	defer mgr.Close()
-	dir := buildIndexDir(t)
-	ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+// A load by hand keeps the runs it replaces until its index is built, so
+// one that fails or is cancelled costs none.
+func TestGate_Load_ManualLoadEvictsOnlyOnceBuilt(t *testing.T) {
 	a1, c1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("c/inv/2026-01-01T00-00Z")
-	gate, _, size := budgetedRuns(t, mgr, ok, 0, []inventory.ID{a1}, c1)
-	if err := gate.Load(t.Context(), c1, func(context.Context, inventory.Info) (string, error) {
-		if got, _ := mgr.Get(a1); got.State != inventory.StateNotLoaded {
-			t.Errorf("%s is %s during the build, want not_loaded", a1, got.State)
-		}
+	for _, tc := range []struct {
+		name     string
+		buildErr error
+		want     inventory.State
+	}{
+		{"built", nil, inventory.StateNotLoaded},
+		{"failed", errBuildFailed, inventory.StateLoaded},
+		{"cancelled", context.Canceled, inventory.StateLoaded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := inventory.NewCatalog(nil)
+			defer mgr.Close()
+			dir := buildIndexDir(t)
+			ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+			// With a headroom the new index would fit in, which it must not fill.
+			gate, tracker, size := budgetedRuns(t, mgr, ok, 1, []inventory.ID{a1}, c1)
+			err := gate.Load(t.Context(), c1, func(context.Context, inventory.Info) (string, error) {
+				if got, _ := mgr.Get(a1); got.State != inventory.StateLoaded {
+					t.Errorf("%s is %s during the build, want loaded", a1, got.State)
+				}
 
-		return dir, nil
-	}, inventory.GatedLoadOptions{EstimateBytes: size, Pin: true}); err != nil {
-		t.Fatal(err)
+				return dir, tc.buildErr
+			}, inventory.GatedLoadOptions{EstimateBytes: size, Pin: true})
+			if !errors.Is(err, tc.buildErr) {
+				t.Errorf("load = %v, want %v", err, tc.buildErr)
+			}
+			if got, _ := mgr.Get(a1); got.State != tc.want {
+				t.Errorf("%s is %s after the load, want %s", a1, got.State, tc.want)
+			}
+			if short := tracker.Short(); short != 0 {
+				t.Errorf("%d bytes of the headroom in use", short)
+			}
+		})
+	}
+}
+
+// A load by hand whose index doesn't fit on the volume beside the runs it
+// replaces is refused before it builds, and says what to do.
+func TestGate_Load_ManualLoadNeedsRoomBesideTheRunsItReplaces(t *testing.T) {
+	a1, c1 := inventory.ID("a/inv/2026-01-01T00-00Z"), inventory.ID("c/inv/2026-01-01T00-00Z")
+	for _, tc := range []struct {
+		name    string
+		free    func(size uint64) (uint64, error)
+		refused bool
+	}{
+		{"enough", func(size uint64) (uint64, error) { return size, nil }, false},
+		{"too little", func(size uint64) (uint64, error) { return size - 1, nil }, true},
+		{"unknown", func(uint64) (uint64, error) { return 0, errBuildFailed }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := inventory.NewCatalog(nil)
+			defer mgr.Close()
+			dir := buildIndexDir(t)
+			ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
+			_, tracker, size := budgetedRuns(t, mgr, ok, 0, []inventory.ID{a1}, c1)
+			gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, inventory.Policies{}),
+				loadcontrol.WithDiskFree(func() (uint64, error) { return tc.free(size) }))
+
+			if fit, err := gate.Fit(c1, size); err != nil || fit.Fits == tc.refused || fit.VolumeShort != tc.refused {
+				t.Errorf("fit = %+v, %v; want refused %v", fit, err, tc.refused)
+			}
+			err := gate.Load(t.Context(), c1, ok, inventory.GatedLoadOptions{EstimateBytes: size, Pin: true})
+			refusal, refused := errors.AsType[*loadcontrol.BudgetRefusedError](err)
+			if refused != tc.refused || !refused && err != nil {
+				t.Fatalf("load = %v, want refused %v", err, tc.refused)
+			}
+			if !refused {
+				return
+			}
+			if !strings.Contains(refusal.Error(), budget.BothOnDiskReason) {
+				t.Errorf("refusal %q doesn't say why", refusal)
+			}
+			if got, _ := mgr.Get(a1); got.State != inventory.StateLoaded {
+				t.Errorf("%s is %s after a refused load, want loaded", a1, got.State)
+			}
+		})
 	}
 }
 

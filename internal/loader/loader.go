@@ -18,6 +18,7 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/indexstore"
 	"github.com/eunmann/s3-inv-db/pkg/s3fetch"
 	"github.com/rs/zerolog"
+	"golang.org/x/sys/unix"
 )
 
 //nolint:gochecknoglobals // shared no-op closure so BuildWith doesn't allocate per call
@@ -159,6 +160,16 @@ func (l *Loader) fetchPublished(ctx context.Context, key inventory.CacheKey, out
 	}
 
 	return nil
+}
+
+// DiskFree returns the free bytes of the volume the cache root is on.
+func (l *Loader) DiskFree() (uint64, error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(l.cacheRoot, &st); err != nil {
+		return 0, fmt.Errorf("statfs %s: %w", l.cacheRoot, err)
+	}
+
+	return st.Bavail * uint64(st.Bsize), nil
 }
 
 // RemoveCache deletes a run's on-disk cache. Missing dirs are a no-op

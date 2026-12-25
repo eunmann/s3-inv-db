@@ -25,10 +25,12 @@ import (
 // server binary's CLI flag default stays in sync.
 const DefaultPollInterval = 15 * time.Minute
 
-// Backoff bounds for failed loads: doubling from the first to the second.
+// Backoff bounds for failed loads: doubling from the first to the second,
+// or to the third for one the disk budget refuses, which costs no build.
 const (
-	minBackoff = time.Minute
-	maxBackoff = time.Hour
+	minBackoff        = time.Minute
+	maxBackoff        = 24 * time.Hour
+	maxRefusedBackoff = time.Hour
 )
 
 // Config holds the AutoLoader's settings; a zero PollInterval means
@@ -344,25 +346,23 @@ func (a *AutoLoader) loadOne(ctx context.Context, target inventory.Inventory, ah
 func (a *AutoLoader) recordLoadFailure(ctx context.Context, id inventory.ID, err error) {
 	info, _ := a.manager.Get(id)
 	now := a.now()
-	retryAt := now.Add(backoffDelay(minBackoff, maxBackoff, info.AutoLoadFailureCount))
-	_ = a.manager.RecordAutoLoadFailure(ctx, id, err.Error(), now, retryAt)
-	level := zerolog.ErrorLevel
+	level, limit := zerolog.ErrorLevel, maxBackoff
 	if _, refused := errors.AsType[*loadcontrol.BudgetRefusedError](err); refused {
-		level = zerolog.WarnLevel
+		level, limit = zerolog.WarnLevel, maxRefusedBackoff
 	}
-	a.logger.WithLevel(level).Str("id", string(id)).Time("retry_at", retryAt).Err(err).Msg("autoload: not loaded; backing off")
+	retry := retryAt(&info, now, limit)
+	_ = a.manager.RecordAutoLoadFailure(ctx, id, err.Error(), now, retry) // a failed write is logged and retried
+	a.logger.WithLevel(level).Str("id", string(id)).Time("retry_at", retry).Err(err).Msg("autoload: not loaded; backing off")
 }
 
-// backoffDelay returns minBackoff * 2^count, clamped to maxBackoff and
-// capped against shift overflow when count grows beyond int64 width.
-func backoffDelay(minBackoff, maxBackoff time.Duration, count uint32) time.Duration {
-	if count >= 32 {
-		return maxBackoff
-	}
-	delay := minBackoff << count
-	if delay <= 0 || delay > maxBackoff {
-		return maxBackoff
-	}
+// RetryAt is when a run described by info, whose load failed at now, may
+// load by itself again: after twice its previous wait, as far as it went.
+func RetryAt(info *inventory.Info, now time.Time) time.Time {
+	return retryAt(info, now, maxBackoff)
+}
 
-	return delay
+func retryAt(info *inventory.Info, now time.Time, limit time.Duration) time.Time {
+	waited := info.AutoLoadBackoffUntil.Sub(info.LastAutoLoadFailedAt)
+
+	return now.Add(min(max(2*min(waited, limit), minBackoff), limit))
 }

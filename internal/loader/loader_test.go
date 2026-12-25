@@ -28,6 +28,16 @@ func TestNew_StoresCacheRoot(t *testing.T) {
 	}
 }
 
+func TestDiskFree(t *testing.T) {
+	root := t.TempDir()
+	if free, err := loader.New(root, nil).DiskFree(); err != nil || free == 0 {
+		t.Errorf("DiskFree = %d, %v; want the volume's free bytes", free, err)
+	}
+	if _, err := loader.New(filepath.Join(root, "missing"), nil).DiskFree(); err == nil {
+		t.Error("DiskFree of a missing root succeeded")
+	}
+}
+
 func TestCacheDirFor_NestsBySrcIDRun(t *testing.T) {
 	l := loader.New("/cache", nil)
 	cases := []struct {

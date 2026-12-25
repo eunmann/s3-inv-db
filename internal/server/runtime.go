@@ -5,13 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/migrate"
-	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/pricing"
 	"github.com/rs/zerolog"
 )
@@ -132,8 +130,10 @@ func (o *RuntimeOptions) policies() inventory.Policies {
 
 // Bootstrap turns RuntimeOptions into a ready-to-Run server: it
 // resolves the state DB path, opens the SQLite connection, loads the
-// price table, and constructs Config + Server. The returned cleanup
-// closes the DB; callers must invoke it on exit.
+// price table, and constructs Config + Server. It first locks the cache
+// directory (ErrCacheDirInUse). Cancelling ctx tells the server to stop:
+// dying without that counts as a crash at the next start. The returned cleanup closes the DB and
+// releases the lock; callers must invoke it on exit.
 //
 // The error path closes any partially-initialised resources so the
 // caller never leaks a half-open handle on failure.
@@ -147,20 +147,29 @@ func Bootstrap(ctx context.Context, opts RuntimeOptions) (*Server, func(), error
 		return nil, nil, err
 	}
 
-	dbPath := resolveStateDBPath(opts.CacheDir)
-	// Empty dbPath means OpenStateDB opens an in-memory SQLite — no
-	// parent directory exists or needs to be created. Skipping the
-	// mkdir keeps in-memory startup independent of the CWD.
-	if dbPath != "" {
-		if err := os.MkdirAll(filepath.Dir(dbPath), format.DirPerm); err != nil {
-			return nil, nil, fmt.Errorf("ensure state-db parent dir: %w", err)
+	// Before anything reads or changes what another server may be using.
+	unlock := func() {}
+	var lock *cacheLock // nil without a cache dir
+	if opts.CacheDir != "" {
+		if lock, err = lockCacheDir(opts.CacheDir, opts.Logger); err != nil {
+			return nil, nil, err
+		}
+		unlock = func() {
+			if err := lock.Close(); err != nil {
+				opts.Logger.Error().Err(err).Msg("release cache dir lock")
+			}
 		}
 	}
+
+	// Empty means OpenStateDB opens an in-memory SQLite.
+	dbPath := resolveStateDBPath(opts.CacheDir)
 	// SQLite open + ping is fast and shouldn't be interrupted by a
 	// caller cancelling startup — context.WithoutCancel preserves any
 	// logger/value the parent carries while dropping cancellation.
 	db, err := OpenStateDB(context.WithoutCancel(ctx), dbPath)
 	if err != nil {
+		unlock()
+
 		return nil, nil, fmt.Errorf("open state db: %w", err)
 	}
 	opts.Logger.Info().Str("path", dbPath).Msg("opened state db")
@@ -169,6 +178,7 @@ func Bootstrap(ctx context.Context, opts RuntimeOptions) (*Server, func(), error
 		if cerr := db.Close(); cerr != nil {
 			opts.Logger.Error().Err(cerr).Msg("close state db")
 		}
+		unlock()
 	}
 
 	if err := migrate.Apply(db); err != nil {
@@ -204,14 +214,29 @@ func Bootstrap(ctx context.Context, opts RuntimeOptions) (*Server, func(), error
 		TrustedProxies:           opts.TrustedProxies,
 		AllowedHosts:             opts.AllowedHosts,
 		BasePath:                 opts.BasePath,
+		Crashed:                  lock != nil && lock.crashed,
 	})
 	if err != nil {
 		cleanup()
 
 		return nil, nil, fmt.Errorf("create server: %w", err)
 	}
+	if lock == nil {
+		return srv, cleanup, nil
+	}
+	if err := lock.markRunning(); err != nil {
+		cleanup()
 
-	return srv, cleanup, nil
+		return nil, nil, err
+	}
+	// At once, not after the drain: the server may be killed during it.
+	stopMarking := context.AfterFunc(ctx, func() {
+		if err := lock.markStopped(); err != nil {
+			opts.Logger.Error().Err(err).Msg("note the shutdown")
+		}
+	})
+
+	return srv, func() { stopMarking(); cleanup() }, nil
 }
 
 // BootstrapAndRun is the full happy-path of the binary, factored out so
