@@ -181,7 +181,8 @@ func (s *Scheduler) Submit(parent context.Context, invID inventory.ID, kind Kind
 	// Dedup by inventory: one live job per inventory. The in-memory map is
 	// authoritative — prior-process live jobs are marked aborted at boot,
 	// so it always reflects exactly the jobs this process is running.
-	if existing, ok := s.liveByInventory[invID]; ok {
+	// A job whose final state is still being written has ended.
+	if existing, ok := s.liveByInventory[invID]; ok && !s.live[existing].State.IsTerminal() {
 		s.mu.Unlock()
 		cancel(nil)
 
@@ -577,12 +578,12 @@ func (s *Scheduler) track(j Job) {
 
 // Live returns the newest snapshot of every job whose goroutine is
 // still running: queued, running, or terminal while that state is
-// being written.
+// being written, unless its inventory has a newer job.
 func (s *Scheduler) Live() []Job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]Job, 0, len(s.live))
-	for id := range s.live {
+	for _, id := range s.liveByInventory {
 		out = append(out, s.live[id])
 	}
 
