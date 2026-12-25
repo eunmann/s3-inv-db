@@ -30,17 +30,15 @@ func (h *Handlers) LoadDiscoveredRun(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	// ErrRunLoaded: buildRun has nothing to do.
-	errRunLoaded = errors.New("the run is already loaded")
-	// ErrNoCompletedRun: S3 holds no manifest for the run.
+	errRunLoaded      = errors.New("the run is already loaded")
 	errNoCompletedRun = errors.New("no completed run for this inventory")
 	errFindRun        = errors.New("find run")
 )
 
 // buildRun starts the background build of a run in S3, as the next
 // attempt after prev, or after the run's last build if that failed or was
-// cancelled. Jobs.ErrDuplicateInventory says one is already under way.
-// The build outlives the request that started it.
+// cancelled. It returns jobs.ErrDuplicateInventory when one is already
+// under way. The build outlives the request that started it.
 func (h *Handlers) buildRun(ctx context.Context, id inventory.ID, prev *jobs.Job) error {
 	parts := id.Split()
 	disc, err := h.discovery.Find(ctx, parts.Source, parts.Inventory, parts.Run)
