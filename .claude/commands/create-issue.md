@@ -42,6 +42,7 @@ Scoping reminders for this repo:
 - **Index format changes** — touch the writers (`pkg/extsort`, `pkg/format` builders) or the readers (`pkg/format` readers, `pkg/indexread`)? Read both sides; the on-disk format and its version are a shared contract.
 - **Server changes** — touch handlers, server routes, templates, the `inventory.Catalog`, jobs, auto-load or the budget planner? Read every consumer of the changed types.
 - **Tier / price changes** — `pkg/tiers` or `pkg/pricing`? Trace every caller (CLI, handlers, cost-estimate code paths).
+- **Critical path** — does it touch the index pipeline or the query path (bench/README.md "When to run")? Name the suite and shapes that must be timed, and put any cost the design adds to the user as a tradeoff in Step 3.
 - **Always include** `Makefile`, `.golangci.yml`, `.air.toml`, `infra/Dockerfile*`, `infra/docker-compose.yml`, `docs/`, `cmd/*`.
 
 A good issue captures the full blast radius of a change so the implementer isn't surprised.
@@ -192,7 +193,7 @@ gh issue create \
 - [ ] `make lint` passes with zero warnings
 - [ ] `make test` passes
 - [ ] `make test-race` passes (if concurrency touched)
-- [ ] `make bench-ingest` / `make bench-query` run for ingestion / query changes (only), numbers in the PR's Performance section
+- [ ] Critical-path changes: GitHub timings against `main` (<suite, shapes>) show no slowdown, or the user accepted it when asked; numbers in the PR's Performance section
 - [ ] <Manual verification steps>
 
 ## Risks

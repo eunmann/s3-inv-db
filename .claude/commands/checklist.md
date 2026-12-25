@@ -21,7 +21,8 @@ The linter catches formatting, function length, magic numbers, doc comments, and
 [ ] Nothing derived from S3 keys or names reaches a file path, shell, SQL or HTML unvalidated/unescaped
 [ ] A failure or cancellation never deletes or corrupts data the user already had
 [ ] Memory stays bounded by the documented rules; no per-object or per-child allocation that grows with input on a hot path
-[ ] Ingestion changes ran `make bench-ingest`, data-structure/query changes ran `make bench-query` (nothing else is benchmarked), and the PR's Performance section reports the numbers
+[ ] Critical path (index pipeline or query path, their dependencies, added checks): timed on GitHub against main for every shape it affects, no slowdown in CPU, wall time, peak memory, allocations or index size (bench/README.md "When to run"); or one line on why it cannot alter code that runs there
+[ ] Any slowdown: the user was asked directly, with numbers, and said yes. Without that, it does not merge
 [ ] Concurrency-touching changes run with -race
 ```
 

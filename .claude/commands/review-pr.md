@@ -1,6 +1,6 @@
 ---
 description: "Review a pull request with the review-loop finders and post a structured review. Use when reviewing a PR, your own or someone else's."
-allowed-tools: Bash(gh pr view:*), Bash(gh pr diff:*), Bash(gh pr list:*), Bash(gh pr review:*), Bash(gh api:*), Bash(git fetch:*), Bash(git log:*), Bash(git diff:*), Bash(git merge-base:*), Bash(.claude/scripts/review-scope.sh:*), Read, Grep, Glob, Agent
+allowed-tools: Bash(gh pr view:*), Bash(gh pr diff:*), Bash(gh pr list:*), Bash(gh pr review:*), Bash(gh api:*), Bash(gh run view:*), Bash(git fetch:*), Bash(git log:*), Bash(git diff:*), Bash(git merge-base:*), Bash(.claude/scripts/review-scope.sh:*), Read, Grep, Glob, Agent
 ---
 
 # Review Pull Request
@@ -15,7 +15,13 @@ Use the given PR, or the current branch's. `gh pr view <n> --json number,title,b
 
 ## 2. Find
 
-With `base=$(git merge-base refs/review/base-<n> refs/review/pr-<n>)`, run `.claude/scripts/review-scope.sh $base refs/review/pr-<n>`. Group the directories as `/review-loop` round 1 does: one group per ~1500 changed code lines, at most three. Spawn one `review-finder` agent per group in parallel, mode `full`, with the range `$base..refs/review/pr-<n>` and the group's paths. Also check the PR against its description and linked issue: does it do what it claims? Does its **Performance** section report `make bench-ingest` / `make bench-query` results for an ingestion or query change, or say in one line why no benchmark was needed?
+With `base=$(git merge-base refs/review/base-<n> refs/review/pr-<n>)`, run `.claude/scripts/review-scope.sh $base refs/review/pr-<n>`. Group the directories as `/review-loop` round 1 does: one group per ~1500 changed code lines, at most three. Spawn one `review-finder` agent per group in parallel, mode `full`, with the range `$base..refs/review/pr-<n>`, the group's paths and the PR's Performance section as its critical-path timings. Also check the PR against its description and linked issue: does it do what it claims?
+
+**Critical path.** If the PR touches the index pipeline or the query path, dependency bumps and added checks included (bench/README.md "When to run"), each of these is a `high`, blocking finding:
+
+- No timings against `main` in its **Performance** section, or timings that failed, are noisy, miss a shape the change affects, or are of older code. Check the run with `gh run view`.
+- A slowdown in CPU, wall time, peak memory, allocations or index size without the user's recorded yes to it. A justification by the author is not a yes.
+- "No timings needed" on a change that can alter code that runs there.
 
 ## 3. Synthesize
 

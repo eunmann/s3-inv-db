@@ -94,6 +94,7 @@ If any code changes were made:
 1. Stage the changed files.
 2. Commit with a message like: `fix: address PR review comments`.
 3. Push to the branch.
+4. If a fix touched the critical path (index pipeline or query path, bench/README.md "When to run"), an added check included, the PR's timings are stale: time the new head on GitHub and update the PR's **Performance** section before anyone merges it.
 
 ## Step 6: Summary
 

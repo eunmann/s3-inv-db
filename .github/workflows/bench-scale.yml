@@ -1,18 +1,33 @@
 name: Bench Scale
+run-name: >-
+  ${{ github.event_name == 'schedule' && 'Weekly scale suite'
+  || format('{0} suite: {1} vs {2}', inputs.suite, github.ref_name, inputs.base) }}
 
-# Weekly A/B of the scale suite (bench/suite/scale.txt: 10M-object builds,
-# large indexes) between main and main as of a week earlier, to catch
-# drift the per-PR 1M fixtures can't show. Both sides run on the same
+# A/B benchmark timings on a GitHub runner. Both sides run on the same
 # runner in the same job, interleaved, so the runner's speed cancels out.
 # A regression past the gate's thresholds fails the run; the reports are
-# kept as an artifact either way. Not a merge gate.
+# kept as an artifact either way.
+#
+# Dispatched: the dispatched ref against `base`, for any suite. This is how
+# a critical-path change is timed before it merges (bench/README.md).
+# Weekly: the scale suite (10M-object builds, large indexes), main against
+# main as of a week earlier, to catch drift the 1M fixtures can't show.
 on:
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
     inputs:
+      suite:
+        description: "Suite to time"
+        type: choice
+        options: [ingest, query, scale]
+        required: true
       base:
-        description: "Base ref (default: main as of 7 days ago)"
+        description: "Branch, tag or commit to compare with"
+        required: true
+        default: main
+      rounds:
+        description: "Rounds, 4 to 20 (default: 8, scale 4)"
         required: false
         default: ""
 
@@ -20,12 +35,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}
+  # Every dispatch has its own runner, so it never waits for another.
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'weekly' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
-  scale:
-    name: Scale suite (week over week)
+  bench:
+    name: A/B timings
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -35,33 +51,69 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Pick the base commit
-        id: base
+      - name: Pick the suite and the base commit
+        id: pick
         env:
+          EVENT: ${{ github.event_name }}
+          INPUT_SUITE: ${{ inputs.suite }}
           INPUT_BASE: ${{ inputs.base }}
+          INPUT_ROUNDS: ${{ inputs.rounds }}
         run: |
-          base="$INPUT_BASE"
-          if [ -z "$base" ]; then
+          fail() { echo "::error::$1"; exit 1; }
+          head=$(git rev-parse HEAD)
+          if [ "$EVENT" = schedule ]; then
+            suite=scale rounds='' base_go=''
             base=$(git rev-list -1 --before="7 days ago" HEAD)
+            if [ -z "$base" ] || [ "$base" = "$head" ]; then
+              echo "No commits since the base; nothing to compare."
+              echo "skip=true" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            suite=$INPUT_SUITE rounds=$INPUT_ROUNDS
+            case "$suite" in ingest | query | scale) ;; *) fail "suite must be ingest, query or scale" ;; esac
+            # Under 4 rounds benchstat can't reach p < 0.05, so nothing would ever fail.
+            if [ -n "$rounds" ] && ! [[ $rounds =~ ^([4-9]|1[0-9]|20)$ ]]; then
+              fail "rounds must be 4 to 20"
+            fi
+            # The checkout has other branches only as origin/<name>.
+            base=$(git rev-parse --verify --quiet --end-of-options "refs/remotes/origin/$INPUT_BASE^{commit}") ||
+              base=$(git rev-parse --verify --quiet --end-of-options "$INPUT_BASE^{commit}") ||
+              fail "base is not a branch, tag or commit of this repository"
+            base_go=go$(git show "$base:go.mod" | awk '$1 == "go" { print $2; exit }')
           fi
-          if [ -z "$base" ] || [ "$(git rev-parse "$base")" = "$(git rev-parse HEAD)" ]; then
-            echo "No commits since the base; nothing to compare."
-            echo "skip=true" >>"$GITHUB_OUTPUT"
-            exit 0
+          {
+            echo "skip=false"
+            echo "suite=$suite"
+            echo "rounds=$rounds"
+            echo "base=$base"
+            echo "base_go=$base_go"
+          } >>"$GITHUB_OUTPUT"
+          note="$suite suite: base $base, head $head"
+          if [ "$base" = "$head" ]; then
+            note="$note. Same commit on both sides: this measures noise, not a change"
           fi
-          echo "ref=$base" >>"$GITHUB_OUTPUT"
-          echo "skip=false" >>"$GITHUB_OUTPUT"
-          echo "Comparing $(git rev-parse --short "$base") with $(git rev-parse --short HEAD)"
-      - name: Scale A/B
-        if: steps.base.outputs.skip == 'false'
+          echo "$note"
+          echo "$note" >>"$GITHUB_STEP_SUMMARY"
+      - name: A/B
+        if: steps.pick.outputs.skip == 'false'
         env:
-          BASE_REF: ${{ steps.base.outputs.ref }}
-        run: make bench-scale BASE="$BASE_REF"
+          SUITE: ${{ steps.pick.outputs.suite }}
+          BASE_SHA: ${{ steps.pick.outputs.base }}
+          RUN_ROUNDS: ${{ steps.pick.outputs.rounds }}
+          # The base's own Go version (dispatches only), so an upgrade is timed.
+          BASE_GOTOOLCHAIN: ${{ steps.pick.outputs.base_go }}
+        run: |
+          args=("BASE=$BASE_SHA")
+          if [ -n "$RUN_ROUNDS" ]; then
+            args+=("ROUNDS=$RUN_ROUNDS" "SCALE_ROUNDS=$RUN_ROUNDS")
+          fi
+          make "bench-$SUITE" "${args[@]}"
       - name: Keep the reports
-        if: ${{ always() && steps.base.outputs.skip == 'false' }}
+        if: ${{ always() && steps.pick.outputs.skip == 'false' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bench-scale-${{ github.run_id }}
+          name: bench-${{ steps.pick.outputs.suite }}-${{ github.run_id }}
           path: |
             bench/ab/
             !bench/ab/*/bin/

@@ -88,7 +88,7 @@ For each step in the plan, follow the TDD cycle (see the `tdd` skill):
 4. **Test** — `make test-unit` (`make test` when S3-facing code changed); `-race` for concurrency changes.
 5. **Commit** — one atomic commit per behavior, in the `workflow` skill's Commit Messages format with `Task: impl #<issue>`.
 
-If the change touches ingestion code, run `make bench-ingest BASE=main`; if it touches the index data structures or query code, `make bench-query BASE=main` (bench/README.md "When to run"). Nothing else is benchmarked. Put the result in the PR's **Performance** section.
+**Critical path (index pipeline or query path):** the change cannot merge without timings that show it is no slower. Push the branch and time it on GitHub, never on this machine: `gh workflow run bench-scale.yml --ref <branch> -f suite=ingest|query -f base=main` (packages, shapes and rule: bench/README.md "When to run"). Remove a slowdown, or ask the user to accept it, as its own question with the numbers, what it buys and the alternative. No answer means no merge.
 
 Keep commits focused: one logical change each, independently compilable and passing.
 
@@ -103,6 +103,8 @@ Before creating the PR:
 1. `make lint-check` — zero issues.
 2. `make test-unit` (and `make test` for S3-facing changes) — all green. PR Validation runs the full suite with `-race`.
 3. If the change touched docker or `.air.toml`, smoke-test `make dev` and/or `make docker-prod`.
+
+4. A critical-path change has timings of its final code, and the user has said yes to every slowdown in them.
 
 Do not proceed to the PR until these pass.
 
@@ -119,7 +121,8 @@ Closes #<issue-number>
 - <what changed and why, 1-3 bullets>
 
 ## Performance
-- <suite entry>: <before> → <after> per op, or "No benchmark needed: <reason>."
+- <run URL>; <suite entry>: <before> → <after> (<metric>), or "No timings needed: <why it cannot alter critical-path code>."
+- Accepted tradeoff: <slowdown, what it buys, the user's answer> (only if there is one)
 
 ## Test Plan
 - <how to verify the changes>

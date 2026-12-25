@@ -186,8 +186,8 @@ vuln: ## govulncheck (reachable vulnerabilities only), both modules
 actionlint: ## Lint GitHub Actions workflows
 	$(ACTIONLINT)
 
-# A/B benchmark gate. Run only for ingestion or data-structure/query
-# changes, and only that area's suite — see bench/README.md. Not in CI.
+# A/B benchmark gate for critical-path changes (bench/README.md "When to
+# run"). Timings that decide a merge run on GitHub: bench-scale.yml.
 BASE ?= main
 ROUNDS ?= 8
 bench-ingest: ## A/B the ingestion suite (BASE vs working tree)
