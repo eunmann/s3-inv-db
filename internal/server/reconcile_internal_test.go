@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
@@ -112,6 +113,28 @@ func TestRestore_ReconcileKeepsOnlyLoadedRuns(t *testing.T) {
 	}
 	if dirExists(f.staleDir) {
 		t.Error("the index of a run that isn't loaded survived")
+	}
+}
+
+// A loaded run whose index won't open is removed, says why in the log, and
+// is free to load again at once.
+func TestRestore_UnopenableIndexIsLoggedAndRebuildable(t *testing.T) {
+	f := newRestoreFixture(t)
+	if err := os.Truncate(filepath.Join(f.loadedDir, format.CoreStatsFile), 0); err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	f.srv.restore(t.Context(), zerolog.New(&logs))
+
+	got, _ := f.srv.manager.Get(loadedRunID)
+	if got.State != inventory.StateError || !got.State.CanLoad() || !got.AutoLoadBackoffUntil.IsZero() || !got.UserUnloadedAt.IsZero() {
+		t.Errorf("run = %+v, want in error and held back by nothing", got)
+	}
+	if dirExists(f.loadedDir) {
+		t.Error("the index that won't open survived")
+	}
+	if got.Error == "" || !strings.Contains(logs.String(), got.Error) {
+		t.Errorf("the log doesn't say %q:\n%s", got.Error, logs.String())
 	}
 }
 

@@ -417,7 +417,11 @@ func (s *Server) recover(ctx context.Context, logger zerolog.Logger) bool {
 			continue
 		}
 		final, _ := s.manager.Get(info.ID)
-		logger.Info().Stringer("id", final.ID).Str("state", string(final.State)).Msg("hydrated inventory")
+		event := logger.Info()
+		if info.State == inventory.StateLoaded && final.State != inventory.StateLoaded {
+			event = logger.Warn().Str("reason", final.Error)
+		}
+		event.Stringer("id", final.ID).Str("state", string(final.State)).Msg("hydrated inventory")
 		// Manager.Hydrate already mirrors to invStore (via SetStore),
 		// so no explicit Upsert is required here — but for the
 		// StateLoading→StateError flip we performed above the input,
