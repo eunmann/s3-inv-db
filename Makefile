@@ -1,6 +1,6 @@
 .PHONY: help all build server seeder test test-unit test-browser test-race lint lint-check clean clean-seed seed \
         css css-check dev dev-reset docker-build docker-prod docker-seed docker-down \
-        cover cover-html cover-summary cover-check tidy tidy-check deadcode vuln actionlint bench-ab bench-ingest bench-query bench-scale pgo compose-preflight
+        cover cover-html cover-summary cover-check tidy tidy-check deadcode vuln actionlint test-scripts bench-ab bench-ingest bench-query bench-scale pgo compose-preflight
 
 .DEFAULT_GOAL := help
 
@@ -185,6 +185,9 @@ vuln: ## govulncheck (reachable vulnerabilities only), both modules
 
 actionlint: ## Lint GitHub Actions workflows
 	$(ACTIONLINT)
+
+test-scripts: ## Test the benchmark gate's judging on made-up results
+	scripts/bench-judge-test.sh
 
 # A/B benchmark gate for critical-path changes (bench/README.md "When to
 # run"). Timings that decide a merge run on GitHub: bench-scale.yml.
