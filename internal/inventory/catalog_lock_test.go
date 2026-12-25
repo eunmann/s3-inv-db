@@ -3,6 +3,10 @@ package inventory_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,60 +28,98 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// An Unload waiting for a slow reader must close the index it took out,
-// not one a Load installed meanwhile: that leaked the old index and left
-// the inventory Loaded with no index.
-func TestCatalog_UnloadWaitingOnReaderKeepsNewerLoad(t *testing.T) {
-	ctx := t.Context()
-	c := inventory.NewCatalog(nil)
-	defer c.Close()
+// A Load that starts while an unload still waits for a slow reader must
+// build only once the old index is closed and its files are deleted: the
+// unload otherwise deleted the files the new build had just published.
+// Remove and a budget eviction free the same directory.
+func TestCatalog_LoadWaitsForAPendingUnload(t *testing.T) {
 	const id = "src/inv/run"
-	if err := c.Register(ctx, id, "n", buildKeysIndexDir(t, "a/x", "b/y")); err != nil {
-		t.Fatal(err)
+	frees := map[string]func(*inventory.Catalog) error{
+		"unload": func(c *inventory.Catalog) error { return c.Unload(t.Context(), id) },
+		"evict":  func(c *inventory.Catalog) error { return c.EvictForBudget(t.Context(), id) },
+		"remove": func(c *inventory.Catalog) error { return c.Remove(t.Context(), id) },
 	}
-	if err := c.Load(ctx, id); err != nil {
-		t.Fatal(err)
-	}
+	for name, free := range frees {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			c := inventory.NewCatalog(nil)
+			defer c.Close()
+			dir := filepath.Join(t.TempDir(), "run")
+			c.SetIndexRemover(func(inventory.ID) error { return os.RemoveAll(dir) })
+			built := make(chan struct{}, 2)
+			indexes := []string{buildKeysIndexDir(t, "a/x", "b/y"), buildKeysIndexDir(t, "a/x", "b/y")}
+			build := func(context.Context, inventory.Info) (string, error) {
+				built <- struct{}{}
+				next := indexes[0]
+				indexes = indexes[1:]
 
-	inReader, release := make(chan struct{}), make(chan struct{})
-	readerDone := make(chan error, 1)
-	go func() {
-		readerDone <- c.WithIndex(id, func(*indexread.Index) error {
-			close(inReader)
-			<-release
+				return dir, os.Rename(next, dir)
+			}
+			load := func() error {
+				if err := c.Register(ctx, id, "n", ""); err != nil && !errors.Is(err, inventory.ErrAlreadyExists) {
+					return fmt.Errorf("register: %w", err)
+				}
 
-			return nil
+				return c.AutoLoad(ctx, id, build)
+			}
+			if err := load(); err != nil {
+				t.Fatal(err)
+			}
+			<-built
+
+			inReader, released := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(released) })
+			defer release()
+			readerDone := make(chan error, 1)
+			go func() {
+				readerDone <- c.WithIndex(id, func(*indexread.Index) error {
+					close(inReader)
+					<-released
+
+					return nil
+				})
+			}()
+			<-inReader
+
+			freeDone, loadDone := make(chan error, 1), make(chan error, 1)
+			go func() { freeDone <- free(c) }()
+			waitUntil(t, name+" to start", func() bool {
+				info, _ := c.Get(id)
+
+				return info.State != inventory.StateLoaded
+			})
+			go func() { loadDone <- load() }()
+			waitUntil(t, "the load to start", func() bool {
+				info, _ := c.Get(id)
+
+				return info.State.IsLoading() || info.State.IsLoaded()
+			})
+			select {
+			case <-built:
+				t.Error("the load built while the old index was still being freed")
+			case <-time.After(50 * time.Millisecond):
+			}
+			release()
+			for what, done := range map[string]chan error{"reader": readerDone, name: freeDone, "load": loadDone} {
+				if err := <-done; err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+			}
+
+			if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil {
+				t.Errorf("the new index's files are gone: %v", err)
+			}
+			err := c.WithIndex(id, func(idx *indexread.Index) error {
+				if _, ok := idx.StatsForPrefix("a/"); !ok {
+					return errPrefixMissing
+				}
+
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("the newer load is unusable: %v", err)
+			}
 		})
-	}()
-	<-inReader
-
-	unloadDone := make(chan error, 1)
-	go func() { unloadDone <- c.Unload(ctx, id) }()
-	waitUntil(t, "unload to start", func() bool {
-		info, _ := c.Get(id)
-
-		return info.State == inventory.StateNotLoaded
-	})
-	if err := c.Load(ctx, id); err != nil {
-		t.Fatalf("Load during pending unload: %v", err)
-	}
-	close(release)
-	if err := <-readerDone; err != nil {
-		t.Fatalf("reader: %v", err)
-	}
-	if err := <-unloadDone; err != nil {
-		t.Fatalf("Unload: %v", err)
-	}
-
-	err := c.WithIndex(id, func(idx *indexread.Index) error {
-		if _, ok := idx.StatsForPrefix("a/"); !ok {
-			return errPrefixMissing
-		}
-
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("newer load unusable after the earlier unload finished: %v", err)
 	}
 }
 
@@ -113,7 +155,7 @@ func TestCatalog_ReadsDoNotWaitOnStoreWrites(t *testing.T) {
 	c.SetMirrorForTest(store)
 	defer close(store.release)
 
-	go func() { _ = c.SetPinned(ctx, id, true) }()
+	go func() { _ = c.RecordAutoLoadFailure(ctx, id, "boom", time.Now(), time.Now()) }()
 	<-store.entered
 
 	read := make(chan struct{})

@@ -1,135 +1,54 @@
-{{$root := index .Level.Nav.Crumbs 0}}
-<div class="space-y-6">
-    {{template "level_breadcrumbs" .Level.Nav}}
-
-    {{if .Level.NotFound}}
-    <div class="bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-200 dark:border-yellow-900/50 rounded-md p-6 text-center">
-        <h3 class="text-base font-medium text-yellow-900 dark:text-yellow-200">Prefix not present in either run</h3>
-        <p class="mt-2 text-sm text-yellow-800 dark:text-yellow-300">
-            <code class="bg-yellow-100 dark:bg-yellow-900/50 px-1.5 py-0.5 rounded">{{if .Prefix}}{{.Prefix}}{{else}}{{$root.Label}}{{end}}</code>
-            doesn't exist in either the From or To run. Try a shorter prefix or jump back to a parent.
-        </p>
-        <div class="mt-4">
-            <a href="{{$root.URL}}" hx-get="{{$root.URL}}" hx-target="#compare-target" hx-push-url="true"
-               class="inline-flex items-center px-3 py-1.5 border border-yellow-300 dark:border-yellow-800 rounded-md bg-white dark:bg-gray-800 text-sm font-medium text-yellow-800 dark:text-yellow-300 hover:bg-yellow-50 dark:hover:bg-gray-700">
-                Back to {{$root.Label}}
-            </a>
-        </div>
+{{define "compare_metric"}}{{.Delta.HTML}}{{with .Change}} <span class="s m">({{.}})</span>{{end}}
+<div class="s m">{{.Before.HTML}} <span aria-hidden="true">→</span><span class="sr-only">to</span> {{.After.HTML}}</div>{{end}}
+{{define "compare_total"}}<span><b>{{.Delta.HTML}}</b> {{with .Change}}({{.}}) {{end}}<span class="m">{{.Before.HTML}} <span aria-hidden="true">→</span><span class="sr-only">to</span> {{.After.HTML}}</span></span>{{end}}
+{{define "compare_badge"}}{{if eq . "added"}}<span class="tag up">added</span>{{else if eq . "removed"}}<span class="tag down">removed</span>{{end}}{{end -}}
+{{$root := index .Nav.Crumbs 0 -}}
+{{template "level_state" .Nav}}
+{{if .NotFound}}
+<section class="p">
+    <div class="h"><h1 id="level-title" tabindex="-1">Neither run has a prefix {{.PrefixName}}</h1></div>
+    <div class="foot">Prefixes are case-sensitive and end at a slash. <a href="{{$root.URL}}" hx-get="{{$root.URL}}" hx-target="#compare-target" hx-push-url="true">Back to {{$root.Label}}</a></div>
+</section>
+{{else}}
+<section class="hero" aria-labelledby="level-title">
+    {{template "level_title" .Nav}}
+    <div class="t">
+        {{if .HasCost}}{{template "compare_total" .Self.Cost}}{{end}}
+        {{template "compare_total" .Self.Size}}
+        {{template "compare_total" .Self.Objects}}
     </div>
-    {{else}}
+    <p class="s">{{with .NoCost}}{{.}} {{end}}<a href="{{.SwapURL}}">Swap direction</a> &ensp;<a href="{{.BrowseURL}}">Browse this prefix</a></p>
+</section>
 
-    <section class="bg-white dark:bg-gray-800 shadow sm:rounded-lg" aria-labelledby="compare-level-title">
-        <div class="px-4 py-5 sm:px-6">
-            <h2 id="compare-level-title" class="text-lg leading-6 font-medium text-gray-900 dark:text-gray-100 break-all">
-                {{if .Prefix}}<code class="bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200 px-2 py-1 rounded">{{.Prefix}}</code>{{else}}{{$root.Label}}{{end}}
-            </h2>
-            {{with .Level.Self}}
-            <dl class="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-4">
-                <div>
-                    <dt class="text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">Size change</dt>
-                    <dd class="mt-1 text-2xl sm:text-3xl font-semibold tabular-nums {{deltaClass .BytesSign}}">{{.BytesDeltaH}}{{if .BytesPct}} <span class="text-base font-medium">({{.BytesPct}})</span>{{end}}</dd>
-                    <dd class="mt-1 text-xs tabular-nums text-gray-500 dark:text-gray-400">{{.BytesBeforeH}} → {{.BytesAfterH}}</dd>
-                </div>
-                {{if .HasCost}}
-                <div>
-                    <dt class="text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">Est. cost change / month</dt>
-                    <dd class="mt-1 text-2xl sm:text-3xl font-semibold tabular-nums {{deltaClass .CostSign}}">{{.CostDeltaH}}{{if .CostPct}} <span class="text-base font-medium">({{.CostPct}})</span>{{end}}</dd>
-                    <dd class="mt-1 text-xs tabular-nums text-gray-500 dark:text-gray-400">{{.CostBeforeH}} → {{.CostAfterH}}</dd>
-                </div>
-                {{end}}
-                <div>
-                    <dt class="text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">Objects change</dt>
-                    <dd class="mt-1 text-xl font-semibold tabular-nums {{deltaClass .ObjectsSign}}">{{.ObjectsDeltaH}}{{if .ObjectsPct}} <span class="text-sm font-medium">({{.ObjectsPct}})</span>{{end}}</dd>
-                    <dd class="mt-1 text-xs tabular-nums text-gray-500 dark:text-gray-400">{{.ObjectsBeforeH}} → {{.ObjectsAfterH}}</dd>
-                </div>
-            </dl>
+<section class="p" aria-labelledby="children-title">
+    <div class="h">
+        <h2 id="children-title">Children</h2>
+        <span class="s m">{{if .TotalChildren}}{{.Pagination.FirstRow}}–{{.Pagination.LastRow}} of {{plural .TotalChildren "prefix" "prefixes"}}: {{end}}{{.Status.Added}} added, {{.Status.Removed}} removed, {{.Status.Changed}} changed, {{.Status.Unchanged}} unchanged</span>
+        <a id="level-unchanged" href="{{.ShowUnchangedURL}}" hx-get="{{.ShowUnchangedURL}}" hx-target="#compare-target" hx-push-url="true">{{if .HideUnchanged}}Show unchanged{{else}}Hide unchanged{{end}}</a>
+        {{template "level_pager" (.Nav.Pager "top")}}
+    </div>
+    {{if .Children}}{{$cost := .HasCost}}
+    <table class="stack" role="table" aria-labelledby="children-title">
+        <thead role="rowgroup"><tr role="row">
+            {{template "level_th" .Nav.Sort.segment}}
+            {{template "level_th" .Nav.Sort.status}}
+            {{template "level_th" .Nav.Sort.size}}
+            {{if $cost}}{{template "level_th" .Nav.Sort.cost}}{{end}}
+            {{template "level_th" .Nav.Sort.objects}}
+        </tr></thead>
+        <tbody role="rowgroup">
+            {{range .Children}}
+            <tr role="row"{{if .Direct}} data-direct{{end}}>
+                <td class="n" role="cell">{{if .Direct}}<span class="m">objects directly here</span>{{else if .Href}}<a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#compare-target" hx-push-url="true">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
+                <td role="cell">{{template "compare_badge" .Status}}</td>
+                <td role="cell">{{template "compare_metric" .Size}}</td>
+                {{if $cost}}<td role="cell">{{template "compare_metric" .Cost}}</td>{{end}}
+                <td role="cell">{{template "compare_metric" .Objects}}</td>
+            </tr>
             {{end}}
-            <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
-                <span class="font-medium text-rose-700 dark:text-rose-400">Red: grew</span> · <span class="font-medium text-emerald-700 dark:text-emerald-400">Green: shrank</span>
-            </p>
-            {{if .Level.QueryDurationH}}
-            <p class="mt-1 text-xs text-gray-400 dark:text-gray-500" title="Server-side compare time, excluding HTML template rendering.">Compared in {{.Level.QueryDurationH}}</p>
-            {{end}}
-        </div>
-    </section>
-
-    <section class="bg-white dark:bg-gray-800 shadow sm:rounded-lg" aria-labelledby="compare-children-title">
-        <header class="px-4 py-4 sm:px-6 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between gap-4 flex-wrap">
-            <div>
-                <h3 id="compare-children-title" class="text-md font-medium text-gray-900 dark:text-gray-100">Children</h3>
-                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                    {{if .Level.TotalChildren}}Showing {{.Level.Pagination.FirstRow}}–{{.Level.Pagination.LastRow}} of {{.Level.TotalChildren}}{{else}}No children to show.{{end}}
-                </p>
-                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                    <span class="text-rose-700 dark:text-rose-400">{{.Level.Status.Added}} added</span> ·
-                    <span class="text-emerald-700 dark:text-emerald-400">{{.Level.Status.Removed}} removed</span> ·
-                    {{.Level.Status.Changed}} changed ·
-                    {{.Level.Status.Unchanged}} unchanged
-                </p>
-            </div>
-            <div class="flex items-center gap-4 flex-wrap">
-                <a href="{{.Level.ShowUnchangedURL}}" hx-get="{{.Level.ShowUnchangedURL}}" hx-target="#compare-target" hx-push-url="true"
-                   class="text-sm text-indigo-600 dark:text-indigo-400 hover:underline">{{if .Level.HideUnchanged}}Show unchanged{{else}}Hide unchanged{{end}}</a>
-                {{template "level_pager" .Level.Nav}}
-            </div>
-        </header>
-        {{if .Level.Children}}
-        {{$sort := .Level.Nav.Sort}}
-        <div class="overflow-x-auto">
-        <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
-            <thead class="bg-gray-50 dark:bg-gray-900/30">
-                <tr>
-                    <th scope="col" {{with $sort.status.AriaSort}}aria-sort="{{.}}" {{end}}class="px-4 py-3 sm:px-6 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{{template "level_sort" $sort.status}}</th>
-                    <th scope="col" {{with $sort.segment.AriaSort}}aria-sort="{{.}}" {{end}}class="px-4 py-3 sm:px-6 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{{template "level_sort" $sort.segment}}</th>
-                    <th scope="col" {{with $sort.size.AriaSort}}aria-sort="{{.}}" {{end}}class="px-4 py-3 sm:px-6 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{{template "level_sort" $sort.size}}</th>
-                    <th scope="col" {{with $sort.cost.AriaSort}}aria-sort="{{.}}" {{end}}class="px-4 py-3 sm:px-6 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{{template "level_sort" $sort.cost}}</th>
-                    <th scope="col" {{with $sort.objects.AriaSort}}aria-sort="{{.}}" {{end}}class="px-4 py-3 sm:px-6 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{{template "level_sort" $sort.objects}}</th>
-                    <th class="px-4 py-3 sm:px-6"></th>
-                </tr>
-            </thead>
-            <tbody class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                {{range .Level.Children}}
-                <tr>
-                    <td class="px-4 py-3 sm:px-6 whitespace-nowrap">
-                        {{- if or (eq .Status "added") (eq .Status "removed")}}
-                        <span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full {{compareStatusClass .Status}}">{{.Status}}</span>
-                        {{- else}}
-                        <span class="sr-only">{{.Status}}</span>
-                        {{- end}}
-                    </td>
-                    <td class="px-4 py-3 sm:px-6 whitespace-nowrap">
-                        {{if .HasChildren}}
-                        <a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#compare-target" hx-push-url="true"
-                           class="font-medium text-indigo-600 dark:text-indigo-400 hover:underline font-mono">{{.Segment}}/</a>
-                        {{else}}
-                        <span class="font-medium text-gray-700 dark:text-gray-200 font-mono">{{.Segment}}/</span>
-                        {{end}}
-                    </td>
-                    <td class="px-4 py-3 sm:px-6 whitespace-nowrap tabular-nums">
-                        <div class="font-medium {{deltaClass .BytesSign}}">{{.BytesDeltaH}}{{if .BytesPct}} <span class="text-xs">({{.BytesPct}})</span>{{end}}</div>
-                        <div class="text-xs text-gray-500 dark:text-gray-400">{{.BytesBeforeH}} → {{.BytesAfterH}}</div>
-                    </td>
-                    <td class="px-4 py-3 sm:px-6 whitespace-nowrap tabular-nums">
-                        {{if .HasCost}}
-                        <div class="font-medium {{deltaClass .CostSign}}">{{.CostDeltaH}}{{if .CostPct}} <span class="text-xs">({{.CostPct}})</span>{{end}}</div>
-                        <div class="text-xs text-gray-500 dark:text-gray-400">{{.CostBeforeH}} → {{.CostAfterH}}</div>
-                        {{else}}<span class="text-gray-400 dark:text-gray-500">—</span>{{end}}
-                    </td>
-                    <td class="px-4 py-3 sm:px-6 whitespace-nowrap tabular-nums">
-                        <div class="font-medium {{deltaClass .ObjectsSign}}">{{.ObjectsDeltaH}}{{if .ObjectsPct}} <span class="text-xs">({{.ObjectsPct}})</span>{{end}}</div>
-                        <div class="text-xs text-gray-500 dark:text-gray-400">{{.ObjectsBeforeH}} → {{.ObjectsAfterH}}</div>
-                    </td>
-                    <td class="px-4 py-3 sm:px-6 whitespace-nowrap text-right text-gray-400 dark:text-gray-500" aria-hidden="true">{{if .HasChildren}}→{{end}}</td>
-                </tr>
-                {{end}}
-            </tbody>
-        </table>
-        </div>
-        {{else}}
-        <div class="px-4 py-8 sm:px-6 text-sm text-gray-500 dark:text-gray-400 text-center">
-            {{if .Level.HideUnchanged}}No changes at this prefix. Choose "Show unchanged" to see all children.{{else}}No children under this prefix.{{end}}
-        </div>
-        {{end}}
-    </section>
-    {{end}}
-</div>
+        </tbody>
+    </table>
+    {{if gt .Nav.Pages 1}}<div class="foot">{{template "level_pager" (.Nav.Pager "bottom")}}</div>{{end}}
+    {{else}}<div class="foot m">{{if and .HideUnchanged .Status.Unchanged}}Nothing changed here. Choose "Show unchanged" to see every prefix.{{else}}No prefixes under this one.{{end}}</div>{{end}}
+</section>
+{{end}}

@@ -126,7 +126,7 @@ func TestDetectParquetSchema_Columns(t *testing.T) {
 			schema: parquet.SchemaOf(new(allVersions)),
 			want: ParquetReaderConfig{
 				KeyCol: ColumnAt(1), SizeCol: ColumnAt(5), StorageCol: ColumnAt(6),
-				AccessTierCol: ColumnAt(7), DeleteMarkerCol: ColumnAt(4),
+				AccessTierCol: ColumnAt(7), DeleteMarkerCol: ColumnAt(4), IsLatestCol: ColumnAt(3), VersionIDCol: ColumnAt(2),
 			},
 		},
 		"current_version_without_tier": {

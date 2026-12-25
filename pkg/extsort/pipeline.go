@@ -14,6 +14,7 @@ import (
 
 	"github.com/eunmann/s3-inv-db/internal/memdiag"
 	"github.com/eunmann/s3-inv-db/pkg/extsort/events"
+	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/s3fetch"
 	"github.com/eunmann/s3-inv-db/pkg/s3inventory"
@@ -46,17 +47,55 @@ type Pipeline struct {
 	// runRows counts the rows of every sorted run handed to the merge,
 	// spilled or kept in memory.
 	runRows         atomic.Uint64
-	presentTierMask atomic.Uint32
+	presentTierMask atomic.Uint64
+	source          sourceColumns
 	runFilesMu      sync.Mutex
 	// syncPath makes a published file durable; a seam for tests.
 	syncPath syncFunc
+}
+
+// sourceColumns gathers what the inventory files' columns can tell. A
+// column counts only if every file has it; one file listing versions
+// makes the inventory list them.
+type sourceColumns struct {
+	mu        sync.Mutex
+	bucket    string
+	scannedAt time.Time
+	cols      s3inventory.Columns
+	seen      bool
+}
+
+func (s *sourceColumns) add(c s3inventory.Columns) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.seen {
+		s.cols, s.seen = c, true
+
+		return
+	}
+	s.cols.StorageClass = s.cols.StorageClass && c.StorageClass
+	s.cols.AccessTier = s.cols.AccessTier && c.AccessTier
+	s.cols.IsLatest = s.cols.IsLatest && c.IsLatest
+	s.cols.AllVersions = s.cols.AllVersions || c.AllVersions
+}
+
+// source describes what was indexed, for the index manifest; false when
+// no file was read.
+func (s *sourceColumns) source() (format.Source, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return format.Source{
+		Bucket: s.bucket, ScannedAt: s.scannedAt, StorageClass: s.cols.StorageClass, AccessTier: s.cols.AccessTier,
+		AllVersions: s.cols.AllVersions, IsLatest: s.cols.IsLatest,
+	}, s.seen
 }
 
 // presentTiers expands the tier mask accumulated across all ingest
 // workers into the ascending tier-ID list used to size the sparse
 // tier-stats rows. Empty when no objects were ingested.
 func (p *Pipeline) presentTiers() []tiers.ID {
-	return tierIDsFromMask(uint16(p.presentTierMask.Load()))
+	return tierIDsFromMask(p.presentTierMask.Load())
 }
 
 // Result holds the pipeline execution result.
@@ -384,8 +423,8 @@ func (p *Pipeline) runIngestPhase(ctx context.Context, manifestURI string) error
 // its manifest's schema. A Parquet manifest's fileSchema is a Parquet
 // message, not a column list, and its reader takes the columns from
 // each file's own schema, so it has none here.
-func manifestColumns(manifest *s3fetch.Manifest, format s3fetch.InventoryFormat) (s3inventory.CSVReaderConfig, error) {
-	if format != s3fetch.InventoryFormatCSV {
+func manifestColumns(manifest *s3fetch.Manifest, chunkFormat s3fetch.InventoryFormat) (s3inventory.CSVReaderConfig, error) {
+	if chunkFormat != s3fetch.InventoryFormatCSV {
 		return s3inventory.CSVReaderConfig{}, nil
 	}
 	key, err := manifest.KeyColumnIndex()
@@ -400,9 +439,11 @@ func manifestColumns(manifest *s3fetch.Manifest, format s3fetch.InventoryFormat)
 	return s3inventory.CSVReaderConfig{
 		KeyCol:          s3inventory.ColumnAt(key),
 		SizeCol:         s3inventory.ColumnAt(size),
-		StorageCol:      s3inventory.ColumnAt(manifest.StorageClassColumnIndex()),
-		AccessTierCol:   s3inventory.ColumnAt(manifest.AccessTierColumnIndex()),
-		DeleteMarkerCol: s3inventory.ColumnAt(manifest.DeleteMarkerColumnIndex()),
+		StorageCol:      s3inventory.ColumnAt(manifest.OptionalColumnIndex("StorageClass")),
+		AccessTierCol:   s3inventory.ColumnAt(manifest.OptionalColumnIndex("IntelligentTieringAccessTier")),
+		DeleteMarkerCol: s3inventory.ColumnAt(manifest.OptionalColumnIndex("IsDeleteMarker")),
+		IsLatestCol:     s3inventory.ColumnAt(manifest.OptionalColumnIndex("IsLatest")),
+		VersionIDCol:    s3inventory.ColumnAt(manifest.OptionalColumnIndex("VersionId")),
 	}, nil
 }
 
@@ -420,14 +461,17 @@ func (p *Pipeline) setupIngestConfig(ctx context.Context, manifestURI string) (*
 		return nil, fmt.Errorf("fetch manifest: %w", err)
 	}
 
-	format, err := manifest.DetectFormat()
+	chunkFormat, err := manifest.DetectFormat()
 	if err != nil {
 		return nil, fmt.Errorf("inventory format: %w", err)
 	}
-	cols, err := manifestColumns(manifest, format)
+	cols, err := manifestColumns(manifest, chunkFormat)
 	if err != nil {
 		return nil, err
 	}
+
+	p.source.bucket = manifest.SourceBucket
+	p.source.scannedAt, _ = manifest.CreatedAt()
 
 	destBucket, err := manifest.DestinationBucketName()
 	if err != nil {
@@ -448,7 +492,7 @@ func (p *Pipeline) setupIngestConfig(ctx context.Context, manifestURI string) (*
 
 	return &ingestConfig{
 		manifest:   manifest,
-		format:     format,
+		format:     chunkFormat,
 		destBucket: destBucket,
 		csvColumns: cols,
 		numWorkers: numWorkers,
@@ -872,6 +916,7 @@ func (p *Pipeline) streamChunkIntoAggregator(ctx context.Context, fetched fetche
 		return fmt.Errorf("open inventory reader: %w", err)
 	}
 	defer reader.Close()
+	p.source.add(reader.Columns())
 
 	const (
 		ctxCheckInterval = 4096
@@ -906,11 +951,11 @@ func (p *Pipeline) streamChunkIntoAggregator(ctx context.Context, fetched fetche
 		if err != nil {
 			return fmt.Errorf("read inventory row: %w", err)
 		}
-		tierID, err := tiers.FromS3(row.StorageClass, row.AccessTier)
+		tierID, err := rowTier(&row)
 		if err != nil {
 			return fmt.Errorf("classify %q in %s: %w", row.Key, job.key, err)
 		}
-		agg.AddObject(row.Key, row.Size, tiers.Resolve(tierID, row.Size))
+		agg.AddObject(row.Key, row.Size, tierID)
 		rowsParsed++
 		bytesAdded += int64(row.Size)
 		if agg.Full() || rowsParsed%midChunkFlushInterval == 0 &&
@@ -961,6 +1006,21 @@ func (p *Pipeline) streamChunkIntoAggregator(ctx context.Context, fetched fetche
 	return nil
 }
 
+// rowTier returns the tier row counts in: its class, by size, and whether
+// it is a noncurrent version.
+func rowTier(row *s3inventory.Row) (tiers.ID, error) {
+	id, err := tiers.FromS3(row.StorageClass, row.AccessTier)
+	if err != nil {
+		return 0, err //nolint:wrapcheck // the caller names the row
+	}
+	id = tiers.Resolve(id, row.Size)
+	if row.Noncurrent {
+		id = tiers.Noncurrent(id)
+	}
+
+	return id, nil
+}
+
 // openParquetReader uses the *DownloadedObject's ReaderAt directly,
 // avoiding a second temp-file copy. Falls back to stream-based open
 // only when Size() reports an error (in practice impossible — the
@@ -996,7 +1056,7 @@ func (p *Pipeline) flushAggregator(ctx context.Context, agg *Aggregator, workerI
 	// Fold this worker's tier mask into the pipeline-wide set. The mask
 	// survives a spill, so ORing on every flush captures the worker's full
 	// lifetime regardless of which flush is the last.
-	p.presentTierMask.Or(uint32(agg.TierMask()))
+	p.presentTierMask.Or(agg.TierMask())
 
 	aggMemory := agg.EstimatedMemoryUsage()
 	if agg.PrefixCount() == 0 {
@@ -1084,7 +1144,7 @@ func (p *Pipeline) flushAggregator(ctx context.Context, agg *Aggregator, workerI
 // has read them, which is before the index is finalized. Under heap
 // pressure the worker spills them instead.
 func (p *Pipeline) keepResidual(agg *Aggregator) error {
-	p.presentTierMask.Or(uint32(agg.TierMask()))
+	p.presentTierMask.Or(agg.TierMask())
 	w := newMemRunWriter()
 	if _, err := agg.writeRun(&w.enc); err != nil {
 		return fmt.Errorf("encode memory run: %w", err)
@@ -1295,6 +1355,13 @@ func (p *Pipeline) buildIndex(ctx context.Context, builder *IndexBuilder, rows R
 func (p *Pipeline) fillAndFinalize(ctx context.Context, builder *IndexBuilder, rows RowIterator, rowsDone func()) error {
 	if err := builder.SetPresentTiers(p.presentTiers()); err != nil {
 		return fmt.Errorf("set present tiers: %w", err)
+	}
+	source, ok := p.source.source()
+	if ok {
+		builder.SetSource(source)
+	}
+	if ok && !source.StorageClass {
+		builder.OmitTiers()
 	}
 	if rows != nil {
 		if err := builder.AddAll(ctx, rows); err != nil {

@@ -17,8 +17,8 @@ import (
 )
 
 // ErrAutoLoadWithoutBudget is returned by Bootstrap when AutoLoad is
-// enabled without --max-index-disk. Forcing operators to size the
-// budget up front prevents an unbounded poller from filling the disk.
+// asked for without --max-index-disk: loading every new run would fill
+// the disk.
 var ErrAutoLoadWithoutBudget = errors.New("--auto-load requires --max-index-disk")
 
 // RuntimeOptions is the binary-level configuration the server entry
@@ -36,20 +36,17 @@ type RuntimeOptions struct {
 	// pricing.DefaultUSEast1Prices.
 	PriceTablePath string
 
-	// AutoLoad turns on the background poller that automatically loads
-	// the newest run of every opted-in inventory configuration. When
-	// true, MaxIndexDisk MUST be set — otherwise Bootstrap refuses to
-	// start so the operator confronts the disk-budget decision before
-	// the process discovers a billion-object inventory.
-	AutoLoad bool
+	// AutoLoad loads the newest runs of every inventory by themselves,
+	// except those InventoryConfigs turns off. Nil means on when
+	// MaxIndexDisk is set; true needs MaxIndexDisk.
+	AutoLoad *bool
 
 	// PollInterval governs how often the auto-loader hits S3 for new
 	// runs. Default 15m.
 	PollInterval time.Duration
 
 	// MaxIndexDisk caps the on-disk index footprint in bytes, for manual
-	// and automatic loads alike. Required when AutoLoad is true: auto-load
-	// without a budget is refused to keep the configuration fail-fast.
+	// and automatic loads alike.
 	MaxIndexDisk uint64
 
 	// IndexHeadroomBytes is reserved unused space inside MaxIndexDisk so
@@ -61,9 +58,8 @@ type RuntimeOptions struct {
 	// builds) run at once; the rest queue. Default 1.
 	MaxConcurrentJobs int
 
-	// AutoLoadRetentionDefault is the retention a configuration gets
-	// when it is stored without one: an inventories[] entry with no
-	// retention_count, or a UI toggle on a new configuration. Default 2.
+	// AutoLoadRetentionDefault is how many runs of a configuration stay
+	// loaded when InventoryConfigs doesn't say. Default 2.
 	AutoLoadRetentionDefault uint32
 
 	// DiscoveryRefreshInterval governs how often the background
@@ -83,13 +79,15 @@ type RuntimeOptions struct {
 	// entries determine the client IP. Empty: the TCP peer is the client.
 	TrustedProxies []netip.Prefix
 
+	// AllowedHosts are the host names (appconfig.ParseHosts) requests may
+	// name in Host. Empty: any.
+	AllowedHosts []string
+
 	// BasePath is the URL prefix the server is served under; see
 	// Config.BasePath.
 	BasePath string
 
-	// InventoryConfigs declares per-configuration auto-load + retention
-	// settings to upsert at startup. Typically populated from the JSON
-	// config file.
+	// InventoryConfigs are the JSON config file's inventories[].
 	InventoryConfigs []InventoryConfigEntry
 
 	Logger zerolog.Logger
@@ -97,8 +95,7 @@ type RuntimeOptions struct {
 
 // InventoryConfigEntry mirrors the JSON config file's inventories[].
 // Duplicated here so pkg/server doesn't import internal/appconfig. A nil
-// AutoLoad and a zero RetentionCount are fields the file leaves to the
-// UI.
+// AutoLoad means on, a zero RetentionCount the server's default.
 type InventoryConfigEntry struct {
 	AutoLoad       *bool
 	Source         string
@@ -106,18 +103,28 @@ type InventoryConfigEntry struct {
 	RetentionCount uint32
 }
 
-// managedConfigs returns which settings the config file sets for each
-// configuration it lists: those it applies at startup and the UI may
-// not change. A later entry for the same configuration wins, as it does
-// when the entries are applied.
-func managedConfigs(entries []InventoryConfigEntry) inventory.ManagedConfigs {
-	if len(entries) == 0 {
-		return nil
+// autoLoad reports whether new runs load by themselves.
+func (o *RuntimeOptions) autoLoad() (bool, error) {
+	switch {
+	case o.AutoLoad == nil:
+		return o.MaxIndexDisk > 0, nil
+	case *o.AutoLoad && o.MaxIndexDisk == 0:
+		return false, ErrAutoLoadWithoutBudget
+	default:
+		return *o.AutoLoad, nil
 	}
-	out := make(inventory.ManagedConfigs, len(entries))
-	for i := range entries {
-		e := &entries[i]
-		out[e.Source+"/"+e.Name] = inventory.ManagedFields{AutoLoad: e.AutoLoad != nil, Retention: e.RetentionCount > 0}
+}
+
+// policies returns what auto-load does with each configuration. A later
+// entry for the same configuration wins.
+func (o *RuntimeOptions) policies() inventory.Policies {
+	out := inventory.Policies{
+		Default:  inventory.Policy{AutoLoad: true, Keep: o.AutoLoadRetentionDefault},
+		ByConfig: make(map[string]inventory.Policy, len(o.InventoryConfigs)),
+	}
+	for i := range o.InventoryConfigs {
+		e := &o.InventoryConfigs[i]
+		out.ByConfig[e.Source+"/"+e.Name] = inventory.Policy{AutoLoad: e.AutoLoad == nil || *e.AutoLoad, Keep: e.RetentionCount}
 	}
 
 	return out
@@ -131,8 +138,9 @@ func managedConfigs(entries []InventoryConfigEntry) inventory.ManagedConfigs {
 // The error path closes any partially-initialised resources so the
 // caller never leaks a half-open handle on failure.
 func Bootstrap(ctx context.Context, opts RuntimeOptions) (*Server, func(), error) {
-	if opts.AutoLoad && opts.MaxIndexDisk == 0 {
-		return nil, nil, ErrAutoLoadWithoutBudget
+	autoLoad, err := opts.autoLoad()
+	if err != nil {
+		return nil, nil, err
 	}
 	priceTable, err := loadPriceTable(opts.PriceTablePath, opts.Logger)
 	if err != nil {
@@ -184,17 +192,17 @@ func Bootstrap(ctx context.Context, opts RuntimeOptions) (*Server, func(), error
 		IndexSource:              opts.IndexSource,
 		CacheDir:                 opts.CacheDir,
 		DB:                       db,
-		AutoLoad:                 opts.AutoLoad,
+		AutoLoad:                 autoLoad,
 		PollInterval:             opts.PollInterval,
 		MaxIndexDisk:             opts.MaxIndexDisk,
 		IndexHeadroomBytes:       opts.IndexHeadroomBytes,
 		MaxConcurrentJobs:        opts.MaxConcurrentJobs,
-		AutoLoadRetentionDefault: opts.AutoLoadRetentionDefault,
+		Policies:                 opts.policies(),
 		DiscoveryRefreshInterval: opts.DiscoveryRefreshInterval,
 		QueryBatchMax:            opts.QueryBatchMax,
 		LevelCacheBytes:          opts.LevelCacheBytes,
-		ManagedConfigs:           managedConfigs(opts.InventoryConfigs),
 		TrustedProxies:           opts.TrustedProxies,
+		AllowedHosts:             opts.AllowedHosts,
 		BasePath:                 opts.BasePath,
 	})
 	if err != nil {
@@ -202,53 +210,8 @@ func Bootstrap(ctx context.Context, opts RuntimeOptions) (*Server, func(), error
 
 		return nil, nil, fmt.Errorf("create server: %w", err)
 	}
-	if err := applyInventoryConfigs(ctx, srv.configStore, opts.InventoryConfigs); err != nil {
-		cleanup()
-
-		return nil, nil, fmt.Errorf("apply inventory configs: %w", err)
-	}
 
 	return srv, cleanup, nil
-}
-
-func applyInventoryConfigs(ctx context.Context, store *inventory.ConfigStore, entries []InventoryConfigEntry) error {
-	if store == nil || len(entries) == 0 {
-		return nil
-	}
-	for i := range entries {
-		e := &entries[i]
-		existing, err := store.Get(ctx, e.Source, e.Name)
-		switch {
-		case err == nil:
-			if e.AutoLoad != nil {
-				existing.AutoLoad = *e.AutoLoad
-			}
-			if e.RetentionCount > 0 {
-				existing.RetentionCount = e.RetentionCount
-			}
-			if err := store.Upsert(ctx, existing); err != nil {
-				return fmt.Errorf("update %s/%s: %w", e.Source, e.Name, err)
-			}
-
-			continue
-		case errors.Is(err, inventory.ErrStoreNotFound):
-			// fall through to insert path below
-		default:
-			return fmt.Errorf("get %s/%s: %w", e.Source, e.Name, err)
-		}
-		// An entry without retention_count takes the store's default:
-		// the server's auto_load_retention_default.
-		if err := store.Upsert(ctx, inventory.Config{
-			Source:         e.Source,
-			Name:           e.Name,
-			AutoLoad:       e.AutoLoad != nil && *e.AutoLoad,
-			RetentionCount: e.RetentionCount,
-		}); err != nil {
-			return fmt.Errorf("insert %s/%s: %w", e.Source, e.Name, err)
-		}
-	}
-
-	return nil
 }
 
 // BootstrapAndRun is the full happy-path of the binary, factored out so

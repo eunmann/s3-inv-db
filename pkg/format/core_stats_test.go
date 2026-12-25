@@ -18,7 +18,7 @@ func TestCoreStatsAdaptiveWidths_RoundTrip(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
 		count, totalBytes uint64
-		tierMask          uint16
+		tierMask          uint64
 		wantStride        format.CoreStatsStride
 	}{
 		{
@@ -79,7 +79,7 @@ func TestCoreStatsAdaptiveWidths_RoundTrip(t *testing.T) {
 }
 
 // writeOneRow builds a one-row core_stats file in outDir.
-func writeOneRow(outDir string, count, totalBytes uint64, tierMask uint16) error {
+func writeOneRow(outDir string, count, totalBytes, tierMask uint64) error {
 	if err := os.MkdirAll(outDir, 0o750); err != nil {
 		return fmt.Errorf("mkdir: %w", err)
 	}
@@ -129,14 +129,14 @@ func BenchmarkCoreStatsWriter(b *testing.B) {
 	for range b.N {
 		var plan format.CoreStatsPlan
 		for i := range uint64(rows) {
-			plan.Add(i%1000, i*i%(1<<40), uint16(i%4))
+			plan.Add(i%1000, i*i%(1<<40), i%4)
 		}
 		w, err := format.NewCoreStatsWriter(b.TempDir(), &plan, format.TierMaskPlain, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
 		for i := range uint64(rows) {
-			if err := w.Add(i%1000, i*i%(1<<40), min(2*i+1, rows), uint16(i%4)); err != nil {
+			if err := w.Add(i%1000, i*i%(1<<40), min(2*i+1, rows), i%4); err != nil {
 				b.Fatal(err)
 			}
 		}

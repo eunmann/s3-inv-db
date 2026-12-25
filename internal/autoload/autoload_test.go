@@ -4,14 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/eunmann/s3-inv-db/internal/autoload"
+	"github.com/eunmann/s3-inv-db/internal/budget"
 	"github.com/eunmann/s3-inv-db/internal/inventory"
 	"github.com/eunmann/s3-inv-db/internal/jobs"
+	"github.com/eunmann/s3-inv-db/internal/loadcontrol"
+	"github.com/eunmann/s3-inv-db/pkg/extsort"
 	"github.com/eunmann/s3-inv-db/pkg/extsort/events"
+	"github.com/eunmann/s3-inv-db/pkg/format"
+	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
 // inlineSubmitter stands in for the jobs scheduler: it records the
@@ -39,7 +46,6 @@ var errBoom = errors.New("boom")
 type fakeDiscovery struct {
 	listErr  error
 	catalog  *inventory.Catalog // when set, PrepareDiscovered registers here
-	onList   func()             // runs inside List, e.g. to model a user edit mid-poll
 	views    []inventory.MergedInventory
 	listCall int
 	mu       sync.Mutex
@@ -57,9 +63,6 @@ func (f *fakeDiscovery) List(_ context.Context) ([]inventory.MergedInventory, er
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listCall++
-	if f.onList != nil {
-		f.onList()
-	}
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -107,19 +110,23 @@ func (f *fakeLoader) AutoLoad(_ context.Context, disc inventory.Inventory, _ eve
 	return nil
 }
 
-func newFakeStores(t *testing.T) (*inventory.ConfigStore, *inventory.Catalog) {
-	t.Helper()
-	db := openTestDB(t)
-	cs := inventory.NewConfigStore(db)
-	store, _ := inventory.NewStore(db)
-	mgr := inventory.NewCatalog(store)
+// keep turns auto-load on for every configuration, keeping n runs.
+func keep(n uint32) inventory.Policies {
+	return inventory.Policies{Default: inventory.Policy{AutoLoad: true, Keep: n}}
+}
 
-	return cs, mgr
+func newCatalog(t *testing.T) *inventory.Catalog {
+	t.Helper()
+	store, err := inventory.NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return inventory.NewCatalog(store)
 }
 
 func TestAutoLoader_PicksNewestUnloadedRun(t *testing.T) {
-	cs, mgr := newFakeStores(t)
-	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true, RetentionCount: 2})
+	mgr := newCatalog(t)
 
 	disc := &fakeDiscovery{
 		enabled: true,
@@ -131,7 +138,7 @@ func TestAutoLoader_PicksNewestUnloadedRun(t *testing.T) {
 	}
 	ldr := &fakeLoader{}
 	sub := &inlineSubmitter{}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sub, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sub, History: noJobs{}, Manager: mgr}, nil)
 	a.Tick(t.Context())
 
 	if len(ldr.loaded) != 1 {
@@ -148,8 +155,7 @@ func TestAutoLoader_PicksNewestUnloadedRun(t *testing.T) {
 }
 
 func TestAutoLoader_SkipsConfigsWithAutoLoadOff(t *testing.T) {
-	cs, mgr := newFakeStores(t)
-	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: false})
+	mgr := newCatalog(t)
 
 	disc := &fakeDiscovery{
 		enabled: true,
@@ -158,7 +164,7 @@ func TestAutoLoader_SkipsConfigsWithAutoLoadOff(t *testing.T) {
 		},
 	}
 	ldr := &fakeLoader{}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{Policies: inventory.Policies{}}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, Manager: mgr}, nil)
 	a.Tick(t.Context())
 	if len(ldr.loaded) != 0 {
 		t.Errorf("expected 0 loads (auto-load off), got %d", len(ldr.loaded))
@@ -166,8 +172,7 @@ func TestAutoLoader_SkipsConfigsWithAutoLoadOff(t *testing.T) {
 }
 
 func TestAutoLoader_SkipsUserUnloadedRuns(t *testing.T) {
-	cs, mgr := newFakeStores(t)
-	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true})
+	mgr := newCatalog(t)
 
 	// Hydrate an Info that's NotLoaded but carries a UserUnloadedAt
 	// stamp — simulating "user manually unloaded earlier".
@@ -189,32 +194,10 @@ func TestAutoLoader_SkipsUserUnloadedRuns(t *testing.T) {
 		},
 	}
 	ldr := &fakeLoader{}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, Manager: mgr}, nil)
 	a.Tick(t.Context())
 	if len(ldr.loaded) != 0 {
 		t.Errorf("expected 0 loads (user-unloaded), got %d", len(ldr.loaded))
-	}
-}
-
-func TestAutoLoader_PollFailureSetsBackoff(t *testing.T) {
-	cs, mgr := newFakeStores(t)
-	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true})
-
-	disc := &fakeDiscovery{enabled: true, listErr: errBoom}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
-	a.Tick(t.Context())
-	cfg, err := cs.Get(t.Context(), "bkt", "inv")
-	if err != nil {
-		t.Fatalf("get cfg: %v", err)
-	}
-	if cfg.PollFailureCount != 1 {
-		t.Errorf("PollFailureCount = %d, want 1", cfg.PollFailureCount)
-	}
-	if cfg.LastPollError != "boom" {
-		t.Errorf("LastPollError = %q, want boom", cfg.LastPollError)
-	}
-	if cfg.PollBackoffUntil.IsZero() {
-		t.Error("PollBackoffUntil should be set after a poll failure")
 	}
 }
 
@@ -241,22 +224,8 @@ func TestBackoffDelay(t *testing.T) {
 	}
 }
 
-func TestAutoLoader_BackoffSuppressesPolling(t *testing.T) {
-	cs, mgr := newFakeStores(t)
-	future := time.Now().Add(time.Hour)
-	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true, PollBackoffUntil: future})
-
-	disc := &fakeDiscovery{enabled: true}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
-	a.Tick(t.Context())
-	if disc.listCall != 0 {
-		t.Errorf("Discovery.List should be skipped during backoff, got %d calls", disc.listCall)
-	}
-}
-
 func TestAutoLoader_SkipsDuplicateSubmission(t *testing.T) {
-	cs, mgr := newFakeStores(t)
-	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true})
+	mgr := newCatalog(t)
 
 	disc := &fakeDiscovery{
 		enabled: true,
@@ -267,7 +236,7 @@ func TestAutoLoader_SkipsDuplicateSubmission(t *testing.T) {
 	ldr := &fakeLoader{}
 	// Scheduler reports a live job already exists for this inventory.
 	sub := &inlineSubmitter{err: jobs.ErrDuplicateInventory}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sub, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sub, History: noJobs{}, Manager: mgr}, nil)
 	a.Tick(t.Context())
 
 	if len(sub.submitted) != 1 {
@@ -279,8 +248,7 @@ func TestAutoLoader_SkipsDuplicateSubmission(t *testing.T) {
 }
 
 func TestAutoLoader_LoadFailureRecordsBackoff(t *testing.T) {
-	cs, mgr := newFakeStores(t)
-	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true})
+	mgr := newCatalog(t)
 	id := inventory.ID("bkt/inv/2026-01-01T00-00Z")
 	if err := mgr.Hydrate(t.Context(), inventory.Info{ID: id, Name: "x", Path: "p", State: inventory.StateNotLoaded}, ""); err != nil {
 		t.Fatalf("hydrate: %v", err)
@@ -293,7 +261,7 @@ func TestAutoLoader_LoadFailureRecordsBackoff(t *testing.T) {
 		},
 	}
 	ldr := &fakeLoader{loadErr: errBoom}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, Manager: mgr}, nil)
 	a.Tick(t.Context())
 
 	info, ok := mgr.Get(id)
@@ -316,10 +284,7 @@ func runView(run string) inventory.MergedInventory {
 // loaded: doing so evicts a newer run, which the next tick reloads —
 // an evict/rebuild loop costing a full S3 download per tick.
 func TestAutoLoader_NeverLoadsBeyondRetention(t *testing.T) {
-	cs, mgr := newFakeStores(t)
-	if err := cs.SetPolicy(t.Context(), "bkt", "inv", true, 2); err != nil {
-		t.Fatal(err)
-	}
+	mgr := newCatalog(t)
 	for _, run := range []string{"2026-01-02T00-00Z", "2026-01-03T00-00Z"} {
 		// Loading state stands in for loaded: both are skipped as targets.
 		if err := mgr.Hydrate(t.Context(), inventory.Info{ID: inventory.ID("bkt/inv/" + run), State: inventory.StateLoading}, ""); err != nil {
@@ -330,7 +295,7 @@ func TestAutoLoader_NeverLoadsBeyondRetention(t *testing.T) {
 		runView("2026-01-01T00-00Z"), runView("2026-01-02T00-00Z"), runView("2026-01-03T00-00Z"),
 	}}
 	ldr := &fakeLoader{}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, Manager: mgr}, nil)
 	a.Tick(t.Context())
 
 	if len(ldr.loaded) != 0 {
@@ -338,41 +303,13 @@ func TestAutoLoader_NeverLoadsBeyondRetention(t *testing.T) {
 	}
 }
 
-// A poll must not overwrite a policy change the user saved while the
-// poll's S3 listing was running.
-func TestAutoLoader_PollKeepsConcurrentPolicyChange(t *testing.T) {
-	cs, mgr := newFakeStores(t)
-	if err := cs.SetPolicy(t.Context(), "bkt", "inv", true, 2); err != nil {
-		t.Fatal(err)
-	}
-	disc := &fakeDiscovery{enabled: true, onList: func() {
-		if err := cs.SetPolicy(t.Context(), "bkt", "inv", false, 5); err != nil {
-			t.Error(err)
-		}
-	}}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
-	a.Tick(t.Context())
-
-	cfg, err := cs.Get(t.Context(), "bkt", "inv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.AutoLoad || cfg.RetentionCount != 5 {
-		t.Errorf("config after poll = %+v, want the user's change (auto_load off, retention 5)", cfg)
-	}
-	if cfg.LastPolledAt.IsZero() {
-		t.Error("poll did not record LastPolledAt")
-	}
-}
-
 // TestAutoLoader_PollNowTicksBeforeTheInterval: PollNow runs a poll
 // right away instead of at the next interval (POST /api/indexes/refresh).
 func TestAutoLoader_PollNowTicksBeforeTheInterval(t *testing.T) {
-	cs, mgr := newFakeStores(t)
-	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true, RetentionCount: 2})
+	mgr := newCatalog(t)
 	disc := &fakeDiscovery{enabled: true}
-	a := autoload.New(autoload.Config{PollInterval: time.Hour},
-		autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{Policies: keep(2), PollInterval: time.Hour},
+		autoload.Deps{Discovery: disc, Loader: (&fakeLoader{}).AutoLoad, Submitter: &inlineSubmitter{}, History: noJobs{}, Manager: mgr}, nil)
 	calls := func() int {
 		disc.mu.Lock()
 		defer disc.mu.Unlock()
@@ -403,14 +340,12 @@ func TestAutoLoader_PollNowTicksBeforeTheInterval(t *testing.T) {
 // reached the server log.
 func TestAutoLoader_QueuesARunNeverLoadedByHand(t *testing.T) {
 	db := openTestDB(t)
-	cs := inventory.NewConfigStore(db)
 	store, err := inventory.NewStore(db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mgr := inventory.NewCatalog(store)
 	t.Cleanup(func() { _ = mgr.Close() })
-	_ = cs.Upsert(t.Context(), inventory.Config{Source: "bkt", Name: "inv", AutoLoad: true, RetentionCount: 2})
 	jobStore := jobs.NewStore(db)
 	sched := jobs.NewScheduler(jobStore, jobs.NewBus(0))
 	t.Cleanup(func() { _ = sched.Shutdown(context.Background()) })
@@ -421,7 +356,7 @@ func TestAutoLoader_QueuesARunNeverLoadedByHand(t *testing.T) {
 		views:   []inventory.MergedInventory{{SourceBucket: "bkt", Name: "inv", Run: "2026-01-03T00-00Z", ManifestKey: "k3", State: inventory.StateNotLoaded}},
 	}
 	ldr := &fakeLoader{}
-	a := autoload.New(autoload.Config{}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sched, ConfigStore: cs, Manager: mgr}, nil)
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: ldr.AutoLoad, Submitter: sched, History: noJobs{}, Manager: mgr}, nil)
 	a.Tick(t.Context())
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -434,5 +369,130 @@ func TestAutoLoader_QueuesARunNeverLoadedByHand(t *testing.T) {
 			t.Fatalf("auto-load job never succeeded: %+v, %v", j, err)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// noJobs is the history of runs that never had a build.
+type noJobs struct{}
+
+func (noJobs) LatestForInventory(context.Context, inventory.ID) (jobs.Job, error) {
+	return jobs.Job{}, jobs.ErrStoreNotFound
+}
+
+// A build the user cancelled stays cancelled: the next poll must not
+// start it again. A newer run is loaded as usual.
+func TestAutoLoader_DoesNotRestartACancelledBuild(t *testing.T) {
+	db := openTestDB(t)
+	store, err := inventory.NewStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := inventory.NewCatalog(store)
+	t.Cleanup(func() { _ = mgr.Close() })
+	jobStore := jobs.NewStore(db)
+	sched := jobs.NewScheduler(jobStore, jobs.NewBus(0))
+	t.Cleanup(func() { _ = sched.Shutdown(context.Background()) })
+
+	disc := &fakeDiscovery{
+		enabled: true,
+		catalog: mgr,
+		views:   []inventory.MergedInventory{{SourceBucket: "bkt", Name: "inv", Run: "2026-01-03T00-00Z", ManifestKey: "k3"}},
+	}
+	started := make(chan inventory.ID, 4)
+	hang := func(ctx context.Context, d inventory.Inventory, _ events.ProgressFunc, _ *events.Bus) error {
+		started <- d.CompositeID()
+		<-ctx.Done()
+
+		return ctx.Err()
+	}
+	a := autoload.New(autoload.Config{Policies: keep(2)}, autoload.Deps{Discovery: disc, Loader: hang, Submitter: sched, History: jobStore, Manager: mgr}, nil)
+	a.Tick(t.Context())
+	first := <-started
+	job, ok := sched.LiveForInventory(first)
+	if !ok {
+		t.Fatal("no live job for the auto-load")
+	}
+	if err := sched.Cancel(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	for len(sched.Live()) > 0 {
+		time.Sleep(time.Millisecond)
+	}
+
+	a.Tick(t.Context())
+	if live := sched.Live(); len(live) != 0 {
+		t.Fatalf("the poll after a cancel started %v again", live[0].InventoryID)
+	}
+	disc.views = append(disc.views, inventory.MergedInventory{SourceBucket: "bkt", Name: "inv", Run: "2026-01-04T00-00Z", ManifestKey: "k4"})
+	a.Tick(t.Context())
+	if got, want := <-started, inventory.ID("bkt/inv/2026-01-04T00-00Z"); got != want {
+		t.Errorf("loaded %s, want the newer run %s", got, want)
+	}
+}
+
+// Two configurations share a cap that fits one run: the one loaded first
+// stays, the other is refused with the reason and backs off, and no poll
+// builds either again.
+func TestAutoLoader_ConfigsSharingACapDoNotEvictEachOther(t *testing.T) {
+	ctx := t.Context()
+	mgr := newCatalog(t)
+	t.Cleanup(func() { _ = mgr.Close() })
+	disc := &fakeDiscovery{enabled: true, catalog: mgr}
+	for _, src := range []string{"a", "b"} {
+		disc.views = append(disc.views, inventory.MergedInventory{SourceBucket: src, Name: "inv", Run: "2026-01-01T00-00Z", ManifestKey: "k"})
+	}
+	dir := filepath.Join(t.TempDir(), "index")
+	builder, err := extsort.NewIndexBuilder(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agg := extsort.NewAggregator(1, 0)
+	agg.AddObject("x/y", 1, tiers.Standard)
+	rows := agg.Drain()
+	extsort.SortPrefixRows(rows)
+	for _, row := range rows {
+		if err := builder.Add(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := builder.Finalize(); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := format.ReadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := manifest.TotalBytes()
+
+	tracker := budget.New(size*3/2, 0, mgr.LoadedBytes)
+	gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, inventory.Policies{Default: inventory.Policy{Keep: 1}}))
+	builds := 0
+	load := func(ctx context.Context, inv inventory.Inventory, _ events.ProgressFunc, _ *events.Bus) error {
+		return gate.Load(ctx, inv.CompositeID(), func(context.Context, inventory.Info) (string, error) {
+			builds++
+
+			return dir, nil
+		}, inventory.GatedLoadOptions{EstimateBytes: size})
+	}
+	a := autoload.New(autoload.Config{Policies: keep(1)}, autoload.Deps{Discovery: disc, Loader: load, Submitter: &inlineSubmitter{}, History: noJobs{}, Manager: mgr}, nil)
+	for range 5 {
+		a.Tick(ctx)
+	}
+	if builds != 1 {
+		t.Errorf("built %d times over 5 polls, want once", builds)
+	}
+	var loaded int
+	for _, info := range mgr.List() {
+		if info.State == inventory.StateLoaded {
+			loaded++
+
+			continue
+		}
+		if !strings.Contains(info.Error, budget.KeptRunsReason) || !info.AutoLoadBackoffUntil.After(time.Now()) || info.AutoLoadFailureCount != 1 {
+			t.Errorf("refused run: error %q, retry %v, failures %d; want the reason and one backoff", info.Error, info.AutoLoadBackoffUntil, info.AutoLoadFailureCount)
+		}
+	}
+	if loaded != 1 {
+		t.Errorf("%d runs loaded, want 1", loaded)
 	}
 }

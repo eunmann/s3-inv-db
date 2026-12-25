@@ -3,8 +3,6 @@ package client
 import (
 	"context"
 	"net/http"
-	"net/url"
-	"strconv"
 	"time"
 )
 
@@ -42,8 +40,28 @@ type Inventory struct {
 	// LoadDuration is how long the last successful load took; set only
 	// while State is StateLoaded.
 	LoadDuration time.Duration `json:"load_duration_ns,omitempty"`
-	Pinned       bool          `json:"pinned"`
-	HasTierData  bool          `json:"has_tier_data"`
+	// Pinned is set for a run loaded by hand: it stays until it is
+	// unloaded, never to make room for another.
+	Pinned      bool `json:"pinned"`
+	HasTierData bool `json:"has_tier_data"`
+	// Totals is what the run held when last loaded, kept when it is
+	// unloaded; nil before its first load.
+	Totals *RunTotals `json:"totals,omitempty"`
+}
+
+// RunTotals is a whole run's objects, by storage class, at the server's
+// current prices.
+type RunTotals struct {
+	ObjectCount uint64 `json:"object_count"`
+	TotalBytes  uint64 `json:"total_bytes"`
+	// Noncurrent is the noncurrent versions among the objects; nil when
+	// the inventory doesn't say which they are.
+	Noncurrent *Amount `json:"noncurrent,omitempty"`
+	// TierBreakdown and CostEstimate are empty when the inventory has no
+	// StorageClass column.
+	TierBreakdown []TierStats   `json:"tier_breakdown,omitempty"`
+	CostEstimate  *CostEstimate `json:"cost_estimate,omitempty"`
+	Coverage      *Coverage     `json:"coverage,omitempty"`
 }
 
 // DiscoveredInventory is one run the server found under its S3 or
@@ -64,6 +82,8 @@ type DiscoveredInventory struct {
 	LoadError   string `json:"load_error,omitempty"`
 	NodeCount   uint64 `json:"node_count,omitempty"`
 	HasTierData bool   `json:"has_tier_data"`
+	// Gone is set for a run that is loaded but no longer in S3.
+	Gone bool `json:"gone,omitempty"`
 }
 
 // ConfigurationsResponse is GET /api/configurations.
@@ -79,6 +99,9 @@ type Configuration struct {
 	SourceBucket string             `json:"source_bucket"`
 	Name         string             `json:"inventory_name"`
 	Runs         []ConfigurationRun `json:"runs"`
+	// DiscoveryError is why S3 couldn't list the runs; with no Name, why
+	// it couldn't list the bucket's configurations.
+	DiscoveryError string `json:"discovery_error,omitempty"`
 }
 
 // ConfigurationRun is one run of a Configuration.
@@ -94,6 +117,13 @@ type ConfigurationRun struct {
 	// CacheBytes is the loaded index's size on disk.
 	CacheBytes  int64 `json:"cache_bytes,omitempty"`
 	HasTierData bool  `json:"has_tier_data"`
+	// DiscoveryError is why reading the run's manifest failed.
+	DiscoveryError string `json:"discovery_error,omitempty"`
+	// Gone: S3 no longer lists the run. Once unloaded it can't be loaded
+	// again; its Totals stay.
+	Gone bool `json:"gone,omitempty"`
+	// Totals is as in Inventory.
+	Totals *RunTotals `json:"totals,omitempty"`
 }
 
 // RegisterInventoryRequest is POST /api/inventories: an index already
@@ -110,24 +140,10 @@ type DeleteResponse struct {
 	Status string `json:"status"`
 }
 
-// OKResponse is the answer of the pin and auto-load settings.
-type OKResponse struct {
-	OK bool `json:"ok"`
-}
-
 // RefreshResponse is POST /api/indexes/refresh.
 type RefreshResponse struct {
 	// AutoLoad reports whether an auto-load poll was started.
 	AutoLoad bool `json:"auto_load"`
-}
-
-// AutoLoadSettings is what SetAutoLoad changes; a zero field is left
-// as it is.
-type AutoLoadSettings struct {
-	// AutoLoad turns auto-load on or off.
-	AutoLoad *bool
-	// Retention is how many runs auto-load keeps loaded.
-	Retention uint32
 }
 
 func inventoryPath(id string) string { return "/api/inventories/" + segment(id) }
@@ -191,32 +207,6 @@ func (c *Client) Unload(ctx context.Context, id string) (Inventory, error) {
 // loading.
 func (c *Client) Delete(ctx context.Context, id string) error {
 	return c.do(ctx, request{method: http.MethodDelete, path: inventoryPath(id), out: &DeleteResponse{}})
-}
-
-// SetPinned pins or unpins an inventory; a pinned run is never evicted
-// to make room: POST /api/inventories/{id}/pin.
-func (c *Client) SetPinned(ctx context.Context, id string, pinned bool) error {
-	form := url.Values{"pinned": {strconv.FormatBool(pinned)}}
-	return c.do(ctx, request{method: http.MethodPost, path: inventoryPath(id) + "/pin", form: form, out: &OKResponse{}})
-}
-
-// SetAutoLoad changes a configuration's auto-load settings: POST
-// /api/configurations/{source}/{name}/auto-load. ErrConflict when the
-// server's config file sets one that s changes.
-func (c *Client) SetAutoLoad(ctx context.Context, source, name string, s AutoLoadSettings) error {
-	form := url.Values{}
-	if s.AutoLoad != nil {
-		v := "off"
-		if *s.AutoLoad {
-			v = "on"
-		}
-		form.Set("auto_load", v)
-	}
-	if s.Retention > 0 {
-		form.Set("retention", strconv.FormatUint(uint64(s.Retention), 10))
-	}
-	path := "/api/configurations/" + segment(source) + "/" + segment(name) + "/auto-load"
-	return c.do(ctx, request{method: http.MethodPost, path: path, form: form, out: &OKResponse{}})
 }
 
 // Refresh lists the server's source now and starts an auto-load poll:

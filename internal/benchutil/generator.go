@@ -215,11 +215,14 @@ func (g *Generator) Next() FakeObject {
 }
 
 func (g *Generator) generateObject() FakeObject {
-	return FakeObject{
+	obj := FakeObject{
 		Key:    g.generateKey(),
 		Size:   g.generateSize(),
 		TierID: g.generateTier(),
 	}
+	obj.TierID = tiers.Resolve(obj.TierID, obj.Size)
+
+	return obj
 }
 
 func (g *Generator) generateKey() string {

@@ -130,6 +130,9 @@ func TestParquetReader_OmittedOptionalColumnsAreAbsent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewParquetReader: %v", err)
 	}
+	if r.Columns().StorageClass {
+		t.Error("Columns().StorageClass = true without a storage class column")
+	}
 	t.Cleanup(func() { _ = r.Close() })
 
 	got := readAllRows(t, r)

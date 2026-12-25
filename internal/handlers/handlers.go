@@ -43,39 +43,26 @@ var ssePace = 250 * time.Millisecond
 //nolint:gochecknoglobals // mutable only via SetSSEMaxConnsPerIPForTest in export_test.go
 var sseMaxConnsPerIP = 8
 
-// CacheStore is the loader subset handlers actually use: cache size
-// for the dashboard + cache removal on unload. Narrower than
-// inventory.IndexBuilder (which Discovery needs for BuildWith)
-// so the handlers don't see methods they don't call.
-type CacheStore interface {
-	RemoveCache(key inventory.CacheKey) error
-	CacheSizeBytes(key inventory.CacheKey) (int64, error)
-}
-
 // Handlers contains all HTTP handlers and their dependencies. The
 // request-scoped logger comes from zerolog.Ctx(r.Context()).
 type Handlers struct {
-	loader      CacheStore
 	manager     *inventory.Catalog
 	discovery   *inventory.Discovery
-	configStore *inventory.ConfigStore
 	tracker     *budget.Tracker
 	renderer    *templates.Renderer
 	jobMgr      *jobs.Scheduler
 	jobStore    *jobs.Store
 	jobBus      *jobs.Bus
 	s3SourceURI string
-	// managed lists the settings the config file sets per configuration:
-	// read-only here (SetAutoLoadConfigAPI, the inventories page).
-	managed    inventory.ManagedConfigs
+	// policies say which configurations load by themselves.
+	policies   inventory.Policies
 	priceTable pricing.PriceTable
 	// prices is priceTable compiled per tier ID, for pricing every child
 	// of a level when sorting by cost.
 	prices *pricing.Compiled
 	// levels keeps the order of large browse and compare levels across
 	// page views; nil caches nothing. Its cost orders use prices.
-	levels                   *inventory.LevelCache
-	discoveryRefreshInterval time.Duration
+	levels *inventory.LevelCache
 	// autoLoadRunning: the server runs the auto-load poller (WithAutoLoad).
 	autoLoadRunning bool
 
@@ -104,23 +91,13 @@ type Handlers struct {
 }
 
 // Option configures optional Handlers fields. See WithLoader,
-// WithDiscovery, WithS3Source, WithDiscoveryRefreshInterval,
-// WithDiscoverer.
+// WithDiscovery, WithS3Source, WithDiscoverer.
 type Option func(*Handlers)
 
-// WithLoader installs the IndexBuilder used by Discovery for
-// builds. Pair with WithCacheStore for the cache-side wiring; the two
-// concerns are kept separate so the handler-facing cache subset is
-// type-checked at the call site rather than via a runtime assertion.
+// WithLoader installs the IndexBuilder used by the Discovery that New
+// constructs when WithDiscovery is not provided.
 func WithLoader(l inventory.IndexBuilder) Option {
 	return func(h *Handlers) { h.indexBldr = l }
-}
-
-// WithCacheStore installs the cache-aware loader used for unload cache
-// removal and the dashboard's on-disk size readout. Leaving it unset
-// puts the server in browse-only mode.
-func WithCacheStore(cs CacheStore) Option {
-	return func(h *Handlers) { h.loader = cs }
 }
 
 // WithDiscovery installs a pre-built Discovery. When unset, a
@@ -138,15 +115,15 @@ func WithDiscoverer(d inventory.Discoverer) Option {
 }
 
 // WithS3Source sets the s3:// URI discovery lists runs under, shown on
-// the dashboard and inventories pages.
+// the overview.
 func WithS3Source(uri string) Option {
 	return func(h *Handlers) { h.s3SourceURI = uri }
 }
 
-// WithManagedConfigs sets which configuration settings the config file
-// manages: the UI and API show them but refuse to change them.
-func WithManagedConfigs(m inventory.ManagedConfigs) Option {
-	return func(h *Handlers) { h.managed = m }
+// WithPolicies says which configurations auto-load loads and how many
+// runs of each it keeps, for the pages and notifications.
+func WithPolicies(p inventory.Policies) Option {
+	return func(h *Handlers) { h.policies = p }
 }
 
 // acquireSSESlot atomically increments the per-IP counter and returns
@@ -179,15 +156,9 @@ func (h *Handlers) releaseSSESlot(ip string) {
 }
 
 // WithAutoLoad tells the handlers whether the server runs the auto-load
-// poller, so the inventories page can say when the toggle is inert.
+// poller.
 func WithAutoLoad(running bool) Option {
 	return func(h *Handlers) { h.autoLoadRunning = running }
-}
-
-// WithDiscoveryRefreshInterval sets the cadence the dashboard reports
-// for the discovery snapshot refresher.
-func WithDiscoveryRefreshInterval(d time.Duration) Option {
-	return func(h *Handlers) { h.discoveryRefreshInterval = d }
 }
 
 // DefaultLevelCacheBytes is the default budget of the level-order cache.
@@ -230,7 +201,7 @@ func setHTMLHeaders(w http.ResponseWriter) {
 	hdr := w.Header()
 	hdr.Set("Content-Type", contentTypeHTML)
 	hdr.Set("Cache-Control", "no-cache")
-	for _, name := range [...]string{"HX-Request", "HX-Boosted", "HX-History-Restore-Request"} {
+	for _, name := range [...]string{"HX-Request", "HX-Boosted", "HX-History-Restore-Request", "HX-Target", headerShownRun, headerShownSince} {
 		addVary(hdr, name)
 	}
 }
@@ -252,15 +223,49 @@ func addVary(hdr http.Header, name string) {
 // failure. Renders into a buffer first so a mid-template error leaves
 // the response uncommitted and http.Error can emit a clean 500.
 func (h *Handlers) renderHTML(w http.ResponseWriter, r *http.Request, name, logMsg string, data any) {
+	h.renderHTMLStatus(w, r, http.StatusOK, name, logMsg, data)
+}
+
+// renderHTMLStatus is renderHTML with a status other than 200.
+func (h *Handlers) renderHTMLStatus(w http.ResponseWriter, r *http.Request, status int, name, logMsg string, data any) {
 	var buf bytes.Buffer
 	if err := h.renderer.Render(&buf, name, data); err != nil {
 		zerolog.Ctx(r.Context()).Error().Err(err).Msg(logMsg)
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
+		h.InternalErrorPage(w, r)
 
 		return
 	}
 	setHTMLHeaders(w)
+	w.WriteHeader(status)
 	_, _ = buf.WriteTo(w)
+}
+
+// NotFoundPage answers a path no route serves.
+func (h *Handlers) NotFoundPage(w http.ResponseWriter, r *http.Request) {
+	h.errorPage(w, r, http.StatusNotFound, "Page not found", "Nothing is served at this address.")
+}
+
+// InternalErrorPage answers a page that failed to render.
+func (h *Handlers) InternalErrorPage(w http.ResponseWriter, r *http.Request) {
+	h.errorPage(w, r, http.StatusInternalServerError, "Something went wrong", "The server failed to build this page. Its log says why.")
+}
+
+// errorPage is a page with the site's navigation for a browser opening
+// an address, and one line of text for htmx and other clients.
+func (h *Handlers) errorPage(w http.ResponseWriter, r *http.Request, status int, title, text string) {
+	if r.Header.Get("Hx-Request") == "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
+		var buf bytes.Buffer
+		err := h.renderer.Render(&buf, "error.html", struct{ Title, Text string }{title, text})
+		if err == nil {
+			setHTMLHeaders(w)
+			w.WriteHeader(status)
+			_, _ = buf.WriteTo(w)
+
+			return
+		}
+		zerolog.Ctx(r.Context()).Error().Err(err).Msg("render error page")
+	}
+	http.Error(w, title+". "+text, status)
 }
 
 // renderHTMLPartial is renderHTML for partial templates (htmx fragments).
@@ -281,9 +286,7 @@ func (h *Handlers) renderHTMLPartialStatus(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	setHTMLHeaders(w)
-	if status != http.StatusOK {
-		w.WriteHeader(status)
-	}
+	w.WriteHeader(status)
 	_, _ = buf.WriteTo(w)
 }
 
@@ -291,11 +294,10 @@ func (h *Handlers) renderHTMLPartialStatus(w http.ResponseWriter, r *http.Reques
 // New. All fields must be non-nil; the spine args (mgr, renderer,
 // priceTable) stay positional so swapping them is a compile error.
 type Deps struct {
-	JobMgr      *jobs.Scheduler
-	JobStore    *jobs.Store
-	JobBus      *jobs.Bus
-	ConfigStore *inventory.ConfigStore
-	Tracker     *budget.Tracker
+	JobMgr   *jobs.Scheduler
+	JobStore *jobs.Store
+	JobBus   *jobs.Bus
+	Tracker  *budget.Tracker
 }
 
 // New builds a Handlers. Mgr/renderer/priceTable are the typed spine
@@ -312,18 +314,17 @@ func New(
 	opts ...Option,
 ) *Handlers {
 	h := &Handlers{
-		manager:     mgr,
-		renderer:    renderer,
-		base:        renderer.BasePath(),
-		priceTable:  priceTable,
-		prices:      pricing.Compile(priceTable),
-		levels:      inventory.NewLevelCache(DefaultLevelCacheBytes),
-		jobMgr:      deps.JobMgr,
-		jobStore:    deps.JobStore,
-		jobBus:      deps.JobBus,
-		configStore: deps.ConfigStore,
-		tracker:     deps.Tracker,
-		reg:         metrics.New(),
+		manager:    mgr,
+		renderer:   renderer,
+		base:       renderer.BasePath(),
+		priceTable: priceTable,
+		prices:     pricing.Compile(priceTable),
+		levels:     inventory.NewLevelCache(DefaultLevelCacheBytes),
+		jobMgr:     deps.JobMgr,
+		jobStore:   deps.JobStore,
+		jobBus:     deps.JobBus,
+		tracker:    deps.Tracker,
+		reg:        metrics.New(),
 
 		sseConnsByIP: make(map[string]int64),
 	}

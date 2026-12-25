@@ -33,7 +33,7 @@ const (
 func (h *Handlers) PostBatchStatsAPI(w http.ResponseWriter, r *http.Request) {
 	id := inventory.ID(pathParam(r, "id"))
 	if id == "" {
-		id = inventory.ID(r.URL.Query().Get("inventory_id"))
+		id = inventory.ID(r.URL.Query().Get(paramInventoryID))
 	}
 	if id == "" {
 		WriteJSONError(w, http.StatusBadRequest, "inventory_id is required")
@@ -102,13 +102,15 @@ func (h *Handlers) lookupBatchRow(idx *indexread.Index, prefix string, showTiers
 		ObjectCountHuman: humanfmt.CountUint64(stats.ObjectCount),
 		TotalBytesHuman:  humanfmt.BytesUint64(stats.TotalBytes),
 	}
+	row.NoStorageClass = (showTiers || estimateCost) && idx.NoStorageClass()
+	row.Noncurrent = h.noncurrentAt(idx, pos)
 	if showTiers && idx.HasTierData() {
 		breakdown := idx.TierBreakdown(pos)
 		row.TierBreakdown = assembleTierStats(breakdown)
 		if estimateCost {
 			row.CostEstimate = h.computeCostEstimate(breakdown, true)
 		}
-	} else if estimateCost {
+	} else if estimateCost && !row.NoStorageClass {
 		row.CostEstimate = h.computeCostEstimate(idx.TierBreakdown(pos), false)
 	}
 

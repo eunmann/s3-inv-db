@@ -20,11 +20,18 @@ type queryOutput struct {
 	TotalBytes    uint64                 `json:"total_bytes"`
 	TierBreakdown []format.TierBreakdown `json:"tier_breakdown,omitempty"`
 	CostEstimate  *queryCostEstimate     `json:"cost_estimate,omitempty"`
+	// NoStorageClass: the inventory has no StorageClass column, so there
+	// are no tiers or costs to show.
+	NoStorageClass bool `json:"no_storage_class,omitempty"`
+	// Noncurrent is the noncurrent versions among the objects, priced with
+	// --estimate-cost; nil when the inventory doesn't say which they are.
+	Noncurrent *amount `json:"noncurrent,omitempty"`
 }
 
 type queryCostEstimate struct {
 	TotalMicrodollars   uint64            `json:"total_microdollars"`
 	PerTierMicrodollars map[string]uint64 `json:"per_tier_microdollars,omitempty"`
+	UnpricedTiers       []string          `json:"unpriced_tiers,omitempty"`
 }
 
 func runQuery(args []string) error {
@@ -73,16 +80,20 @@ func runQuery(args []string) error {
 
 	pos, ok := idx.Lookup(*prefix)
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrPrefixNotFound, *prefix)
+		return prefixNotFound(*prefix, idx)
 	}
 
 	stats := idx.Stats(pos)
 	result := queryOutput{
-		Prefix:      *prefix,
-		ObjectCount: stats.ObjectCount,
-		TotalBytes:  stats.TotalBytes,
+		Prefix:         *prefix,
+		ObjectCount:    stats.ObjectCount,
+		TotalBytes:     stats.TotalBytes,
+		NoStorageClass: idx.NoStorageClass(),
 	}
 
+	if old, ok := idx.Noncurrent(pos); ok {
+		result.Noncurrent = &amount{ObjectCount: old.ObjectCount, TotalBytes: old.TotalBytes}
+	}
 	if (*showTiers || *estimateCost) && idx.HasTierData() {
 		breakdown := idx.TierBreakdown(pos)
 		if *showTiers {
@@ -93,11 +104,7 @@ func runQuery(args []string) error {
 			if err != nil {
 				return err
 			}
-			cost := pricing.ComputeMonthlyCost(breakdown, pt)
-			result.CostEstimate = &queryCostEstimate{
-				TotalMicrodollars:   cost.TotalMicrodollars,
-				PerTierMicrodollars: cost.PerTierMicrodollars,
-			}
+			result.price(breakdown, pt)
 		}
 	}
 
@@ -105,22 +112,42 @@ func runQuery(args []string) error {
 		return writeJSON(os.Stdout, result)
 	}
 
-	printQueryText(result, *showTiers, *estimateCost, idx.HasTierData())
+	printQueryText(result, *showTiers, *estimateCost, !idx.NoStorageClass())
 
 	return nil
 }
 
-func printQueryText(r queryOutput, showTiers, estimateCost, hasTierData bool) {
+// price sets r's costs from the prefix's storage classes.
+func (r *queryOutput) price(classes []format.TierBreakdown, pt pricing.PriceTable) {
+	cost := pricing.ComputeMonthlyCost(classes, pt)
+	r.CostEstimate = &queryCostEstimate{
+		TotalMicrodollars:   cost.TotalMicrodollars,
+		PerTierMicrodollars: cost.PerTierMicrodollars,
+		UnpricedTiers:       cost.Unpriced,
+	}
+	if r.Noncurrent != nil {
+		r.Noncurrent.CostMicrodollars = pricing.MonthlyTotalMicrodollars(format.AppendNoncurrent(nil, classes), pt)
+	}
+}
+
+func printQueryText(r queryOutput, showTiers, estimateCost, hasClasses bool) {
 	fmt.Fprintf(os.Stdout, "Prefix: %s\n", r.Prefix)
 	fmt.Fprintf(os.Stdout, "Objects: %d\n", r.ObjectCount)
 	fmt.Fprintf(os.Stdout, "Bytes: %d\n", r.TotalBytes)
+	if old := r.Noncurrent; old != nil {
+		cost := ""
+		if r.CostEstimate != nil {
+			cost = ", " + pricing.FormatCost(old.CostMicrodollars) + "/month"
+		}
+		fmt.Fprintf(os.Stdout, "Noncurrent versions among them: %d objects, %d bytes%s\n", old.ObjectCount, old.TotalBytes, cost)
+	}
 
 	if !showTiers && !estimateCost {
 		return
 	}
 
-	if !hasTierData {
-		fmt.Fprintln(os.Stdout, "\nNo tier data available (index was built without tier tracking)")
+	if !hasClasses {
+		fmt.Fprintln(os.Stdout, "\nNo storage classes or costs: the inventory has no StorageClass column")
 
 		return
 	}
@@ -143,6 +170,9 @@ func printQueryText(r queryOutput, showTiers, estimateCost, hasTierData bool) {
 		fmt.Fprintf(os.Stdout, "  Total: %s/month\n", pricing.FormatCost(r.CostEstimate.TotalMicrodollars))
 		if showTiers {
 			printPerTierCosts(r.CostEstimate.PerTierMicrodollars)
+		}
+		for _, tier := range r.CostEstimate.UnpricedTiers {
+			fmt.Fprintf(os.Stdout, "  %s: not priced\n", tier)
 		}
 	}
 }

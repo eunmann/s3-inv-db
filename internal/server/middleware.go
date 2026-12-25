@@ -4,10 +4,14 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/eunmann/s3-inv-db/internal/appconfig"
 	"github.com/eunmann/s3-inv-db/internal/handlers"
+	"github.com/eunmann/s3-inv-db/internal/templates"
+	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/hlog"
@@ -75,6 +79,62 @@ func clientIPMiddleware(trusted []netip.Prefix) func(http.Handler) http.Handler 
 
 	return middleware.ClientIPFromXFF(cidrs...)
 }
+
+// securityHeaders forbids framing the UI, content sniffing, and sending
+// its URLs, which hold bucket names and prefixes, to other sites. The
+// same-origin referrer stays: sameOriginMiddleware falls back to it.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// allowedHostsMiddleware refuses a request whose Host isn't one of
+// hosts, which stops DNS rebinding; no hosts allows any. Health checks
+// address the server by IP, so /healthz answers whatever the Host.
+func allowedHostsMiddleware(hosts []string, base templates.BasePath) func(http.Handler) http.Handler {
+	if len(hosts) == 0 {
+		return func(next http.Handler) http.Handler { return next }
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			health := r.URL.Path == "/healthz" || r.URL.Path == base.Path("/healthz")
+			if health || slices.Contains(hosts, appconfig.HostName(r.Host)) {
+				next.ServeHTTP(w, r)
+
+				return
+			}
+			const msg = "this server doesn't answer to that host name (allowed_hosts)"
+			if strings.HasPrefix(r.URL.Path, base.Path("/api/")) {
+				handlers.WriteJSONError(w, http.StatusMisdirectedRequest, msg)
+			} else {
+				http.Error(w, msg, http.StatusMisdirectedRequest)
+			}
+		})
+	}
+}
+
+// headAsGet routes HEAD to the GET route; net/http drops the body. Chi's
+// GetHead misses the root of a mounted base path.
+func headAsGet(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			chi.RouteContext(r.Context()).RouteMethod = http.MethodGet
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// compressibleTypes are the responses gzipped for a client that accepts
+// it. Never text/event-stream: a compressor holds events back.
+var compressibleTypes = []string{"text/html", "text/css", "application/javascript", "application/json"} //nolint:gochecknoglobals // constant list
+
+const gzipLevel = 5
 
 // isMutating reports whether a method writes state. Read methods bypass
 // the CSRF check; writes are gated.

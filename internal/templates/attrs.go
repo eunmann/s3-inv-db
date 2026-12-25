@@ -1,167 +1,22 @@
 package templates
 
 import (
-	"encoding"
-	"encoding/json"
 	"net/url"
-	"reflect"
-	"strconv"
-	"unicode/utf8"
 )
 
-// A map, reflective json.Marshal and url.Values per call cost more than
-// the index reads behind a table row, so hxValsJSON and the per-row
-// links build their output directly for the value types the templates
-// and handlers pass. Any other shape takes the general encoder, which
-// defines the output: the fast paths are tested byte-for-byte against
-// it and url.Values.
-
-// maxFastPairs bounds the key/value pairs fastHxValsJSON sorts on the
-// stack; more take the general encoder.
-const maxFastPairs = 8
-
-const hexDigits = "0123456789abcdef"
-
-// appendJSONString appends s as encoding/json encodes a string with
-// HTML escaping on (the json.Marshal default): <, > and & as \u00XX,
-// invalid UTF-8 as �, and U+2028/U+2029 escaped.
-func appendJSONString(dst []byte, s string) []byte {
-	dst = append(dst, '"')
-	start := 0
-	for i := 0; i < len(s); {
-		if b := s[i]; b < utf8.RuneSelf {
-			if b >= ' ' && b != '"' && b != '\\' && b != '<' && b != '>' && b != '&' {
-				i++
-
-				continue
-			}
-			dst = append(dst, s[start:i]...)
-			switch b {
-			case '\\', '"':
-				dst = append(dst, '\\', b)
-			case '\b':
-				dst = append(dst, '\\', 'b')
-			case '\f':
-				dst = append(dst, '\\', 'f')
-			case '\n':
-				dst = append(dst, '\\', 'n')
-			case '\r':
-				dst = append(dst, '\\', 'r')
-			case '\t':
-				dst = append(dst, '\\', 't')
-			default:
-				dst = append(dst, '\\', 'u', '0', '0', hexDigits[b>>4], hexDigits[b&0xF])
-			}
-			i++
-			start = i
-
-			continue
-		}
-		c, size := utf8.DecodeRuneInString(s[i:])
-		if c == utf8.RuneError && size == 1 {
-			dst = append(dst, s[start:i]...)
-			dst = append(dst, `�`...)
-			i += size
-			start = i
-
-			continue
-		}
-		if c == ' ' || c == ' ' {
-			dst = append(dst, s[start:i]...)
-			dst = append(dst, '\\', 'u', '2', '0', '2', hexDigits[c&0xF])
-			i += size
-			start = i
-
-			continue
-		}
-		i += size
-	}
-	dst = append(dst, s[start:]...)
-
-	return append(dst, '"')
+// BrowseView is what every link of a Browse page keeps: the inventory and,
+// unless they are the default ones, its run, the run it is compared with
+// and the page size.
+type BrowseView struct {
+	Inventory, Run, Since, PageSize string
 }
 
-// appendJSONValue appends v as json.Marshal would, for strings (and
-// string kinds without their own marshaler), ints and bools. It reports
-// false for anything else.
-func appendJSONValue(dst []byte, v any) ([]byte, bool) {
-	switch v := v.(type) {
-	case string:
-		return appendJSONString(dst, v), true
-	case int:
-		return strconv.AppendInt(dst, int64(v), 10), true
-	case bool:
-		return strconv.AppendBool(dst, v), true
-	case json.Marshaler, encoding.TextMarshaler:
-		return dst, false
-	}
-	if rv := reflect.ValueOf(v); rv.Kind() == reflect.String {
-		return appendJSONString(dst, rv.String()), true
-	}
-
-	return dst, false
-}
-
-// sortedPairKeys returns the indexes of pairs' keys in key order. It
-// reports false when there are more than maxFastPairs pairs or a key
-// repeats, which the general encoders resolve by last-wins.
-func sortedPairKeys(order *[maxFastPairs]int, pairs []any) ([]int, bool) {
-	n := len(pairs) / 2
-	if n > maxFastPairs {
-		return nil, false
-	}
-	idx := order[:n]
-	for i := range n {
-		key := pairs[2*i].(string) //nolint:forcetypeassert // callers check every key first
-		j := i
-		for ; j > 0; j-- {
-			prev := pairs[idx[j-1]].(string) //nolint:forcetypeassert // as above
-			if prev == key {
-				return nil, false
-			}
-			if prev < key {
-				break
-			}
-			idx[j] = idx[j-1]
-		}
-		idx[j] = 2 * i
-	}
-
-	return idx, true
-}
-
-// fastHxValsJSON encodes pairs as json.Marshal encodes the same map. It
-// reports false when it cannot.
-func fastHxValsJSON(pairs []any) (string, bool) {
-	var order [maxFastPairs]int
-	idx, ok := sortedPairKeys(&order, pairs)
-	if !ok {
-		return "", false
-	}
-	var buf [256]byte
-	dst := append(buf[:0], '{')
-	for i, k := range idx {
-		if i > 0 {
-			dst = append(dst, ',')
-		}
-		dst = appendJSONString(dst, pairs[k].(string)) //nolint:forcetypeassert // callers check every key first
-		dst = append(dst, ':')
-		if dst, ok = appendJSONValue(dst, pairs[k+1]); !ok {
-			return "", false
-		}
-	}
-	dst = append(dst, '}')
-
-	return string(dst), true
-}
-
-// BrowseLink returns the URL of a drill-down link to prefix in
-// inventory inventoryID at page size pageSize: what url.Values of the
-// three encodes, empty values left out. Handlers set it per row as the
-// link's href and hx-get, so a table row costs no template func calls
+// BrowseLink returns the URL of prefix in v: what url.Values of its
+// parameters encodes, empty values left out. Handlers set it per row as
+// the link's href and hx-get, so a table row costs no template func calls
 // for its link.
-func (b BasePath) BrowseLink(inventoryID, prefix, pageSize string) string {
-	return linkURL(b, "/browse", [][2]string{{"inventory_id", inventoryID}, {"page_size", pageSize}, {"prefix", prefix}})
+func (b BasePath) BrowseLink(v BrowseView, prefix string) string {
+	return linkURL(b, "/browse", [][2]string{{"inventory", v.Inventory}, {"page_size", v.PageSize}, {"prefix", prefix}, {"run", v.Run}, {"since", v.Since}})
 }
 
 // CompareLink returns the URL of a compare drill-down link: what a

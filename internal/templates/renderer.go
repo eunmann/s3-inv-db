@@ -3,7 +3,6 @@ package templates
 
 import (
 	"embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -13,35 +12,7 @@ import (
 	"time"
 
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
-	"github.com/eunmann/s3-inv-db/pkg/pricing"
 )
-
-// State name literals shared by stateLabel / stateClass / stateBorderClass.
-// Kept aligned with the inventory.State constants but as plain strings
-// here so renderer.go doesn't import the inventory package.
-const (
-	stateLoaded    = "loaded"
-	stateNotLoaded = "not_loaded"
-	stateLoading   = "loading"
-	stateErrored   = "error"
-)
-
-// stateLabel turns internal inventory state names into user-facing
-// language. Kept aligned with the inventory.State constants.
-func stateLabel(state string) string {
-	switch state {
-	case stateLoaded:
-		return "Loaded"
-	case stateNotLoaded:
-		return "Not loaded"
-	case stateLoading:
-		return "Loading…"
-	case stateErrored:
-		return "Error"
-	default:
-		return state
-	}
-}
 
 // formatETAAt produces a human-readable remaining-time estimate
 // relative to the provided "now". Returns the empty string when an
@@ -98,30 +69,6 @@ func stageLabel(stage string) string {
 	}
 }
 
-// stageDescription is the tooltip body for a pipeline phase.
-func stageDescription(stage string) string {
-	switch stage {
-	case "preparing":
-		return "Wiping any stale cache and reserving the build directory"
-	case "initializing":
-		return "Starting the build pipeline workers"
-	case stageDownloading:
-		return "Streaming inventory chunks from S3 and aggregating prefixes in memory"
-	case stageMerging:
-		return "Merging the sorted runs spilled to disk during download, in rounds, until few enough remain to stream into the index"
-	case stageFetching:
-		return "Copying a published index from S3 and verifying its checksums"
-	case stageBuilding:
-		return "Streaming the merged prefixes into the on-disk index"
-	case stageFinalizing:
-		return "Writing the MPHF, depth index, prefix dictionary, tier stats, and manifest checksums"
-	case "done":
-		return "Index materialised on disk and opened in memory"
-	default:
-		return ""
-	}
-}
-
 // durationFromNs renders a nanosecond count as a humanised duration.
 // Returns "" for non-positive inputs so templates can hide empty slots.
 func durationFromNs(ns int64) string {
@@ -132,67 +79,19 @@ func durationFromNs(ns int64) string {
 	return humanfmt.Duration(time.Duration(ns))
 }
 
-// elapsedSince renders time-since-t as a humanised duration. Returns ""
-// for zero times or negative deltas so templates can hide empty slots.
-func elapsedSince(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	d := time.Since(t)
-	if d <= 0 {
-		return ""
-	}
-
-	return humanfmt.Duration(d)
-}
-
-// truncate clips s to the first n runes and appends "…" when it had
-// to drop anything. Returns s unchanged for n <= 0 or when s already
-// fits. Used by row templates to keep long error messages on one line.
-func truncate(n int, s string) string {
-	if n <= 0 {
-		return s
-	}
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s
-	}
-
-	return string(runes[:n]) + "…"
-}
-
-// firstLine returns the substring of s up to the first newline (or
-// the whole string if there is none). Errors from build pipelines are
-// often multi-line stack traces; the row only wants the topmost.
-func firstLine(s string) string {
-	for i, r := range s {
-		if r == '\n' || r == '\r' {
-			return s[:i]
-		}
-	}
-
-	return s
-}
-
-// Span exposes span to other packages: d in whole units, "1m5s".
-func Span(d time.Duration) string { return span(d) }
-
 // Clock exposes clockSince to other packages.
 func Clock(now, t time.Time) string { return clockSince(now, t) }
 
-// StageLabel exposes stageLabel to other packages (drawer view assembly).
+// StageLabel exposes stageLabel to other packages (the build log).
 func StageLabel(stage string) string { return stageLabel(stage) }
-
-// StageDescription exposes stageDescription to other packages.
-func StageDescription(stage string) string { return stageDescription(stage) }
 
 // DurationFromNs exposes durationFromNs to other packages.
 func DurationFromNs(ns int64) string { return durationFromNs(ns) }
 
-// throughputRate formats rows/duration as a humanised per-second rate.
+// ThroughputRate formats rows/duration as a humanised per-second rate.
 // Returns "" when either input is zero so callers can render conditionally
 // without an extra template guard.
-func throughputRate(rows uint64, d time.Duration) string {
+func ThroughputRate(rows uint64, d time.Duration) string {
 	if rows == 0 || d <= 0 {
 		return ""
 	}
@@ -201,11 +100,11 @@ func throughputRate(rows uint64, d time.Duration) string {
 	return humanfmt.Count(int64(rate)) + "/s"
 }
 
-// tierLabel converts a raw S3 storage-class identifier (e.g.
+// TierLabel converts a raw S3 storage-class identifier (e.g.
 // "INTELLIGENT_TIERING_FREQUENT_SMALL") into a friendlier label
 // ("Intelligent-Tiering Frequent (< 128 KiB)") for UI rendering.
 // Unknown tiers fall back to the raw name.
-func tierLabel(raw string) string {
+func TierLabel(raw string) string {
 	switch raw {
 	case "STANDARD":
 		return "Standard"
@@ -233,6 +132,12 @@ func tierLabel(raw string) string {
 		return "Intelligent-Tiering Deep Archive"
 	case "INTELLIGENT_TIERING_FREQUENT_SMALL":
 		return "Intelligent-Tiering Frequent (< 128 KiB)"
+	case "STANDARD_IA_SMALL":
+		return "Standard-IA (< 128 KiB)"
+	case "ONEZONE_IA_SMALL":
+		return "One Zone-IA (< 128 KiB)"
+	case "GLACIER_IR_SMALL":
+		return "Glacier Instant Retrieval (< 128 KiB)"
 	case "EXPRESS_ONEZONE":
 		return "Express One Zone"
 	case "OUTPOSTS":
@@ -249,9 +154,7 @@ var embeddedTemplates embed.FS
 
 // Sentinel errors for template helper argument validation.
 var (
-	errHxValsOddPairs = errors.New("hxVals: expected key,value pairs")
-	errHxValsKeyType  = errors.New("hxVals: key is not a string")
-	errPageNotFound   = errors.New("page template not found")
+	errPageNotFound = errors.New("page template not found")
 )
 
 // Renderer manages HTML template rendering.
@@ -302,21 +205,12 @@ func (r *Renderer) buildFuncMap() template.FuncMap {
 	for _, sub := range []template.FuncMap{
 		r.formatFuncs(),
 		r.urlFuncs(),
-		stateFuncs(),
-		compareFuncs(),
-		arithFuncs(),
-		htmxFuncs(),
+		jobFuncs(),
 	} {
 		maps.Copy(out, sub)
 	}
 
 	return out
-}
-
-// FuncMap returns a default-clock, root-served function map. Kept for
-// tests and callers that don't need the time-injection plumbing.
-func FuncMap() template.FuncMap {
-	return (&Renderer{now: time.Now}).buildFuncMap()
 }
 
 // urlFuncs build every URL a template writes, under the renderer's base
@@ -342,118 +236,24 @@ func (r *Renderer) formatFuncs() template.FuncMap {
 	}
 
 	return template.FuncMap{
-		"formatBytes":      humanfmt.BytesUint64,
-		"formatBytesInt64": humanfmt.Bytes,
-		"formatCount":      humanfmt.CountUint64,
-		"formatCost":       pricing.FormatCost,
-		"formatTime": func(t time.Time) string {
-			if t.IsZero() {
-				return "-"
-			}
-
-			return t.Format(time.RFC3339)
-		},
+		"timestamp":          Timestamp,
 		"formatTimeRelative": func(t time.Time) string { return formatTimeRelativeAt(now(), t) },
 		"clock":              func(t time.Time) string { return clockSince(now(), t) },
 		"formatETA": func(startedAt time.Time, done, total int64) string {
 			return formatETAAt(now(), startedAt, done, total)
 		},
-		"progressPct":    progressPct,
-		"tierLabel":      tierLabel,
-		"truncate":       truncate,
-		"firstLine":      firstLine,
-		"throughputRate": throughputRate,
+		"progressPct": progressPct,
+		"tierLabel":   TierLabel,
+		"plural":      Plural,
 	}
 }
 
-// stateFuncs handles inventory state labels and the badge/border colors
-// the page renders alongside them.
-func stateFuncs() template.FuncMap {
+// jobFuncs renders a build's progress.
+func jobFuncs() template.FuncMap {
 	return template.FuncMap{
-		"stateLabel":       stateLabel,
-		"stageLabel":       stageLabel,
-		"stageDescription": stageDescription,
-		"elapsedSince":     elapsedSince,
-		"liveSegments":     liveSegments,
-		"rfc3339":          rfc3339,
-		"stateClass": func(state string) string {
-			switch state {
-			case stateLoaded:
-				return "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300"
-			case stateNotLoaded:
-				// Neutral: not loaded is the normal resting state, not a warning.
-				return "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200"
-			case stateLoading:
-				return "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300"
-			case stateErrored:
-				return "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300"
-			default:
-				return "bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200"
-			}
-		},
-		"stateBorderClass": func(state string) string {
-			switch state {
-			case stateLoaded:
-				return "border-l-4 border-green-500 dark:border-green-400"
-			case stateNotLoaded:
-				return "border-l-4 border-gray-300 dark:border-gray-600"
-			case stateLoading:
-				return "border-l-4 border-blue-500 dark:border-blue-400"
-			case stateErrored:
-				return "border-l-4 border-red-500 dark:border-red-400"
-			default:
-				return "border-l-4 border-gray-300 dark:border-gray-600"
-			}
-		},
-	}
-}
-
-// compareFuncs covers the compare page's colours. Growth is red and
-// shrinkage green, for numbers and the added/removed badges alike: the
-// page is read for what costs more.
-func compareFuncs() template.FuncMap {
-	return template.FuncMap{
-		"compareStatusClass": func(status string) string {
-			switch status {
-			case "added":
-				return "bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300"
-			case "removed":
-				return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
-			default:
-				return "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300"
-			}
-		},
-		"deltaClass": deltaClass,
-	}
-}
-
-// deltaClass is the text colour of a change with the given sign: red
-// for growth, green for shrinkage, grey for none. The light shades are
-// 700 so both pass AA contrast on white; dark mode uses the 400s.
-func deltaClass(sign int) string {
-	switch {
-	case sign > 0:
-		return "text-rose-700 dark:text-rose-400"
-	case sign < 0:
-		return "text-emerald-700 dark:text-emerald-400"
-	default:
-		return "text-gray-500 dark:text-gray-400"
-	}
-}
-
-// arithFuncs are pure template arithmetic helpers (pagination math etc).
-func arithFuncs() template.FuncMap {
-	return template.FuncMap{
-		"add": func(a, b int) int { return a + b },
-		"sub": func(a, b int) int { return a - b },
-		"mul": func(a, b int) int { return a * b },
-	}
-}
-
-// htmxFuncs covers the htmx-specific attribute helpers.
-func htmxFuncs() template.FuncMap {
-	return template.FuncMap{
-		"hxValsJSON": hxValsJSON,
+		"stageLabel":   stageLabel,
+		"liveSegments": liveSegments,
+		"rfc3339":      rfc3339,
 	}
 }
 
@@ -472,52 +272,17 @@ func formatTimeRelativeAt(now, t time.Time) string {
 	case since < 24*time.Hour:
 		return fmt.Sprintf("%d hr ago", int(since.Hours()))
 	default:
-		return t.Format("Jan 2, 15:04")
+		return Timestamp(t)
 	}
 }
 
-// hxValsJSON returns a JSON object literal for use as an `hx-vals`
-// attribute value. Templates embed it inside a double-quoted attribute:
-//
-//	<button hx-vals="{{hxValsJSON "k" .V}}">
-//
-// html/template's attribute-context escaping turns the JSON's literal
-// `"` into `&#34;`. The browser HTML-decodes attribute values before
-// scripts read them, so HTMX sees the original JSON and parses it
-// cleanly. No template.HTMLAttr cast is needed.
-//
-// Json.Marshal also escapes `<`, `>`, and `&` to JSON unicode escapes
-// (<, >, &) by default, so an attacker-controlled value
-// cannot break out of the attribute or close the surrounding tag.
-func hxValsJSON(pairs ...any) (string, error) {
-	if len(pairs)%2 != 0 {
-		return "", errHxValsOddPairs
-	}
-	for i := 0; i < len(pairs); i += 2 {
-		if _, ok := pairs[i].(string); !ok {
-			return "", fmt.Errorf("%w (position %d)", errHxValsKeyType, i)
-		}
-	}
-	if s, ok := fastHxValsJSON(pairs); ok {
-		return s, nil
+// Timestamp is t in UTC with its year and zone.
+func Timestamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
 	}
 
-	return marshalHxVals(pairs)
-}
-
-// marshalHxVals is hxValsJSON's general encoder; it defines the output
-// fastHxValsJSON reproduces. Every key must be a string.
-func marshalHxVals(pairs []any) (string, error) {
-	m := make(map[string]any, len(pairs)/2)
-	for i := 0; i < len(pairs); i += 2 {
-		m[pairs[i].(string)] = pairs[i+1] //nolint:forcetypeassert // checked above
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		return "", fmt.Errorf("hxVals: marshal: %w", err)
-	}
-
-	return string(b), nil
+	return t.UTC().Format("Jan 2, 2006 15:04 UTC")
 }
 
 func (r *Renderer) loadTemplates() error {

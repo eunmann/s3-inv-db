@@ -1,7 +1,6 @@
 package budget
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -25,6 +24,10 @@ func (e *PlannerRefusedError) Error() string {
 	return "disk-budget planner refused: " + e.Plan.Refusal
 }
 
+// KeptRunsReason is in the refusal of an auto-load that could only fit by
+// unloading runs auto-load keeps.
+const KeptRunsReason = "auto-load does not unload the newest run of another configuration"
+
 // Plan is the eviction plan for a pending load.
 type Plan struct {
 	Refusal string
@@ -44,26 +47,17 @@ type Plan struct {
 // Fits reports whether the plan makes room (Refusal is empty).
 func (p Plan) Fits() bool { return p.Refusal == "" }
 
-// RetentionFunc returns the per-configuration retention override.
-// Return 0 to accept the planner default. Ctx flows from the
-// originating load call so the implementation can honour
-// cancellation while consulting external state (e.g. a SQL store).
-type RetentionFunc func(ctx context.Context, source, name string) uint32
-
-// DefaultRetention is used when RetentionFunc returns 0.
-const DefaultRetention uint32 = 2
-
-// Planner produces eviction plans honouring per-config retention and
-// the Tracker's remaining capacity. Pinned runs are never evicted.
+// Planner produces eviction plans honouring each configuration's
+// retention and the Tracker's remaining capacity. A run loaded by hand is
+// never evicted.
 type Planner struct {
-	tracker   *Tracker
-	retention RetentionFunc
+	tracker  *Tracker
+	policies inventory.Policies
 }
 
-// NewPlanner constructs a planner. Retention may be nil — every load
-// then falls back to DefaultRetention.
-func NewPlanner(tracker *Tracker, retention RetentionFunc) *Planner {
-	return &Planner{tracker: tracker, retention: retention}
+// NewPlanner constructs a planner.
+func NewPlanner(tracker *Tracker, policies inventory.Policies) *Planner {
+	return &Planner{tracker: tracker, policies: policies}
 }
 
 // Input is one load the planner is asked to fit.
@@ -76,16 +70,18 @@ type Input struct {
 	// auto-loaded run for retention would make the auto-loader rebuild
 	// it on its next tick.
 	Pinned bool
+	// Auto marks a load the auto-loader started. It evicts nothing the
+	// auto-loader would load again, or two configurations sharing a cap
+	// that fits one would evict each other's runs forever.
+	Auto bool
 	// Retiring marks runs other in-flight loads retire once they
 	// succeed. They leave anyway, so they are the first to go for disk
 	// before any run worth keeping.
 	Retiring map[inventory.ID]bool
 }
 
-// Plan computes the eviction plan for in. Ctx is threaded into the
-// optional RetentionFunc so per-config retention lookups (e.g. a SQL
-// store) honour cancellation.
-func (p *Planner) Plan(ctx context.Context, in Input) (Plan, error) {
+// Plan computes the eviction plan for in.
+func (p *Planner) Plan(in Input) (Plan, error) {
 	if in.EstimateBytes == 0 {
 		return Plan{EstimateBytes: 0}, nil
 	}
@@ -98,14 +94,10 @@ func (p *Planner) Plan(ctx context.Context, in Input) (Plan, error) {
 	}
 	targetSource, targetName := tp.Source, tp.Inventory
 
-	retention := DefaultRetention
-	if p.retention != nil {
-		if r := p.retention(ctx, targetSource, targetName); r > 0 {
-			retention = r
-		}
-	}
+	retention := p.policies.For(targetSource + "/" + targetName).Keep
 
-	candidates, pinnedPresent := p.candidates(in)
+	pool := p.candidates(in)
+	candidates := pool.eligible
 
 	// Runs past this configuration's retention leave either way: first
 	// for any disk the load needs now, the rest once it succeeded.
@@ -146,11 +138,16 @@ func (p *Planner) Plan(ctx context.Context, in Input) (Plan, error) {
 
 	if need > 0 {
 		// Couldn't make enough room out of evictable runs.
-		if pinnedPresent {
+		switch {
+		case pool.kept:
 			plan.Refusal = fmt.Sprintf(
-				"need %d bytes after planned evictions but every remaining run is pinned; unpin a run or raise --max-index-disk",
+				"need %d bytes but only %d available, and %s; unload a run or raise --max-index-disk",
+				in.EstimateBytes, p.tracker.Available()+plan.FreedBytes, KeptRunsReason)
+		case pool.pinned:
+			plan.Refusal = fmt.Sprintf(
+				"need %d bytes after planned evictions but every remaining run was loaded by hand; unload one or raise --max-index-disk",
 				need)
-		} else {
+		default:
 			plan.Refusal = fmt.Sprintf(
 				"need %d bytes but only %d available even after evicting every auto-loaded run; raise --max-index-disk",
 				in.EstimateBytes, p.tracker.Available()+plan.FreedBytes)
@@ -162,9 +159,16 @@ func (p *Planner) Plan(ctx context.Context, in Input) (Plan, error) {
 	return plan, nil
 }
 
-func (p *Planner) candidates(in Input) ([]inventory.Info, bool) {
-	var eligible []inventory.Info
-	var pinnedPresent bool
+// planPool is what a load may evict, and why some runs are not in it.
+type planPool struct {
+	eligible []inventory.Info
+	pinned   bool // a pinned run, or one of unknown size, is held back
+	kept     bool // a run an auto-load may not evict is held back
+}
+
+func (p *Planner) candidates(in Input) planPool {
+	var pool planPool
+	newest := newestLoaded(in.All, in.Target)
 	for i := range in.All {
 		info := &in.All[i]
 		if info.ID == in.Target {
@@ -174,20 +178,59 @@ func (p *Planner) candidates(in Input) ([]inventory.Info, bool) {
 			continue
 		}
 		if info.Pinned {
-			pinnedPresent = true
+			pool.pinned = true
 
 			continue
 		}
 		if info.IndexBytes == 0 {
 			// Unknown size — refuse to evict blindly.
-			pinnedPresent = true
+			pool.pinned = true
 
 			continue
 		}
-		eligible = append(eligible, *info)
+		if in.Auto && !autoMayEvict(in.Target, info.ID, newest) {
+			pool.kept = true
+
+			continue
+		}
+		pool.eligible = append(pool.eligible, *info)
 	}
 
-	return eligible, pinnedPresent
+	return pool
+}
+
+// configOf is the configuration a run belongs to.
+func configOf(id inventory.ID) string {
+	p := id.Split()
+
+	return p.Source + "/" + p.Inventory
+}
+
+// newestLoaded is the name of each configuration's newest loaded run
+// besides target, which is loaded when its measured size is settled.
+func newestLoaded(all []inventory.Info, target inventory.ID) map[string]string {
+	newest := map[string]string{}
+	for i := range all {
+		if all[i].State != inventory.StateLoaded || all[i].ID == target {
+			continue
+		}
+		cfg := configOf(all[i].ID)
+		newest[cfg] = max(newest[cfg], all[i].ID.Split().Run)
+	}
+
+	return newest
+}
+
+// autoMayEvict: an auto-load takes an older run of its own configuration.
+// It takes another configuration's run only for its own newest, and
+// never that configuration's newest.
+func autoMayEvict(target, victim inventory.ID, newest map[string]string) bool {
+	targetRun, victimRun := target.Split().Run, victim.Split().Run
+	if configOf(target) == configOf(victim) {
+		return victimRun < targetRun
+	}
+
+	return targetRun > newest[configOf(target)] && victimRun < newest[configOf(victim)]
 }
 
 // selectByConfig returns the oldest runs in (source, name) that must

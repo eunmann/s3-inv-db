@@ -25,7 +25,7 @@ import (
 func (h *Handlers) GetTopAPI(w http.ResponseWriter, r *http.Request) {
 	id := inventory.ID(pathParam(r, "id"))
 	if id == "" {
-		id = inventory.ID(r.URL.Query().Get("inventory_id"))
+		id = inventory.ID(r.URL.Query().Get(paramInventoryID))
 	}
 	if id == "" {
 		WriteJSONError(w, http.StatusBadRequest, "inventory_id is required")

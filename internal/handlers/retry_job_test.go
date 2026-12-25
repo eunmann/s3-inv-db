@@ -60,15 +60,9 @@ func TestRetryJob_NonTerminalReturns409(t *testing.T) {
 	)
 	composite := disc.CompositeID()
 	seedInventoryRow(t, h.ManagerForTest(), composite)
-	prev := jobs.Job{
-		ID: "j-run", InventoryID: composite, Kind: jobs.KindBuild,
-		State: jobs.StateRunning,
-	}
-	if err := h.JobStoreForTest().Upsert(t.Context(), prev); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/jobs/j-run/retry", http.NoBody)
-	req = chiCtxWithParams(req, "id", "j-run")
+	id := string(holdJob(t, h, composite, jobs.Update{}).ID)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/jobs/"+id+"/retry", http.NoBody)
+	req = chiCtxWithParams(req, "id", id)
 	w := httptest.NewRecorder()
 	h.RetryJob(w, req)
 	if w.Code != http.StatusConflict {
@@ -180,4 +174,39 @@ func waitForFollowOn(t *testing.T, store *jobs.Store, invID inventory.ID, prevID
 	t.Fatalf("no follow-on job with PrevJobID=%s appeared for %s", prevID, invID)
 
 	return jobs.Job{}
+}
+
+// A build whose final state never reached the store isn't running: its
+// row and log say so, and it can be retried instead of answering 409
+// until the server restarts.
+func TestLostJob_ReadsAsEndedAndCanBeRetried(t *testing.T) {
+	disc := inventory.Inventory{SourceBucket: "b", Name: "i", Run: "2026-05-13T03-00Z", ManifestKey: "k/manifest.json"}
+	h := newDiscoveredHandlers(t,
+		&fakeDiscoverer{listResp: []inventory.Inventory{disc}, findResp: disc, bucket: "dst"},
+		&slowBuilder{delay: time.Minute},
+	)
+	seedInventoryRow(t, h.ManagerForTest(), disc.CompositeID())
+	lost := jobs.Job{ID: "j-lost", InventoryID: disc.CompositeID(), Kind: jobs.KindBuild, State: jobs.StateRunning, Stage: "building", StartedAt: time.Now().Add(-time.Hour)}
+	if err := h.JobStoreForTest().Upsert(t.Context(), lost); err != nil {
+		t.Fatal(err)
+	}
+	overview, err := getOverview(t, h).Html()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for page, body := range map[string]string{"overview": overview, "runs": runsHTML(t, h, "b/i", "?log="+disc.Run)} {
+		if !strings.Contains(body, "lost track of this build") || strings.Contains(body, "data-live-bar") {
+			t.Errorf("%s still shows the lost build as running", page)
+		}
+	}
+	w := httptest.NewRecorder()
+	h.RetryJob(w, chiCtxWithParams(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/jobs/j-lost/retry", http.NoBody), "id", "j-lost"))
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d %s, want 202", w.Code, w.Body)
+	}
+	live, ok := h.JobManagerForTest().LiveForInventory(disc.CompositeID())
+	if !ok {
+		t.Fatal("retry started no build")
+	}
+	_ = h.JobManagerForTest().Cancel(live.ID)
 }

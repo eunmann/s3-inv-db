@@ -215,6 +215,12 @@ func writeMultiChunkInventory(ctx context.Context, put putFunc, cfg Config, s3cf
 	if err != nil {
 		return InventoryInfo{}, err
 	}
+	if cfg.OldVersions {
+		if enc.fileSchema != csvFileSchema {
+			return InventoryInfo{}, fmt.Errorf("%w: old versions need %q", errUnknownFormat, FormatCSV)
+		}
+		enc.fileSchema, enc.encode = versionedCSVSchema, encodeVersionedCSVGz
+	}
 	if numChunks < 1 {
 		numChunks = 1
 	}
@@ -227,6 +233,10 @@ func writeMultiChunkInventory(ctx context.Context, put putFunc, cfg Config, s3cf
 	genCfg := getGeneratorConfig(cfg.Preset, cfg.Objects)
 	genCfg.Seed = seed
 	gen := benchutil.NewGenerator(genCfg)
+	versionsPerObject := 1
+	if cfg.OldVersions {
+		versionsPerObject = 2
+	}
 
 	stamp := runStamp.UTC().Format("2006-01-02T15-04Z")
 	manifestKey := fmt.Sprintf("%s%s/%s/%s/manifest.json", s3cfg.Prefix, s3cfg.SrcBucket, invID, stamp)
@@ -234,7 +244,7 @@ func writeMultiChunkInventory(ctx context.Context, put putFunc, cfg Config, s3cf
 
 	var sorted []benchutil.FakeObject
 	if cfg.SortedKeys {
-		sorted = make([]benchutil.FakeObject, cfg.Objects)
+		sorted = make([]benchutil.FakeObject, cfg.Objects/versionsPerObject)
 		for i := range sorted {
 			sorted[i] = gen.Next()
 		}
@@ -252,7 +262,7 @@ func writeMultiChunkInventory(ctx context.Context, put putFunc, cfg Config, s3cf
 			thisChunkSize++
 		}
 		chunkBuf = chunkBuf[:0]
-		for range thisChunkSize {
+		for range thisChunkSize / versionsPerObject {
 			if sorted != nil {
 				chunkBuf = append(chunkBuf, sorted[0])
 				sorted = sorted[1:]
@@ -365,6 +375,10 @@ type dataPayload struct {
 // subset of the AWS S3 Inventory fields, in the order AWS writes them.
 const csvFileSchema = "Bucket, Key, Size, LastModifiedDate, ETag, StorageClass, IntelligentTieringAccessTier"
 
+// versionedCSVSchema is csvFileSchema with the columns of an inventory
+// that lists every version.
+const versionedCSVSchema = "Bucket, Key, VersionId, IsLatest, IsDeleteMarker, Size, LastModifiedDate, ETag, StorageClass, IntelligentTieringAccessTier"
+
 // csvFlushBytes is how much encoded CSV encodeCSVGz gathers before
 // handing it to the gzip writer.
 const csvFlushBytes = 64 << 10
@@ -374,6 +388,27 @@ const csvFlushBytes = 64 << 10
 // every field quoted, keys URL-encoded. Each object's ETag and
 // LastModifiedDate derive from seed and its key (objectMetadata).
 func encodeCSVGz(srcBucket string, seed int64, objects []benchutil.FakeObject) (dataPayload, error) {
+	return encodeCSVRows(objects, func(rows *bytes.Buffer, o benchutil.FakeObject, cols S3InventoryColumns) {
+		meta := objectMetadata(seed, o.Key, o.Size)
+		appendQuotedRow(rows, srcBucket, csvKey(o.Key), strconv.FormatUint(o.Size, 10),
+			meta.LastModified.Format(lastModifiedLayout), meta.ETag, cols.StorageClass, cols.AccessTier)
+	})
+}
+
+// encodeVersionedCSVGz writes each object as its latest version and an
+// older one of the same size and class, matching versionedCSVSchema.
+func encodeVersionedCSVGz(srcBucket string, seed int64, objects []benchutil.FakeObject) (dataPayload, error) {
+	return encodeCSVRows(objects, func(rows *bytes.Buffer, o benchutil.FakeObject, cols S3InventoryColumns) {
+		for i, latest := range []string{"true", "false"} {
+			meta := objectMetadata(seed+int64(i), o.Key, o.Size)
+			appendQuotedRow(rows, srcBucket, csvKey(o.Key), meta.ETag, latest, "false", strconv.FormatUint(o.Size, 10),
+				meta.LastModified.Format(lastModifiedLayout), meta.ETag, cols.StorageClass, cols.AccessTier)
+		}
+	})
+}
+
+// encodeCSVRows gzips the rows appendRow writes for each object.
+func encodeCSVRows(objects []benchutil.FakeObject, appendRow func(*bytes.Buffer, benchutil.FakeObject, S3InventoryColumns)) (dataPayload, error) {
 	var out bytes.Buffer
 	gz := gzip.NewWriter(&out)
 	mapping := tiers.NewMapping()
@@ -384,16 +419,7 @@ func encodeCSVGz(srcBucket string, seed int64, objects []benchutil.FakeObject) (
 		if err != nil {
 			return dataPayload{}, fmt.Errorf("tier columns: %w", err)
 		}
-		meta := objectMetadata(seed, o.Key, o.Size)
-		appendQuotedRow(&rows,
-			srcBucket,
-			csvKey(o.Key),
-			strconv.FormatUint(o.Size, 10),
-			meta.LastModified.Format(lastModifiedLayout),
-			meta.ETag,
-			cols.StorageClass,
-			cols.AccessTier,
-		)
+		appendRow(&rows, o, cols)
 		if rows.Len() >= csvFlushBytes {
 			if _, err := gz.Write(rows.Bytes()); err != nil {
 				return dataPayload{}, fmt.Errorf("write csv rows: %w", err)
@@ -605,10 +631,12 @@ func tierToS3Columns(m *tiers.Mapping, id tiers.ID) (S3InventoryColumns, error) 
 		return S3InventoryColumns{StorageClass: storageClassIntelligentTiering, AccessTier: "ARCHIVE_ACCESS"}, nil
 	case tiers.ITDeepArchive:
 		return S3InventoryColumns{StorageClass: storageClassIntelligentTiering, AccessTier: "DEEP_ARCHIVE_ACCESS"}, nil
+	case tiers.StandardIASmall, tiers.OneZoneIASmall, tiers.GlacierIRSmall:
+		id, _ = tiers.SmallParent(id)
 	case tiers.Standard, tiers.StandardIA, tiers.OneZoneIA,
 		tiers.GlacierIR, tiers.GlacierFR, tiers.DeepArchive,
 		tiers.ReducedRedundancy, tiers.ExpressOneZone, tiers.Outposts,
-		tiers.Snow, tiers.NumTiers:
+		tiers.Snow, tiers.NumTiers, tiers.NumSlots:
 		// Plain S3 storage classes (no access-tier column). NumTiers is
 		// the sentinel and shouldn't appear at this layer, but handle it
 		// defensively rather than letting exhaustive fall through.

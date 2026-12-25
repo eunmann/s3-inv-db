@@ -108,3 +108,38 @@ func TestStatsProfile(t *testing.T) {
 		}
 	}
 }
+
+// A query on an inventory without a StorageClass column shows no class
+// and no cost, and says why.
+func TestQuery_WithoutStorageClass(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "index")
+	agg := extsort.NewAggregator(1, 0)
+	agg.AddObject("a/x.txt", 10, tiers.Standard)
+	rows := agg.Drain()
+	extsort.SortPrefixRows(rows)
+	builder, err := extsort.NewIndexBuilder(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	builder.OmitTiers()
+	for _, row := range rows {
+		if err := builder.Add(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := builder.Finalize(); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"query", "--index", dir, "--prefix", "a/", "--show-tiers", "--estimate-cost"}
+	text := captureStdout(t, func() error { return cli.Run(args) })
+	if !bytes.Contains(text, []byte("no StorageClass column")) || bytes.Contains(text, []byte("STANDARD")) {
+		t.Errorf("query says %q, want only why there are no classes", text)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(captureStdout(t, func() error { return cli.Run(append(args, "--output", "json")) }), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["no_storage_class"] != true || out["cost_estimate"] != nil || out["tier_breakdown"] != nil {
+		t.Errorf("query JSON = %v, want no classes, no cost and the reason", out)
+	}
+}

@@ -58,9 +58,6 @@ func (f *fakeBuilder) BuildWith(_ context.Context, _ inventory.CacheKey, _ strin
 	return f.buildResp, f.buildErr
 }
 
-func (f *fakeBuilder) RemoveCache(inventory.CacheKey) error             { return nil }
-func (f *fakeBuilder) CacheSizeBytes(inventory.CacheKey) (int64, error) { return 0, nil }
-
 func TestDiscoveryService_EnabledReflectsConstructor(t *testing.T) {
 	mgr := inventory.NewCatalog(nil)
 	t.Cleanup(func() { _ = mgr.Close() })
@@ -223,14 +220,14 @@ func TestDiscoveryService_Snapshot_ColdStartLoadsLive(t *testing.T) {
 	}
 	s := inventory.NewDiscovery(mgr, inventory.WithBackend(disc, &fakeBuilder{}))
 
-	views, at, err := s.Snapshot(t.Context())
+	views, listing, err := s.Snapshot(t.Context())
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
 	if len(views) != 1 {
 		t.Errorf("len(views) = %d, want 1", len(views))
 	}
-	if at.IsZero() {
+	if listing.At.IsZero() {
 		t.Error("Snapshot timestamp zero on cold start")
 	}
 	if got := disc.listCalls.Load(); got != 1 {
@@ -241,7 +238,7 @@ func TestDiscoveryService_Snapshot_ColdStartLoadsLive(t *testing.T) {
 // TestDiscoveryService_Snapshot_OverlaysLiveManagerState pins the
 // regression: after a Load completes the next Snapshot must reflect the
 // live Catalog.State even though the cached views captured an earlier
-// "not loaded" state. Without the overlay the inventories page renders
+// "not loaded" state. Without the overlay the overview renders
 // stale "not loaded" until the next discovery Refresh tick and a user
 // click submits a no-op Load that fails with ErrInvalidState.
 func TestDiscoveryService_Snapshot_OverlaysLiveManagerState(t *testing.T) {
@@ -354,12 +351,12 @@ func TestDiscoveryService_Refresh_ErrorPreservesPriorSnapshot(t *testing.T) {
 	if err := s.Refresh(t.Context()); err == nil {
 		t.Fatal("Refresh with discoverer error returned nil")
 	}
-	if got := s.LastRefreshErr(); !errors.Is(got, errFakeS3Throttled) {
-		t.Errorf("LastRefreshErr = %v, want errFakeS3Throttled", got)
-	}
-	views, _, err := s.Snapshot(t.Context())
+	views, listing, err := s.Snapshot(t.Context())
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
+	}
+	if !errors.Is(listing.Err, errFakeS3Throttled) || listing.FailedAt.IsZero() || listing.At.IsZero() {
+		t.Errorf("listing = %+v, want the failure and the last good listing's time", listing)
 	}
 	if len(views) != 1 || views[0].Name != "i" {
 		t.Errorf("snapshot lost after failed Refresh: %+v", views)
@@ -381,7 +378,7 @@ func TestDiscoveryService_Refresh_RecordsClockTimestamp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	if !got.Equal(want) {
+	if !got.At.Equal(want) {
 		t.Errorf("Snapshot timestamp = %v, want %v", got, want)
 	}
 }

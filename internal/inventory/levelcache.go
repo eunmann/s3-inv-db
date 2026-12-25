@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"container/list"
+	"fmt"
 	"math"
 	"sync"
 	"unsafe"
@@ -10,16 +11,17 @@ import (
 )
 
 // LevelCacheMinChildren is the smallest level a LevelCache keeps: a
-// smaller level is cheap to order on every view.
+// smaller level is cheap to read and order on every view.
 const LevelCacheMinChildren = 4096
 
 // levelEntryOverhead approximates an entry's bytes besides its order or
 // rows: the entry, its list element and its map slot.
 const levelEntryOverhead = 256
 
-// LevelCache keeps the finished display order of large levels, so a
-// repeat view of a level (the next page, the same page again) is
-// O(log n + page) instead of reading and ordering every child again.
+// LevelCache keeps what reading every child of a large level gives: its
+// display orders, its direct objects and, for a compared level, both
+// sides' merged children. A repeat view (the next page, the same page
+// again) is then O(log n + page).
 // Indexes are immutable while loaded; entries are keyed by each index's
 // Identity, so a reloaded index never sees an old index's entries.
 //
@@ -36,10 +38,20 @@ type LevelCache struct {
 	inflight map[levelKey]*levelCall
 }
 
-// levelKey names one ordered level: the index(es), the parent
-// position(s) and the query that shaped the order. Browse keys leave b
-// nil.
+// levelView is what an entry holds for its level.
+type levelView uint8
+
+const (
+	viewBrowseOrder levelView = iota
+	viewDirect
+	viewCompare
+	viewCompareOrder
+)
+
+// levelKey names one entry: the index(es), the parent position(s) and,
+// for an order, the query that shaped it. Browse keys leave b nil.
 type levelKey struct {
+	view          levelView
 	a, b          *indexread.Identity
 	posA, posB    uint64
 	okA, okB      bool
@@ -52,17 +64,20 @@ type levelKey struct {
 // view orders only its page, and a second view orders the whole level
 // once and keeps it.
 type levelEntry struct {
-	key    levelKey
-	order  []uint32 // browse: span offsets in display order
-	rows   []compareRow
-	counts CompareStatusCounts
-	bytes  int64
+	key levelKey
+	// order is span offsets (browse) or indexes into the compared rows,
+	// in display order.
+	order    []uint32
+	compared *comparedLevel
+	direct   indexread.Direct
+	children int
+	bytes    int64
 }
 
 // levelCall is one in-flight computation that waiters share.
 type levelCall struct {
 	done  chan struct{}
-	entry *levelEntry // nil if the computation produced nothing to keep
+	entry *levelEntry // nil if the computation failed
 }
 
 // NewLevelCache returns a cache holding at most maxBytes of level
@@ -125,7 +140,7 @@ func (c *LevelCache) browseOrder(key levelKey, n uint64, compute func() []uint32
 	e := c.computeLocked(key, func() *levelEntry {
 		order := compute()
 
-		return &levelEntry{key: key, order: order, bytes: levelEntryOverhead + int64(len(order))*4}
+		return &levelEntry{order: order, children: len(order), bytes: int64(len(order)) * 4}
 	})
 	if e == nil {
 		return nil, false
@@ -134,48 +149,61 @@ func (c *LevelCache) browseOrder(key levelKey, n uint64, compute func() []uint32
 	return e.order, true
 }
 
-// compareRows returns the cached rows and counts of a compare level,
-// computing them with compute on a miss. Levels with fewer than
-// LevelCacheMinChildren children are not kept.
-func (c *LevelCache) compareRows(key levelKey, compute func() ([]compareRow, CompareStatusCounts)) ([]compareRow, CompareStatusCounts) {
+// level returns the entry for key, computing it on a miss; concurrent
+// misses share one computation. The entry of a level with fewer than
+// LevelCacheMinChildren children is not kept. Entries are shared and
+// never modified.
+func (c *LevelCache) level(key levelKey, compute func() (*levelEntry, error)) (*levelEntry, error) {
 	if c == nil {
 		return compute()
 	}
 	c.mu.Lock()
 	if el, ok := c.entries[key]; ok {
 		c.lru.MoveToFront(el)
-		e := el.Value.(*levelEntry) //nolint:forcetypeassert // the list holds only *levelEntry
 		c.mu.Unlock()
 
-		return e.rows, e.counts
+		return el.Value.(*levelEntry), nil //nolint:forcetypeassert // the list holds only *levelEntry
 	}
-	var rows []compareRow
-	var counts CompareStatusCounts
-	ran := false
+	var err error
 	e := c.computeLocked(key, func() *levelEntry {
-		rows, counts = compute()
-		ran = true
-		if counts.total() < LevelCacheMinChildren {
-			return nil
-		}
+		var e *levelEntry
+		e, err = compute()
 
-		return &levelEntry{key: key, rows: rows, counts: counts, bytes: levelEntryOverhead + int64(cap(rows))*int64(unsafe.Sizeof(compareRow{}))}
+		return e
 	})
-	switch {
-	case e != nil:
-		return e.rows, e.counts
-	case ran:
-		return rows, counts
-	default:
-		// Another request computed a level too small to keep, or its
-		// computation failed: compute it here.
+	if e == nil && err == nil {
+		// Another request's computation failed: its error is its own.
 		return compute()
 	}
+
+	return e, err
+}
+
+// DirectObjects is idx.DirectObjects(pos), read once for a large level.
+func (c *LevelCache) DirectObjects(idx *indexread.Index, pos uint64) (indexread.Direct, error) {
+	span, err := childSpan(idx, pos, true)
+	if err != nil {
+		return indexread.Direct{}, err
+	}
+	key := levelKey{view: viewDirect, a: idx.Identity(), posA: pos, okA: true}
+	e, err := c.level(key, func() (*levelEntry, error) {
+		d, err := idx.DirectObjects(pos)
+		if err != nil {
+			return nil, fmt.Errorf("direct objects: %w", err)
+		}
+
+		return &levelEntry{direct: d, children: int(span.Len()), bytes: int64(len(d.Tiers)) * int64(unsafe.Sizeof(indexread.TierBreakdown{}))}, nil
+	})
+	if err != nil {
+		return indexread.Direct{}, err
+	}
+
+	return e.direct, nil
 }
 
 // computeLocked runs compute once per key across concurrent callers and
-// keeps its entry if it fits the budget. Called with c.mu held; returns
-// with it released.
+// keeps its entry if the level is large and fits the budget. Called with
+// c.mu held; returns with it released.
 func (c *LevelCache) computeLocked(key levelKey, compute func() *levelEntry) *levelEntry {
 	if call, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
@@ -190,7 +218,9 @@ func (c *LevelCache) computeLocked(key levelKey, compute func() *levelEntry) *le
 	defer func() {
 		c.mu.Lock()
 		delete(c.inflight, key)
-		if call.entry != nil && call.entry.bytes <= c.maxBytes {
+		if e := call.entry; e != nil && e.children >= LevelCacheMinChildren && e.bytes+levelEntryOverhead <= c.maxBytes {
+			e.key = key
+			e.bytes += levelEntryOverhead
 			if el, ok := c.entries[key]; ok {
 				c.removeLocked(el)
 			}
@@ -218,8 +248,4 @@ func (c *LevelCache) removeLocked(el *list.Element) {
 	e := c.lru.Remove(el).(*levelEntry) //nolint:forcetypeassert // the list holds only *levelEntry
 	delete(c.entries, e.key)
 	c.used -= e.bytes
-}
-
-func (c *CompareStatusCounts) total() int {
-	return c.Added + c.Removed + c.Changed + c.Unchanged
 }

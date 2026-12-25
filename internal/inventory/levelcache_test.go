@@ -50,8 +50,8 @@ func wideTieredIndex(t *testing.T, seed int64, drift bool) *indexread.Index {
 	return openTieredIndex(t, objs...)
 }
 
-func sizeCost(idx *indexread.Index, p uint64) uint64 {
-	return idx.Stats(p).TotalBytes*3 + idx.Stats(p).ObjectCount
+func sizeCost(idx *indexread.Index, p uint64) (uint64, bool) {
+	return idx.Stats(p).TotalBytes*3 + idx.Stats(p).ObjectCount, true
 }
 
 // TestLevelCache_PageChildrenMatchesUncached: every view of a cached
@@ -60,7 +60,11 @@ func sizeCost(idx *indexread.Index, p uint64) uint64 {
 func TestLevelCache_PageChildrenMatchesUncached(t *testing.T) {
 	idx := wideTieredIndex(t, 1, false)
 	root, _ := idx.Lookup("")
-	cost := func(p uint64) uint64 { return sizeCost(idx, p) }
+	cost := func(p uint64) uint64 {
+		c, _ := sizeCost(idx, p)
+
+		return c
+	}
 	cache := inventory.NewLevelCache(64 << 20)
 	for _, sortBy := range []string{inventory.SortColObjects, inventory.SortColSize, inventory.SortColCost, inventory.SortColSegment} {
 		for _, dir := range []string{inventory.SortDirAsc, inventory.SortDirDesc} {
@@ -99,8 +103,8 @@ func TestLevelCache_CompareMatchesUncached(t *testing.T) {
 				for view := range 2 {
 					for _, page := range []int{1, 3, 999} {
 						q := inventory.CompareQuery{SortBy: sortBy, Dir: dir, HideUnchanged: hide, Page: page, PageSize: 50}
-						want := inventory.CompareLevel(before, after, "", q, sizeCost)
-						got := cache.CompareLevel(before, after, "", q, sizeCost)
+						want := compareLevel(t, before, after, "", q, sizeCost)
+						got := cachedLevel(t, cache, before, after, "", q, sizeCost)
 						if diff := cmp.Diff(want, got); diff != "" {
 							t.Fatalf("%q %s hide=%v view %d page %d (-uncached +cached):\n%s", sortBy, dir, hide, view, page, diff)
 						}

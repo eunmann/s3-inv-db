@@ -206,7 +206,7 @@ func TestRecorder_OnProgressAfterCloseIsNoop(t *testing.T) {
 func TestRecorder_SpillCompletedFeedsDiagnosticsNotStageRows(t *testing.T) {
 	// SpillCompleted.Rows is post-aggregation pipeline-internal — it
 	// must not pollute the user-facing stage Rows. It does count
-	// towards SpillCount/SpillBytes for the drawer's diagnostics line.
+	// towards SpillCount/SpillBytes for the build log's diagnostics line.
 	rep := &captureReporter{}
 	rec := jobs.NewRecorder(rep.report)
 	defer rec.Close()

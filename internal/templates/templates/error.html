@@ -1,0 +1,8 @@
+{{template "layout" .}}
+
+{{define "content"}}
+<section class="p">
+    <div class="h"><h1>{{.Title}}</h1></div>
+    <div class="foot">{{.Text}} <a href="{{path "/"}}">Go to the Overview</a></div>
+</section>
+{{end}}

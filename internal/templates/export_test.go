@@ -15,10 +15,3 @@ func LiveSegments(state, stage, step string, done, total int64) []LiveSegment {
 
 // ProgressPct exposes progressPct for tests.
 func ProgressPct(done, total int64) int { return progressPct(done, total) }
-
-// HxValsJSON exposes hxValsJSON for tests.
-func HxValsJSON(pairs ...any) (string, error) { return hxValsJSON(pairs...) }
-
-// HxValsJSONGeneral exposes the general encoder hxValsJSON's fast path
-// must match byte for byte.
-func HxValsJSONGeneral(pairs ...any) (string, error) { return marshalHxVals(pairs) }

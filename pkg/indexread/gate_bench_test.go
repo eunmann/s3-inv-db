@@ -257,3 +257,18 @@ func BenchmarkGateDescendantsFiltered(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkGateSplit: where the root's bytes are, and what changed
+// between two indexes (the same one twice: the search doesn't know).
+func BenchmarkGateSplit(b *testing.B) {
+	f := gate(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := f.idx.SplitSpace(0, 20); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := indexread.SplitChanges(f.idx, f.idx, "", 20); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

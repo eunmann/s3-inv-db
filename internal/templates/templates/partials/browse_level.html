@@ -1,119 +1,72 @@
-<div class="space-y-6">
-    {{template "level_breadcrumbs" .Nav}}
-
-    {{if .NotFound}}
-    <div class="bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-200 dark:border-yellow-900/50 rounded-md p-4 text-sm text-yellow-800 dark:text-yellow-300">
-        Prefix <code class="bg-yellow-100 dark:bg-yellow-900/50 px-1 py-0.5 rounded">{{.Prefix}}</code> doesn't exist in this inventory.
+{{- /* One prefix of a run. Takes a *handlers.BrowseLevelView. */ -}}
+{{if .Missing}}
+{{template "level_state" .Nav}}
+{{with .Missing}}
+<section class="p">
+    <div class="h"><h1 id="level-title" tabindex="-1">No prefix {{.Name}} in this run</h1></div>
+    {{if .Matches}}
+    <div class="foot">{{plural (len .Matches) "prefix" "prefixes"}}{{if .More}} of {{.Total}}{{end}} {{if .Parent}}under {{.Parent}} {{end}}start{{if eq .Total 1}}s{{end}} with {{.Start}}:</div>
+    <table><tbody>{{range .Matches}}<tr><td class="n"><a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#browse-target" hx-push-url="true">{{.Name}}</a></td></tr>{{end}}</tbody></table>
+    {{else}}<div class="foot m">No name starts like it either. Prefixes are case-sensitive.</div>{{end}}
+    {{with .SinceHref}}<div class="foot">The {{$.Since}} run has it: <a href="{{.}}">open it there</a>.</div>{{end}}
+</section>
+{{end}}
+{{else}}
+<section class="hero" aria-labelledby="level-title">
+    {{template "level_title" .Nav}}
+    <div class="t">
+        {{if not .NoClasses}}<span><b>{{.CostH.HTML}}</b>{{if .CostKnown}} est./mo{{end}}{{with .Change}}{{template "since" .Cost}}{{end}}</span>{{end}}
+        <span><b>{{.SizeH.HTML}}</b>{{with .Change}}{{template "since" .Size}}{{end}}</span>
+        <span><b>{{.ObjectsH.HTML}}</b> {{if eq .Objects 1}}object{{else}}objects{{end}}{{with .Change}}{{template "since" .Objects}}{{end}}</span>
+        {{if .AvgObject.Short}}<span class="m">avg object {{.AvgObject.HTML}}</span>{{end}}
+        {{with .Since}}<span class="m">changes since {{.}}</span>{{end}}
     </div>
-    {{else}}
-
-    <section class="bg-white dark:bg-gray-800 shadow sm:rounded-lg" aria-labelledby="browse-level-title">
-        <div class="px-4 py-5 sm:px-6">
-            <h2 id="browse-level-title" class="text-lg leading-6 font-medium text-gray-900 dark:text-gray-100 break-all">
-                {{if .Prefix}}<code class="bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200 px-2 py-1 rounded">{{.Prefix}}</code>{{else}}{{with index .Nav.Crumbs 0}}{{.Label}}{{end}}{{end}}
-            </h2>
-            <dl class="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-4">
-                <div>
-                    <dt class="text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">Size</dt>
-                    <dd class="mt-1 text-2xl sm:text-3xl font-semibold tabular-nums text-gray-900 dark:text-gray-100">{{.TotalBytesH}}</dd>
-                </div>
-                <div>
-                    <dt class="text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">Objects</dt>
-                    <dd class="mt-1 text-2xl sm:text-3xl font-semibold tabular-nums text-gray-900 dark:text-gray-100">{{.ObjectCountH}}</dd>
-                </div>
-                {{if .CostEstimate}}
-                <div>
-                    <dt class="text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">Est. cost / month</dt>
-                    <dd class="mt-1 text-2xl sm:text-3xl font-semibold tabular-nums text-gray-900 dark:text-gray-100">{{.CostEstimate.TotalFormatted}}</dd>
-                </div>
-                {{end}}
-            </dl>
-            {{if .QueryDurationH}}
-            <p class="mt-3 text-xs text-gray-400 dark:text-gray-500" title="Server-side query time, excluding HTML template rendering.">Queried in {{.QueryDurationH}}</p>
-            {{end}}
-        </div>
-
-        {{if .TierRows}}
-        <details open class="border-t border-gray-200 dark:border-gray-700">
-            <summary class="px-4 py-3 sm:px-6 text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 select-none">Storage tier breakdown</summary>
-            <div class="overflow-x-auto">
-            <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
-                <thead class="bg-gray-50 dark:bg-gray-900/30">
-                    <tr>
-                        <th scope="col" class="px-3 sm:px-6 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Tier</th>
-                        <th scope="col" class="px-3 sm:px-6 py-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Size</th>
-                        <th scope="col" class="px-3 sm:px-6 py-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">% of size</th>
-                        <th scope="col" class="hidden sm:table-cell px-6 py-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Objects</th>
-                        {{if .CostEstimate}}
-                        <th scope="col" class="hidden sm:table-cell px-6 py-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Est. cost / mo</th>
-                        {{end}}
-                    </tr>
-                </thead>
-                <tbody class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                    {{range .TierRows}}
-                    <tr>
-                        <td class="px-3 sm:px-6 py-2 text-gray-900 dark:text-gray-100 font-medium" title="{{.Name}}">{{tierLabel .Name}}</td>
-                        <td class="px-3 sm:px-6 py-2 whitespace-nowrap text-right tabular-nums text-gray-700 dark:text-gray-200">{{.BytesH}}</td>
-                        <td class="px-3 sm:px-6 py-2 whitespace-nowrap">{{template "share_bar" .}}</td>
-                        <td class="hidden sm:table-cell px-6 py-2 whitespace-nowrap text-right tabular-nums text-gray-500 dark:text-gray-400">{{.ObjectCountH}}</td>
-                        {{if $.CostEstimate}}
-                        <td class="hidden sm:table-cell px-6 py-2 whitespace-nowrap text-right tabular-nums text-gray-500 dark:text-gray-400">{{.CostH}}</td>
-                        {{end}}
-                    </tr>
-                    {{end}}
-                </tbody>
-            </table>
-            </div>
-        </details>
-        {{end}}
-    </section>
-
-    <section class="bg-white dark:bg-gray-800 shadow sm:rounded-lg" aria-labelledby="browse-children-title">
-        <div class="px-4 py-5 sm:px-6 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between gap-4 flex-wrap">
-            <div>
-                <h3 id="browse-children-title" class="text-md font-medium text-gray-900 dark:text-gray-100">Children</h3>
-                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                    {{if .TotalChildren}}Showing {{.Pagination.FirstRow}}–{{.Pagination.LastRow}} of {{.TotalChildren}} child prefix{{if ne .TotalChildren 1}}es{{end}}{{else}}No child prefixes under this path.{{end}}
-                </p>
-            </div>
-            {{template "level_pager" .Nav}}
-        </div>
-        {{if .Children}}
-        <div class="overflow-x-auto">
-        <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
-            <thead class="bg-gray-50 dark:bg-gray-900/30">
-                <tr>
-                    <th scope="col" {{with .Nav.Sort.segment.AriaSort}}aria-sort="{{.}}" {{end}}class="px-3 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{{template "level_sort" .Nav.Sort.segment}}</th>
-                    <th scope="col" {{with .Nav.Sort.size.AriaSort}}aria-sort="{{.}}" {{end}}class="px-3 sm:px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{{template "level_sort" .Nav.Sort.size}}</th>
-                    <th scope="col" class="px-3 sm:px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">% of parent</th>
-                    <th scope="col" {{with .Nav.Sort.objects.AriaSort}}aria-sort="{{.}}" {{end}}class="hidden sm:table-cell px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{{template "level_sort" .Nav.Sort.objects}}</th>
-                    <th scope="col" {{with .Nav.Sort.cost.AriaSort}}aria-sort="{{.}}" {{end}}class="hidden sm:table-cell px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{{template "level_sort" .Nav.Sort.cost}}</th>
-                    <th class="hidden sm:table-cell px-6 py-3"></th>
-                </tr>
-            </thead>
-            <tbody class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                {{range .Children}}
-                <tr class="{{if .HasChildren}}hover:bg-gray-50 dark:hover:bg-gray-700{{end}}">
-                    <td class="px-3 sm:px-6 py-3 break-all sm:break-normal sm:whitespace-nowrap">
-                        {{if .HasChildren}}
-                        <a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#browse-target" hx-push-url="true"
-                           class="font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 hover:underline font-mono">{{.Segment}}/</a>
-                        {{else}}
-                        <span class="font-medium text-gray-700 dark:text-gray-200 font-mono">{{.Segment}}/</span>
-                        {{end}}
-                    </td>
-                    <td class="px-3 sm:px-6 py-3 whitespace-nowrap text-right tabular-nums text-gray-900 dark:text-gray-100">{{.TotalBytesH}}</td>
-                    <td class="px-3 sm:px-6 py-3 whitespace-nowrap">{{template "share_bar" .}}</td>
-                    <td class="hidden sm:table-cell px-6 py-3 whitespace-nowrap text-right tabular-nums text-gray-500 dark:text-gray-400">{{.ObjectCountH}}</td>
-                    <td class="hidden sm:table-cell px-6 py-3 whitespace-nowrap text-right tabular-nums text-gray-500 dark:text-gray-400">{{.MonthlyCostFormatted}}</td>
-                    <td class="hidden sm:table-cell px-6 py-3 whitespace-nowrap text-gray-400 dark:text-gray-500 text-right" aria-hidden="true">{{if .HasChildren}}→{{end}}</td>
-                </tr>
-                {{end}}
+    <p class="s" data-coverage>{{.Coverage}}{{with .Unpriced}} Without {{range $i, $t := .}}{{if $i}}, {{end}}{{tierLabel $t}}{{end}}: not priced.{{end}}</p>
+    {{if .Classes}}
+    <details>
+        <summary>By storage class: {{.ClassLine}}</summary>
+        <table class="stack" role="table" aria-label="Storage classes">
+            <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Storage class</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">% of size</th>{{if .Change}}<th scope="col" role="columnheader">Change</th>{{end}}<th scope="col" role="columnheader">Est. $/mo</th>{{if .Change}}<th scope="col" role="columnheader">Change</th>{{end}}<th scope="col" role="columnheader">Objects</th></tr></thead>
+            <tbody role="rowgroup">{{$since := .Change}}{{range .Classes}}
+                <tr role="row"><td class="n" role="cell">{{.Name}}</td><td role="cell">{{.SizeH.HTML}}</td><td role="cell" data-u="of size">{{.ShareH}}</td>{{if $since}}<td role="cell">{{with .Change}}{{.Size.HTML}}{{end}}</td>{{end}}<td role="cell" data-u="/mo">{{.CostH.HTML}}</td>{{if $since}}<td role="cell" data-u="/mo">{{with .Change}}{{.Cost.HTML}}{{end}}</td>{{end}}<td role="cell" data-u="objects">{{.ObjectsH.HTML}}</td></tr>{{end}}
             </tbody>
         </table>
-        </div>
-        {{end}}
-    </section>
+    </details>
+    {{end}}
+</section>
 
+{{if or .Space .Changes}}
+<div class="two">
+    {{with .Space}}
+    <section class="p" aria-labelledby="space-title" id="space">
+        <div class="h"><h2 id="space-title">Where the space is</h2>{{if .Rows}}<span class="s m">at any depth, nothing counted twice</span>{{end}}</div>
+        {{if .Rows}}
+        <table aria-labelledby="space-title">
+            <thead class="sr-only"><tr><th scope="col">Prefix</th><th scope="col">% of size</th><th scope="col">Size</th></tr></thead>
+            <tbody>{{range .Rows}}
+            <tr><td class="n">{{if .Href}}<a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#browse-target" hx-push-url="true">{{.Name}}</a>{{with .Note}} <span class="s m">{{.}}</span>{{end}}{{else}}<span class="m">everything else</span>{{end}}</td><td><span class="share">{{.ShareH}} <span class="g" aria-hidden="true"><i style="width:{{.ShareWidth}}%"></i></span></span></td><td>{{.Size.HTML}}</td></tr>{{end}}
+            </tbody>
+        </table>
+        <div class="foot s m">{{.Foot}}</div>
+        {{else}}<div class="foot">{{.Even}}</div>{{end}}
+    </section>
+    {{end}}
+    {{with .Changes}}
+    <section class="p" aria-labelledby="changes-title" id="changes">
+        <div class="h"><h2 id="changes-title">What changed since {{$.Since}}</h2>{{if .Rows}}<span class="s m">at any depth, nothing counted twice</span>{{end}}</div>
+        {{if .Rows}}
+        <table aria-labelledby="changes-title">
+            <thead class="sr-only"><tr><th scope="col">Prefix</th><th scope="col">Size change</th>{{if .HasCost}}<th scope="col">Cost change</th>{{end}}</tr></thead>
+            <tbody>{{$cost := .HasCost}}{{range .Rows}}
+            <tr><td class="n">{{if .Href}}<a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#browse-target" hx-push-url="true">{{.Name}}</a>{{else if .Name}}{{.Name}}{{else}}<span class="m">everything else</span>{{end}}{{with .Tag}} <span class="s m">{{.}}</span>{{end}}</td><td>{{.Size.HTML}}</td>{{if $cost}}<td>{{.Cost.Moved.HTML}}/mo</td>{{end}}</tr>{{end}}
+            </tbody>
+        </table>
+        {{else}}<div class="foot">{{.None}}</div>{{end}}
+        <div class="foot s m">{{.Foot}} Ranked by size, so a move between storage classes isn't listed: <a href="{{$.CompareHref}}">compare the runs</a> for those.</div>
+    </section>
     {{end}}
 </div>
+{{end}}
+
+<div id="children" hx-indicator="#children">{{template "templates/partials/browse_children.html" .Children}}</div>
+{{end}}

@@ -52,6 +52,9 @@ func TestResolveCompareSides(t *testing.T) {
 		{"run of no loaded configuration is dropped", "d/inv/2026-01-01T00-00Z", "", "", "", false, false, true},
 		{"unparseable run is dropped", "not-a-run", "", "", "", false, false, true},
 		{"both given are left alone", sideRun3, sideRun1, sideRun3, sideRun1, false, false, false},
+		{"a run against itself is paired with its neighbour", sideRun1, sideRun1, sideRun1, sideRun2, true, false, false},
+		{"another configuration's run gives way to the baseline's neighbour", sideRun2, sideLone, sideRun2, sideRun3, true, false, false},
+		{"another configuration's run and a lone baseline", sideLone, sideRun1, sideLone, "", false, true, false},
 		{"neither given", "", "", "", "", false, false, false},
 	}
 	picker := sidesPicker()
@@ -95,7 +98,7 @@ func TestComparePage_OneSideComparesWithItsNeighbour(t *testing.T) {
 		if from != string(sideRun1) || to != string(sideRun2) {
 			t.Errorf("%v: selected %q → %q, want %q → %q", q, from, to, sideRun1, sideRun2)
 		}
-		if doc.Find("#compare-level-title").Length() != 1 {
+		if doc.Find("#level-title").Length() != 1 {
 			t.Errorf("%v: no comparison rendered", q)
 		}
 	}
@@ -116,11 +119,11 @@ func TestComparePage_UnloadedRunSaysSo(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("%v: status %d", q, w.Code)
 		}
-		target := parseHTMLFragment(t, w.Body.String()).Find("#compare-target")
+		target := parseHTMLFragment(t, w.Body.String()).Find("main")
 		if !strings.Contains(target.Text(), "That run isn't loaded") {
 			t.Errorf("%v: results = %q, want the run-not-loaded notice", q, strings.Join(strings.Fields(target.Text()), " "))
 		}
-		if target.Find(`section[aria-labelledby="compare-suggestions-title"] a`).Length() != 1 {
+		if target.Find(`section[aria-labelledby="suggestions-title"] a`).Length() != 1 {
 			t.Errorf("%v: want the b/inv suggestion", q)
 		}
 	}
@@ -138,7 +141,7 @@ func TestComparePage_EmptyStateSuggestsLatestPairs(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d", w.Code)
 	}
-	links := parseHTMLFragment(t, w.Body.String()).Find(`section[aria-labelledby="compare-suggestions-title"] a`)
+	links := parseHTMLFragment(t, w.Body.String()).Find(`section[aria-labelledby="suggestions-title"] a`)
 	if links.Length() != 1 {
 		t.Fatalf("suggestions = %d, want 1 (only b/inv has two runs)", links.Length())
 	}
@@ -146,7 +149,7 @@ func TestComparePage_EmptyStateSuggestsLatestPairs(t *testing.T) {
 	if href, _ := links.Attr("href"); href != want {
 		t.Errorf("suggestion href = %q, want %q", href, want)
 	}
-	if text := strings.Join(strings.Fields(links.Text()), " "); !strings.Contains(text, "b/inv") || !strings.Contains(text, "Compare 2026-01-02") || !strings.Contains(text, "→ 2026-01-03") {
+	if text := squash(links.Closest("tr").Text()); !strings.Contains(text, "b/inv") || !strings.Contains(text, "2026-01-02") || !strings.Contains(text, "→ 2026-01-03") {
 		t.Errorf("suggestion text = %q", text)
 	}
 }
@@ -159,11 +162,11 @@ func TestComparePage_EmptyStateExplainsTwoRunsNeeded(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ComparePage(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/compare", http.NoBody))
 		target := parseHTMLFragment(t, w.Body.String()).Find("#compare-target")
-		if !strings.Contains(target.Text(), "two loaded runs of one configuration") {
+		if !strings.Contains(target.Text(), "two loaded runs of one inventory") {
 			t.Errorf("%s: empty state = %q", name, strings.TrimSpace(target.Text()))
 		}
-		if href, _ := target.Find("a").Attr("href"); href != "/inventories" {
-			t.Errorf("%s: link = %q, want /inventories", name, href)
+		if href, _ := target.Find("a").Attr("href"); href != "/" {
+			t.Errorf("%s: link = %q, want /", name, href)
 		}
 	}
 }
@@ -192,7 +195,7 @@ func TestComparePage_PickersGroupByConfiguration(t *testing.T) {
 	if got := strings.Join(optgroupLabels(doc, "#from"), ","); got != "b/inv,c/inv" {
 		t.Errorf("from optgroups = %s, want b/inv,c/inv", got)
 	}
-	if got := strings.Join(optgroupLabels(doc, "#to"), ","); got != "b/inv" {
-		t.Errorf("to optgroups = %s, want only the baseline's b/inv", got)
+	if got := strings.Join(optgroupLabels(doc, "#to"), ","); got != "b/inv,c/inv" {
+		t.Errorf("to optgroups = %s, want b/inv,c/inv", got)
 	}
 }

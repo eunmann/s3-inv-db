@@ -4,6 +4,7 @@ package indexread
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/bits"
 	"slices"
 
@@ -21,6 +22,7 @@ type Index struct {
 	count      uint64
 	maxDepth   uint32
 	identity   *Identity
+	source     *format.Source
 }
 
 // Open opens an index from the given directory.
@@ -57,7 +59,15 @@ func Open(dir string) (*Index, error) {
 		return nil, fmt.Errorf("open tier stats: %w", err)
 	}
 
+	source, err := readSource(dir)
+	if err != nil {
+		_ = errors.Join(coreStats.Close(), depthIndex.Close(), mphf.Close(), prefixes.Close(), tierStats.Close())
+
+		return nil, err
+	}
+
 	idx := &Index{
+		source:     source,
 		identity:   new(Identity),
 		coreStats:  coreStats,
 		depthIndex: depthIndex,
@@ -72,6 +82,41 @@ func Open(dir string) (*Index, error) {
 	}
 
 	return idx, nil
+}
+
+// readSource reads what the index in dir was built from, nil when it
+// doesn't say.
+func readSource(dir string) (*format.Source, error) {
+	m, err := format.ReadManifest(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil //nolint:nilnil // no manifest, no source
+	}
+	if err != nil {
+		return nil, fmt.Errorf("index source: %w", err)
+	}
+
+	return m.Source, nil
+}
+
+// Source returns what the index was built from, or false when it wasn't
+// recorded.
+func (idx *Index) Source() (format.Source, bool) {
+	if idx.source == nil {
+		return format.Source{}, false
+	}
+
+	return *idx.source, true
+}
+
+// Noncurrent returns the part of the prefix at pos that is noncurrent
+// versions, or false when the inventory doesn't say which are.
+func (idx *Index) Noncurrent(pos uint64) (Stats, bool) {
+	if idx.source == nil || !idx.source.IsLatest {
+		return Stats{}, false
+	}
+	count, bytes := idx.tierStats.Noncurrent(pos)
+
+	return Stats{ObjectCount: count, TotalBytes: bytes}, true
 }
 
 // Identity is a token unique to one opened index. A cache keyed by it
@@ -390,6 +435,10 @@ func (idx *Index) HasTierData() bool {
 	return idx.tierStats != nil && idx.tierStats.HasTierData()
 }
 
+// NoStorageClass reports whether the index holds objects whose storage
+// class is unknown, because the inventory has no StorageClass column.
+func (idx *Index) NoStorageClass() bool { return idx.count > 0 && !idx.HasTierData() }
+
 // TierBreakdown returns the per-tier statistics for the node at pos.
 // Returns nil if:
 //   - No tier data was collected during index build (check HasTierData first)
@@ -418,7 +467,8 @@ func (idx *Index) AppendTierBreakdown(dst []TierBreakdown, pos uint64) []TierBre
 
 // TiersEqual reports whether two tier breakdowns hold the same tiers with
 // the same counts and bytes. Breakdowns come in tier-ID order with zero
-// tiers omitted, so a positional comparison is exact.
+// tiers omitted, so a positional comparison is exact. How much of a tier
+// is noncurrent doesn't count: it costs the same.
 func TiersEqual(x, y []TierBreakdown) bool {
 	return slices.EqualFunc(x, y, func(p, q TierBreakdown) bool {
 		return p.TierID == q.TierID && p.ObjectCount == q.ObjectCount && p.Bytes == q.Bytes

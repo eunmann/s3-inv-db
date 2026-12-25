@@ -48,9 +48,23 @@ func TestSortLinks_IndicatorsAndToggles(t *testing.T) {
 		"objects": {Sort: "objects", Dir: "asc", Indicator: "↓"},
 		"size":    {Sort: "size", Dir: "desc", Indicator: ""},
 		"cost":    {Sort: "cost", Dir: "desc", Indicator: ""},
+
+		"size_change": {Sort: "size_change", Dir: "desc"},
+		"cost_change": {Sort: "cost_change", Dir: "desc"},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("inventory.SortLinks (-want +got):\n%s", diff)
+	}
+}
+
+// The page sorts by change; the API doesn't, as it lists one run's
+// children.
+func TestNormalizePageSort(t *testing.T) {
+	for in, want := range map[string][2]string{"size_change": {"size_change", "size"}, "cost_change": {"cost_change", "size"}, "cost": {"cost", "cost"}, "nope": {"size", "size"}} {
+		page, api := inventory.NormalizePageSort(in, ""), inventory.NormalizeSort(in, "")
+		if got := [2]string{page.Col, api.Col}; got != want || page.Dir != "desc" {
+			t.Errorf("%s: page %+v, API %+v, want %v", in, page, api, want)
+		}
 	}
 }
 
@@ -154,19 +168,26 @@ func TestPaginate(t *testing.T) {
 	}
 }
 
-func TestSegmentOf(t *testing.T) {
-	tests := []struct {
-		parent, child, want string
-	}{
-		{"", "foo/", "foo"},
-		{"foo/", "foo/bar/", "bar"},
-		{"foo/bar/", "foo/bar/baz/", "baz"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.parent+"->"+tt.child, func(t *testing.T) {
-			if got := inventory.SegmentOf(tt.parent, tt.child); got != tt.want {
-				t.Errorf("inventory.SegmentOf(%q,%q) = %q, want %q", tt.parent, tt.child, got, tt.want)
-			}
-		})
+func TestResolvePrefix(t *testing.T) {
+	have := map[string]bool{"": true, "data/": true, "data/2024/": true, "s3://logs/x/": true}
+	exists := func(p string) bool { return have[p] }
+	for typed, want := range map[string]string{
+		"":                     "",
+		"data/":                "data/",
+		"data":                 "data/",
+		"data/2024":            "data/2024/",
+		"s3://logs":            "",
+		"s3://logs/":           "",
+		"s3://logs/data/2024":  "data/2024/",
+		"s3://logs/data/2024/": "data/2024/",
+		"s3://logs/x":          "s3://logs/x/", // a key that starts so
+		"s3://logs/gone/":      "gone/",
+		"s3://logs2/data/":     "s3://logs2/data/",
+		"s3://elsewhere/data/": "s3://elsewhere/data/",
+		"nope":                 "nope",
+	} {
+		if got := inventory.ResolvePrefix(typed, "logs", exists); got != want {
+			t.Errorf("ResolvePrefix(%q) = %q, want %q", typed, got, want)
+		}
 	}
 }

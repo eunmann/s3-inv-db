@@ -231,6 +231,9 @@ type Info struct {
 	// go through jobs.Scheduler and therefore have no JobStore record)
 	// still show a load time.
 	LoadDuration time.Duration
-	Pinned       bool
-	HasTierData  bool
+	// Totals is what the run held when last loaded, kept when it is
+	// unloaded; nil before its first load. Never modified once set.
+	Totals      *RunTotals
+	Pinned      bool
+	HasTierData bool
 }

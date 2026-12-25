@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/internal/inventory"
@@ -195,7 +196,7 @@ func referenceChildren(idx *indexread.Index, cost func(uint64) uint64, sortBy, d
 	for _, p := range positions {
 		full, _ := idx.PrefixString(p)
 		st := idx.Stats(p)
-		rows = append(rows, refChild{name: inventory.SegmentOf("", full), objects: st.ObjectCount, bytes: st.TotalBytes, cost: cost(p)})
+		rows = append(rows, refChild{name: strings.TrimSuffix(full, "/"), objects: st.ObjectCount, bytes: st.TotalBytes, cost: cost(p)})
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]

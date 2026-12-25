@@ -49,7 +49,16 @@ fmt.Printf("%d objects, %d bytes\n", stats.ObjectCount, stats.TotalBytes)
 - **Top-N**: `TopByBytes`, `TopByCount`, `TopFiltered`, and
   `RankDescendants` (either direction: largest or smallest first). They
   read the depth-block bounds and then about k blocks of stats.
+- **Splits**: `SplitSpace` (where a prefix's bytes are) and
+  `SplitChanges` (what changed between two indexes): a few prefixes at
+  any depth that, with what is left, add up exactly. Their cost follows
+  the smallest share listed and the depth, not the index's size.
+- **Search**: `MatchPrefix` (the children an unknown prefix may be the
+  start of, by binary search).
 - **Per-tier**: `HasTierData`, `TierBreakdown`, `TierBreakdownMap`.
+- **Coverage**: `Source` (the bucket, the scan date, the columns the
+  inventory had) and `Noncurrent` (the noncurrent versions under a
+  prefix; false when the inventory doesn't say which they are).
 
 ## Non-obvious invariants
 
@@ -74,9 +83,10 @@ fmt.Printf("%d objects, %d bytes\n", stats.ObjectCount, stats.TotalBytes)
   (`DescendantSpan`), in key order. See
   [index-format.md](index-format.md#level-order-positions).
 - **Root and tier presence**: position 0 is the root prefix `""`.
-  `HasTierData` is false only for an index with no prefixes; a build
-  over an inventory without a storage-class column (or a row with an
-  empty one) counts every object as `STANDARD`. A storage class or
+  `HasTierData` is false for an index with no prefixes, and for one
+  built over an inventory without a StorageClass column
+  (`NoStorageClass`), whose classes are unknown. A row with an empty
+  class is `STANDARD`. A storage class or
   Intelligent-Tiering access tier AWS does not document for S3
   Inventory fails the build (`tiers.ErrUnknownStorageClass`,
   `tiers.ErrUnknownAccessTier`), naming the value, file and key.

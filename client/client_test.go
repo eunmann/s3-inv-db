@@ -132,6 +132,36 @@ func readRequestCases() []requestCase {
 			},
 		},
 		{
+			name: "space",
+			call: func(ctx context.Context, c *client.Client) error {
+				return errOnly(c.Space(ctx, client.SpaceQuery{InventoryID: runID, Prefix: "a/", Limit: 5}))
+			},
+			want: recorded{
+				method: http.MethodGet, path: "/api/space",
+				query: url.Values{"inventory_id": {runID}, "prefix": {"a/"}, "limit": {"5"}},
+			},
+		},
+		{
+			name: "changes",
+			call: func(ctx context.Context, c *client.Client) error {
+				return errOnly(c.Changes(ctx, client.ChangesQuery{From: "s/i/1", To: "s/i/2"}))
+			},
+			want: recorded{
+				method: http.MethodGet, path: "/api/changes",
+				query: url.Values{"from": {"s/i/1"}, "to": {"s/i/2"}, "prefix": {""}},
+			},
+		},
+		{
+			name: "browse_compare_with",
+			call: func(ctx context.Context, c *client.Client) error {
+				return errOnly(c.Browse(ctx, client.BrowseQuery{InventoryID: runID, CompareWith: "s/i/1"}))
+			},
+			want: recorded{
+				method: http.MethodGet, path: "/api/browse",
+				query: url.Values{"inventory_id": {runID}, "prefix": {""}, "compare_with": {"s/i/1"}},
+			},
+		},
+		{
 			name: "descendants",
 			call: func(ctx context.Context, c *client.Client) error {
 				q := client.DescendantsQuery{Prefix: "a/", Depth: 2, Limit: 10, Offset: 20, MinCount: 3, MinBytes: 4}
@@ -180,13 +210,13 @@ func readRequestCases() []requestCase {
 		{
 			name: "browse",
 			call: func(ctx context.Context, c *client.Client) error {
-				q := client.BrowseQuery{InventoryID: runID, Prefix: "a/", Sort: "cost", Dir: "asc", Page: 2, PageSize: 50}
+				q := client.BrowseQuery{InventoryID: runID, Prefix: "a/", Sort: "cost", Dir: "asc", Page: 2, PageSize: 50, Direct: true}
 
 				return errOnly(c.Browse(ctx, q))
 			},
 			want: recorded{
 				method: http.MethodGet, path: "/api/browse",
-				query: url.Values{"inventory_id": {runID}, "prefix": {"a/"}, "sort": {"cost"}, "dir": {"asc"}, "page": {"2"}, "page_size": {"50"}},
+				query: url.Values{"inventory_id": {runID}, "prefix": {"a/"}, "sort": {"cost"}, "dir": {"asc"}, "page": {"2"}, "page_size": {"50"}, "direct": {"true"}},
 			},
 		},
 		{
@@ -216,7 +246,6 @@ func readRequestCases() []requestCase {
 
 func actionRequestCases() []requestCase {
 	inv := "/api/inventories/" + runIDInURL
-	on := true
 
 	return []requestCase{
 		{
@@ -247,28 +276,6 @@ func actionRequestCases() []requestCase {
 			name: "delete",
 			call: func(ctx context.Context, c *client.Client) error { return c.Delete(ctx, runID) },
 			want: recorded{method: http.MethodDelete, path: inv},
-		},
-		{
-			name: "set_pinned",
-			call: func(ctx context.Context, c *client.Client) error { return c.SetPinned(ctx, runID, false) },
-			want: recorded{method: http.MethodPost, path: inv + "/pin", contentType: formType, body: "pinned=false"},
-		},
-		{
-			name: "set_auto_load",
-			call: func(ctx context.Context, c *client.Client) error {
-				return c.SetAutoLoad(ctx, "src bucket", "inv/1", client.AutoLoadSettings{AutoLoad: &on, Retention: 3})
-			},
-			want: recorded{
-				method: http.MethodPost, path: "/api/configurations/src%20bucket/inv%2F1/auto-load",
-				contentType: formType, body: "auto_load=on&retention=3",
-			},
-		},
-		{
-			name: "set_auto_load_retention_only",
-			call: func(ctx context.Context, c *client.Client) error {
-				return c.SetAutoLoad(ctx, "src", "inv", client.AutoLoadSettings{Retention: 2})
-			},
-			want: recorded{method: http.MethodPost, path: "/api/configurations/src/inv/auto-load", contentType: formType, body: "retention=2"},
 		},
 		{
 			name: "refresh",

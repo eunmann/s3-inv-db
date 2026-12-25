@@ -21,8 +21,8 @@ type NotificationKind string
 
 // Notification kinds.
 const (
-	// NotificationPoll is a failed discovery poll of a configuration.
-	NotificationPoll NotificationKind = "poll"
+	// NotificationListing is a failed listing of the server's source.
+	NotificationListing NotificationKind = "listing"
 	// NotificationLoad is a failed auto-load of a run.
 	NotificationLoad NotificationKind = "load"
 )
@@ -52,7 +52,7 @@ func (c *Client) DiskBudget(ctx context.Context) (DiskBudgetResponse, error) {
 	return out, err
 }
 
-// Notifications returns the failed polls and auto-loads: GET
+// Notifications returns the failed listings and auto-loads: GET
 // /api/notifications.
 func (c *Client) Notifications(ctx context.Context) (NotificationsResponse, error) {
 	var out NotificationsResponse

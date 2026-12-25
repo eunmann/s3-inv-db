@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/internal/appconfig"
@@ -125,6 +126,26 @@ func TestResolveTrustedProxies_Precedence(t *testing.T) {
 	}
 }
 
+func TestResolveAllowedHosts_Precedence(t *testing.T) {
+	file := &appconfig.Config{AllowedHosts: []string{"file.example"}}
+	for _, c := range []struct {
+		flagVal  string
+		explicit bool
+		cfg      *appconfig.Config
+		want     []string
+	}{
+		{"", false, nil, nil},
+		{"", false, file, []string{"file.example"}},
+		{"a.example, b.example", true, file, []string{"a.example", "b.example"}},
+		{"", true, file, nil},
+	} {
+		got, err := resolveAllowedHosts(c.flagVal, c.explicit, c.cfg)
+		if err != nil || strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("flag %q (set %v): %v, %v, want %v", c.flagVal, c.explicit, got, err, c.want)
+		}
+	}
+}
+
 // TestResolveRuntimeOptions_LevelCache: --level-cache wins over the
 // file's level_cache, which wins over the default; "0" turns it off.
 func TestResolveRuntimeOptions_LevelCache(t *testing.T) {
@@ -158,6 +179,42 @@ func TestResolveRuntimeOptions_LevelCache(t *testing.T) {
 			}
 			if opts.LevelCacheBytes != c.want {
 				t.Errorf("LevelCacheBytes = %d, want %d", opts.LevelCacheBytes, c.want)
+			}
+		})
+	}
+}
+
+// Unset stays unset, so the server can turn auto-load on with a disk cap.
+func TestResolveRuntimeOptions_AutoLoad(t *testing.T) {
+	on, off := &appconfig.Config{AutoLoad: new(true)}, &appconfig.Config{AutoLoad: new(false)}
+	cases := []struct {
+		name string
+		args []string
+		file *appconfig.Config
+		want *bool
+	}{
+		{"neither says", nil, &appconfig.Config{}, nil},
+		{"no file", nil, nil, nil},
+		{"file on", nil, on, new(true)},
+		{"file off", nil, off, new(false)},
+		{"flag off over file", []string{"--auto-load=false"}, on, new(false)},
+		{"flag on over file", []string{"--auto-load"}, off, new(true)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			f := defineFlags(fs)
+			if err := fs.Parse(c.args); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			explicit := map[string]bool{}
+			fs.Visit(func(fl *flag.Flag) { explicit[fl.Name] = true })
+			opts, err := resolveRuntimeOptions(f, c.file, explicit, zerolog.Nop())
+			if err != nil {
+				t.Fatalf("resolveRuntimeOptions: %v", err)
+			}
+			if (opts.AutoLoad == nil) != (c.want == nil) || c.want != nil && *opts.AutoLoad != *c.want {
+				t.Errorf("AutoLoad = %v, want %v", opts.AutoLoad, c.want)
 			}
 		})
 	}

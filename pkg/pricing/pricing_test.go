@@ -2,9 +2,11 @@ package pricing_test
 
 import (
 	"encoding/json"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/pkg/format"
@@ -76,7 +78,7 @@ func TestComputeMonthlyCost_StandardIA_MinObjectSize(t *testing.T) {
 
 	breakdown := []format.TierBreakdown{
 		{
-			TierName:    "STANDARD_IA",
+			TierName:    "STANDARD_IA_SMALL",
 			Bytes:       10 * 1024 * 1000,
 			ObjectCount: 1000,
 		},
@@ -84,12 +86,65 @@ func TestComputeMonthlyCost_StandardIA_MinObjectSize(t *testing.T) {
 
 	cost := pricing.ComputeMonthlyCost(breakdown, pt)
 
-	if cost.MinObjectSizeMicrodollars == 0 {
-		t.Error("expected min object size penalty for small objects in STANDARD_IA")
+	// 1000 objects billed as 128 KiB each at $0.0125 per GB.
+	const want = 1525
+	if cost.TotalMicrodollars != want {
+		t.Errorf("total = %d microdollars, want %d", cost.TotalMicrodollars, want)
 	}
+	// Of it, 10,240,000 bytes cost 119.
+	if cost.MinObjectSizeMicrodollars != want-119 {
+		t.Errorf("minimum size surcharge = %d, want %d", cost.MinObjectSizeMicrodollars, want-119)
+	}
+}
 
-	if cost.TotalMicrodollars <= cost.PerTierMicrodollars["STANDARD_IA"]-cost.MinObjectSizeMicrodollars {
-		t.Error("total should include min object size penalty")
+// A prefix's cost is its children's costs plus its own objects', however
+// large and small objects are spread over them.
+func TestMonthlyTotal_ParentIsTheSumOfItsParts(t *testing.T) {
+	compiled := pricing.Compile(pricing.DefaultUSEast1Prices())
+	r := rand.New(rand.NewPCG(3, 4))
+	for _, class := range []tiers.ID{tiers.StandardIA, tiers.OneZoneIA, tiers.GlacierIR, tiers.ITFrequent} {
+		var total [tiers.NumTiers]format.TierBreakdown
+		var parts uint64
+		const children = 50
+		for child := range children {
+			var own [tiers.NumTiers]format.TierBreakdown
+			for range 2000 {
+				size := r.Uint64N(1 << 22)
+				if child%2 == 0 {
+					size = r.Uint64N(1 << 12) // zero-byte objects included
+				}
+				id := tiers.Resolve(class, size)
+				for _, b := range []*format.TierBreakdown{&own[id], &total[id]} {
+					b.TierID = id
+					b.ObjectCount++
+					b.Bytes += size
+				}
+			}
+			parts += compiled.MonthlyTotal(own[:])
+		}
+		got := compiled.MonthlyTotal(total[:])
+		// Each child rounds at most three amounts per tier down.
+		if got < parts || got-parts > children*6 {
+			t.Errorf("tier %d: parent costs %d microdollars, its parts %d", class, got, parts)
+		}
+	}
+}
+
+// A price table written before the small tiers existed prices them as
+// their parent, and an explicit price wins.
+func TestSmallTiersFallBackToTheParentPrice(t *testing.T) {
+	small := []format.TierBreakdown{{TierID: tiers.StandardIASmall, TierName: "STANDARD_IA_SMALL", ObjectCount: 8192, Bytes: 0}}
+	pt := pricing.PriceTable{PerGBMonth: map[string]float64{"STANDARD_IA": 2}}
+	const gbAtTwoDollars = 2_000_000 // 8192 x 128 KiB is 1 GB
+	if got := pricing.ComputeMonthlyCost(small, pt).TotalMicrodollars; got != gbAtTwoDollars {
+		t.Errorf("without a price of its own: %d microdollars, want the parent's %d", got, gbAtTwoDollars)
+	}
+	if got := pricing.Compile(pt).MonthlyTotal(small); got != gbAtTwoDollars {
+		t.Errorf("compiled, without a price of its own: %d microdollars, want the parent's %d", got, gbAtTwoDollars)
+	}
+	pt.PerGBMonth["STANDARD_IA_SMALL"] = 3
+	if got := pricing.ComputeMonthlyCost(small, pt).TotalMicrodollars; got != 3_000_000 {
+		t.Errorf("with its own price: %d microdollars, want 3000000", got)
 	}
 }
 
@@ -209,6 +264,7 @@ func TestComputeMonthlyCost_MultipleTiers(t *testing.T) {
 	breakdown := []format.TierBreakdown{
 		{TierName: "STANDARD", Bytes: 1024 * 1024 * 1024, ObjectCount: 100},
 		{TierName: "DEEP_ARCHIVE", Bytes: 1024 * 1024 * 1024, ObjectCount: 1000},
+		{TierName: "INTELLIGENT_TIERING_FREQUENT", Bytes: 1024 * 1024 * 1024, ObjectCount: 1000},
 	}
 
 	cost := pricing.ComputeMonthlyCost(breakdown, pt)
@@ -224,9 +280,8 @@ func TestComputeMonthlyCost_MultipleTiers(t *testing.T) {
 	for _, v := range cost.PerTierMicrodollars {
 		perTierSum += v
 	}
-	expectedTotal := perTierSum + cost.MonitoringMicrodollars
-	if cost.TotalMicrodollars != expectedTotal {
-		t.Errorf("total %d != per-tier sum %d + monitoring %d", cost.TotalMicrodollars, perTierSum, cost.MonitoringMicrodollars)
+	if cost.TotalMicrodollars != perTierSum {
+		t.Errorf("total %d != per-tier sum %d", cost.TotalMicrodollars, perTierSum)
 	}
 }
 
@@ -262,6 +317,9 @@ func TestComputeMonthlyCost_NewStorageClasses(t *testing.T) {
 		if got, ok := cost.PerTierMicrodollars[name]; ok {
 			t.Errorf("%s priced at %d microdollars, want no entry", name, got)
 		}
+	}
+	if want := []string{"OUTPOSTS", "SNOW"}; !slices.Equal(cost.Unpriced, want) {
+		t.Errorf("unpriced tiers = %v, want %v", cost.Unpriced, want)
 	}
 	if cost.TotalMicrodollars != want {
 		t.Errorf("total = %d, want %d", cost.TotalMicrodollars, want)
@@ -303,22 +361,14 @@ func TestFormatCost(t *testing.T) {
 		{name: "$50.12 even", microdollars: 50_120_000, want: "$50.12"},
 		{name: "$50.121 rounds to $50.13", microdollars: 50_121_000, want: "$50.13"},
 		{name: "$999.99", microdollars: 999_990_000, want: "$999.99"},
-		{name: "$1,000 -> $1.0K", microdollars: 1_000_000_000, want: "$1.0K"},
-		{name: "$1,234 -> $1.2K", microdollars: 1_234_000_000, want: "$1.2K"},
-		{name: "$1,250 -> $1.3K (round half up)", microdollars: 1_250_000_000, want: "$1.3K"},
-		{name: "$12,500 -> $12.5K", microdollars: 12_500_000_000, want: "$12.5K"},
-		{name: "$999.99 plus a micro rounds up to $1.0K", microdollars: 999_990_001, want: "$1.0K"},
-		{name: "$999.995 -> $1.0K", microdollars: 999_995_000, want: "$1.0K"},
-		{name: "$999,949.99 -> $999.9K", microdollars: 999_949_999_999, want: "$999.9K"},
-		{name: "$999,950 -> $1.0M", microdollars: 999_950_000_000, want: "$1.0M"},
-		{name: "$999,999 -> $1.0M", microdollars: 999_999_000_000, want: "$1.0M"},
-		{name: "$999,999.96 -> $1.0M", microdollars: 999_999_960_000, want: "$1.0M"},
-		{name: "$1,000,000 -> $1.0M", microdollars: 1_000_000_000_000, want: "$1.0M"},
-		{name: "$1,500,000 -> $1.5M", microdollars: 1_500_000_000_000, want: "$1.5M"},
-		{name: "$999,949,999.99 -> $999.9M", microdollars: 999_949_999_999_999, want: "$999.9M"},
-		{name: "$999,950,000 -> $1.0B", microdollars: 999_950_000_000_000, want: "$1.0B"},
-		{name: "$1B -> $1.0B", microdollars: 1_000_000_000_000_000, want: "$1.0B"},
-		{name: "$999.95B stays in B", microdollars: 999_950_000_000_000_000, want: "$1000.0B"},
+		{name: "$1,000 keeps its cents", microdollars: 1_000_000_000, want: "$1,000.00"},
+		{name: "$3,012.345", microdollars: 3_012_345_000, want: "$3,012.35"},
+		{name: "$9,999.99", microdollars: 9_999_990_000, want: "$9,999.99"},
+		{name: "cents that would round up to $10,000", microdollars: 9_999_990_001, want: "$10,000"},
+		{name: "$12,345.49 rounds down", microdollars: 12_345_490_000, want: "$12,345"},
+		{name: "$12,345.50 rounds up", microdollars: 12_345_500_000, want: "$12,346"},
+		{name: "$1,234,567", microdollars: 1_234_567_000_000, want: "$1,234,567"},
+		{name: "the largest", microdollars: math.MaxUint64, want: "$18,446,744,073,710"},
 	}
 
 	for _, tt := range tests {
@@ -328,6 +378,16 @@ func TestFormatCost(t *testing.T) {
 				t.Errorf("FormatCost(%d) = %q, want %q", tt.microdollars, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestFormatCostExact(t *testing.T) {
+	for micros, want := range map[uint64]string{
+		0: "$0.00", 1: "$0.000001", 4_300: "$0.0043", 500_000: "$0.50", 12_345_678_901: "$12,345.678901", 20_000_000_000: "$20,000.00",
+	} {
+		if got := pricing.FormatCostExact(micros); got != want {
+			t.Errorf("FormatCostExact(%d) = %q, want %q", micros, got, want)
+		}
 	}
 }
 
@@ -389,6 +449,9 @@ func TestDefaultUSEast1Prices_Complete(t *testing.T) {
 		"INTELLIGENT_TIERING_DEEP_ARCHIVE",
 		"INTELLIGENT_TIERING_FREQUENT_SMALL",
 		"EXPRESS_ONEZONE",
+		"STANDARD_IA_SMALL",
+		"ONEZONE_IA_SMALL",
+		"GLACIER_IR_SMALL",
 	}
 
 	for _, tier := range expectedTiers {
@@ -429,15 +492,17 @@ func TestLoadPriceTable_InvalidJSON(t *testing.T) {
 }
 
 func TestTierHasMinObjectSize(t *testing.T) {
-	expectedTiers := []string{"STANDARD_IA", "ONEZONE_IA", "GLACIER_IR"}
+	expectedTiers := []string{"STANDARD_IA_SMALL", "ONEZONE_IA_SMALL", "GLACIER_IR_SMALL"}
 	for _, tier := range expectedTiers {
 		if !pricing.TierHasMinObjectSize(tier) {
 			t.Errorf("expected %s to have min object size", tier)
 		}
 	}
 
-	if pricing.TierHasMinObjectSize("STANDARD") {
-		t.Error("STANDARD should not have min object size")
+	for _, tier := range []string{"STANDARD", "STANDARD_IA", "INTELLIGENT_TIERING_FREQUENT_SMALL"} {
+		if pricing.TierHasMinObjectSize(tier) {
+			t.Errorf("%s should not have min object size", tier)
+		}
 	}
 	if pricing.TierHasMinObjectSize("GLACIER") {
 		t.Error("GLACIER should not have min object size penalty (only overhead)")
