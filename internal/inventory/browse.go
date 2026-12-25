@@ -17,8 +17,13 @@ const (
 	SortColObjects = "objects"
 	SortColSize    = "size"
 	SortColCost    = "cost"
-	SortDirAsc     = "asc"
-	SortDirDesc    = "desc"
+	// SortColSizeChange and SortColCostChange order by the change since
+	// another run; Browse's page only.
+	SortColSizeChange = "size_change"
+	SortColCostChange = "cost_change"
+
+	SortDirAsc  = "asc"
+	SortDirDesc = "desc"
 
 	DefaultPageSize = 100
 	MaxPageSize     = 500
@@ -111,6 +116,16 @@ func NormalizeSort(sortBy, dir string) SortParams {
 	)
 }
 
+// NormalizePageSort is NormalizeSort for Browse's page, which sorts by
+// change too.
+func NormalizePageSort(sortBy, dir string) SortParams {
+	return normalizeSortParams(sortBy, dir,
+		SortColSize,
+		[]string{SortColObjects, SortColSize, SortColCost, SortColSegment, SortColSizeChange, SortColCostChange},
+		[]string{SortColSegment},
+	)
+}
+
 // normalizeSortParams is the shared helper behind NormalizeSort and
 // NormalizeCompareSort. DefaultCol is returned when sortBy doesn't
 // match anything in allowed; ascCols lists columns whose default
@@ -174,6 +189,8 @@ func SortLinks(currentSort, currentDir string) map[string]BrowseSortLink {
 		{SortColObjects, SortDirDesc},
 		{SortColSize, SortDirDesc},
 		{SortColCost, SortDirDesc},
+		{SortColSizeChange, SortDirDesc},
+		{SortColCostChange, SortDirDesc},
 	}
 	links := make(map[string]BrowseSortLink, len(cols))
 	for _, c := range cols {

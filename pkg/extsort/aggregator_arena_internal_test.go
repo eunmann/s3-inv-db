@@ -3,7 +3,6 @@ package extsort
 import (
 	"errors"
 	"io"
-	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -34,7 +33,7 @@ func TestAggregatorLongSegments(t *testing.T) {
 	}
 	sorted := slices.Clone(keys)
 	slices.Sort(sorted)
-	tierOf := func(i int) tiers.ID { return tiers.ID(i % MaxTiers) }
+	tierOf := func(i int) tiers.ID { return tiers.ID(i % int(tiers.NumSlots)) }
 	for name, order := range map[string][]string{"random": keys, "sorted": sorted} {
 		want := referenceAggregateTiers(order, 0, tierOf)
 		for _, viaRun := range []bool{false, true} {
@@ -57,7 +56,7 @@ func TestAggregatorLongSegments(t *testing.T) {
 						rows = agg.Drain()
 					}
 					mergeRows(got, rows)
-					if !maps.Equal(want, got) {
+					if !sameRows(want, got) {
 						t.Fatalf("%s viaRun=%v (-reference +aggregator):\n%s", name, viaRun, gocmp.Diff(want, got))
 					}
 					continue

@@ -236,9 +236,9 @@ func TestManifestStorageClassColumnIndex(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := &s3fetch.Manifest{FileSchema: tt.schema}
-			got := m.StorageClassColumnIndex()
+			got := m.OptionalColumnIndex("StorageClass")
 			if got != tt.want {
-				t.Errorf("StorageClassColumnIndex() = %d, want %d", got, tt.want)
+				t.Errorf("OptionalColumnIndex() = %d, want %d", got, tt.want)
 			}
 		})
 	}
@@ -265,9 +265,9 @@ func TestManifestAccessTierColumnIndex(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := &s3fetch.Manifest{FileSchema: tt.schema}
-			got := m.AccessTierColumnIndex()
+			got := m.OptionalColumnIndex("IntelligentTieringAccessTier")
 			if got != tt.want {
-				t.Errorf("AccessTierColumnIndex() = %d, want %d", got, tt.want)
+				t.Errorf("OptionalColumnIndex() = %d, want %d", got, tt.want)
 			}
 		})
 	}

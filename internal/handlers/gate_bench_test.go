@@ -120,7 +120,7 @@ func wideHandlersWith(b *testing.B, build func(b *testing.B, dir string, changed
 			b.Fatal(err)
 		}
 	}
-	h, _ := newWiredHandlersWithConfigs(b, mgr, opts...)
+	h := newWiredHandlers(b, mgr, opts...)
 
 	return h
 }

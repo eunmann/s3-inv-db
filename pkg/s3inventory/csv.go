@@ -26,6 +26,9 @@ type Row struct {
 	StorageClass string
 	AccessTier   string
 	Size         uint64
+	// Noncurrent: the row is a noncurrent version. Always false without
+	// an IsLatest column (Columns.IsLatest).
+	Noncurrent bool
 }
 
 // Reader is the unified interface for reading S3 inventory files.
@@ -40,12 +43,27 @@ type Reader interface {
 	// into an exact inventory row.
 	Anomalies() Anomalies
 
-	// HasStorageClass reports whether the inventory has a StorageClass
-	// column. Without one no row's storage class is known.
-	HasStorageClass() bool
+	// Columns reports which optional columns the inventory has.
+	Columns() Columns
 
 	// Close releases resources associated with the reader.
 	Close() error
+}
+
+// Columns says which optional columns an inventory has, so what its rows
+// can tell.
+type Columns struct {
+	// StorageClass: without it no row's storage class is known.
+	StorageClass bool
+	// AccessTier: without it Intelligent-Tiering objects read as in the
+	// Frequent Access tier.
+	AccessTier bool
+	// AllVersions: the inventory lists every version, not only the
+	// current ones.
+	AllVersions bool
+	// IsLatest: without it an all-versions inventory's rows don't say
+	// which versions are noncurrent.
+	IsLatest bool
 }
 
 // Anomalies counts inventory rows a reader could not read exactly. A
@@ -63,16 +81,19 @@ type Anomalies struct {
 	// UndecodableKeys: CSV keys that aren't valid URL encoding. Kept
 	// encoded, so their prefixes are wrong.
 	UndecodableKeys uint64
+	// BadIsLatest: rows whose IsLatest is neither true nor false. Indexed
+	// as current.
+	BadIsLatest uint64
 }
 
 // Total is the number of anomalous rows.
 func (a Anomalies) Total() uint64 {
-	return a.ShortRows + a.MissingKeys + a.BadSizes + a.UndecodableKeys
+	return a.ShortRows + a.MissingKeys + a.BadSizes + a.UndecodableKeys + a.BadIsLatest
 }
 
 func (a Anomalies) String() string {
-	return fmt.Sprintf("%d short rows, %d missing keys, %d bad sizes, %d undecodable keys",
-		a.ShortRows, a.MissingKeys, a.BadSizes, a.UndecodableKeys)
+	return fmt.Sprintf("%d short rows, %d missing keys, %d bad sizes, %d undecodable keys, %d bad IsLatest values",
+		a.ShortRows, a.MissingKeys, a.BadSizes, a.UndecodableKeys, a.BadIsLatest)
 }
 
 // CSVReader reads S3 inventory records from CSV streams. S3 writes each
@@ -97,6 +118,8 @@ type CSVReader struct {
 	storageCol      int
 	accessTierCol   int
 	deleteMarkerCol int
+	isLatestCol     int
+	allVersions     bool
 	anomalies       Anomalies
 	keyBuf          []byte // decoded key; Next's key views it
 }
@@ -142,6 +165,20 @@ type CSVReaderConfig struct {
 	// DeleteMarkerCol is IsDeleteMarker's column, if any. Only
 	// all-versions inventories carry it.
 	DeleteMarkerCol Column
+
+	// IsLatestCol is IsLatest's column, if any. Only all-versions
+	// inventories carry it.
+	IsLatestCol Column
+
+	// VersionIDCol is VersionId's column, if any. It is not read: it says
+	// the inventory lists all versions.
+	VersionIDCol Column
+}
+
+// allVersions reports whether any column only an all-versions inventory
+// carries is there.
+func (c CSVReaderConfig) allVersions() bool {
+	return c.VersionIDCol.Index() >= 0 || c.IsLatestCol.Index() >= 0 || c.DeleteMarkerCol.Index() >= 0
 }
 
 func (c CSVReaderConfig) validate() error {
@@ -171,14 +208,18 @@ func newCSVReader(lines *bufio.Reader, cfg CSVReaderConfig) *CSVReader {
 	key, size := cfg.KeyCol.Index(), cfg.SizeCol.Index()
 	storage, accessTier, deleteMarker := cfg.StorageCol.Index(), cfg.AccessTierCol.Index(), cfg.DeleteMarkerCol.Index()
 
+	isLatest := cfg.IsLatestCol.Index()
+
 	return &CSVReader{
 		lines:           lines,
-		maxFields:       1 + max(key, size, storage, accessTier, deleteMarker),
+		maxFields:       1 + max(key, size, storage, accessTier, deleteMarker, isLatest),
 		keyCol:          key,
 		sizeCol:         size,
 		storageCol:      storage,
 		accessTierCol:   accessTier,
 		deleteMarkerCol: deleteMarker,
+		isLatestCol:     isLatest,
+		allVersions:     cfg.allVersions(),
 	}
 }
 
@@ -454,6 +495,13 @@ func (r *CSVReader) Next() (Row, error) {
 		if r.accessTierCol >= 0 && len(fields) > r.accessTierCol {
 			row.AccessTier = fields[r.accessTierCol]
 		}
+		if r.isLatestCol >= 0 {
+			field := ""
+			if len(fields) > r.isLatestCol {
+				field = fields[r.isLatestCol]
+			}
+			row.Noncurrent = noncurrent(parseLatest(field), &r.anomalies)
+		}
 
 		return row, nil
 	}
@@ -577,11 +625,47 @@ func isTrue(field string) bool {
 	return strings.EqualFold(strings.TrimSpace(field), "true")
 }
 
+// latestFlag is what an IsLatest field says.
+type latestFlag uint8
+
+const (
+	latestUnknown latestFlag = iota
+	latestTrue
+	latestFalse
+)
+
+// parseLatest reads an IsLatest field.
+func parseLatest(field string) latestFlag {
+	switch {
+	case isTrue(field):
+		return latestTrue
+	case strings.EqualFold(strings.TrimSpace(field), "false"):
+		return latestFalse
+	default:
+		return latestUnknown
+	}
+}
+
+// noncurrent reports whether f is a noncurrent version's, counting a
+// value that doesn't say.
+func noncurrent(f latestFlag, a *Anomalies) bool {
+	if f == latestUnknown {
+		a.BadIsLatest++
+	}
+
+	return f == latestFalse
+}
+
 // Anomalies counts the rows read so far that could not be read exactly.
 func (r *CSVReader) Anomalies() Anomalies { return r.anomalies }
 
-// HasStorageClass implements Reader.
-func (r *CSVReader) HasStorageClass() bool { return r.storageCol >= 0 }
+// Columns implements Reader.
+func (r *CSVReader) Columns() Columns {
+	return Columns{
+		StorageClass: r.storageCol >= 0, AccessTier: r.accessTierCol >= 0,
+		AllVersions: r.allVersions, IsLatest: r.isLatestCol >= 0,
+	}
+}
 
 // Close closes the stream and returns the reader's buffers to the pool,
 // after which the rows read no longer hold. A second Close does nothing.

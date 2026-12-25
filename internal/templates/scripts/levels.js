@@ -1,12 +1,12 @@
-// Browse and Compare levels. htmx swaps a level (level_nav.html) into
-// #browse-target or #compare-target; this keeps the rest of the page in
-// step with it, and Compare's two pickers in step with each other.
+// Browse and Compare levels. htmx swaps a level into #browse-target or
+// #compare-target, or one page of a level's children into #children; this
+// keeps the rest of the page in step with it, submits Browse's form when a
+// choice changes, and keeps Compare's two pickers in step with each other.
 (function () {
     'use strict';
 
-    function isTarget(el) {
-        return !!el && (el.id === 'browse-target' || el.id === 'compare-target');
-    }
+    var TARGETS = ['browse-target', 'compare-target', 'children'];
+    function isTarget(el) { return !!el && TARGETS.indexOf(el.id) >= 0; }
 
     // Loading: marked on the container, which outlives the link that
     // started the request.
@@ -36,6 +36,28 @@
         var region = document.querySelector('[data-live-announce]');
         if (form && region) region.textContent = form.getAttribute('data-announce');
     });
+
+    // Browse: another inventory starts at its newest run and root, another
+    // run at the one before it. Empty fields stay out of the URL.
+    var browse = document.getElementById('browse-form');
+    if (browse) {
+        var fields = function () { return Array.prototype.slice.call(browse.elements); };
+        browse.addEventListener('change', function (e) {
+            if (e.target.tagName !== 'SELECT') return;
+            var drop = { inventory: ['run', 'since', 'prefix', 'escaped'], run: ['since'] }[e.target.name] || [];
+            fields().forEach(function (f) { if (drop.indexOf(f.name) >= 0) f.disabled = true; });
+            browse.requestSubmit();
+        });
+        browse.addEventListener('submit', function () {
+            fields().forEach(function (f) { if (f.name && !f.value) f.disabled = true; });
+        });
+        // Back to this page as it was left: usable, and showing its own level.
+        window.addEventListener('pageshow', function (e) {
+            if (!e.persisted) return;
+            fields().forEach(function (f) { f.disabled = false; });
+            browse.reset();
+        });
+    }
 
     // Compare: only another run of From's configuration can be To.
     var from = document.getElementById('from');

@@ -47,8 +47,10 @@ type Gate struct {
 	retiring map[inventory.ID]int
 	// measured holds the built size of each run retracted for not
 	// fitting, so loading it again reserves that, not the estimate that
-	// fell short, and is refused before it builds. Guarded by admit.
-	measured map[inventory.ID]uint64
+	// fell short, and is refused before it builds. Guarded by measuredMu,
+	// taken after admit.
+	measured   map[inventory.ID]uint64
+	measuredMu sync.Mutex
 }
 
 // New constructs a Gate. The tracker's used bytes must come from the
@@ -99,6 +101,38 @@ func (g *Gate) Load(ctx context.Context, id inventory.ID, build inventory.BuildF
 	return nil
 }
 
+// Fit says whether a load by hand of a run estimated at estimate bytes
+// would be admitted now.
+func (g *Gate) Fit(id inventory.ID, estimate uint64) (inventory.LoadFit, error) {
+	estimate = max(estimate, g.measuredSize(id))
+	plan, err := g.planner.Plan(budget.Input{Target: id, EstimateBytes: estimate, All: g.manager.List(), Pinned: true})
+	fit := inventory.LoadFit{NeedBytes: estimate, FreeBytes: g.tracker.Available() + plan.FreedBytes, Fits: plan.Fits()}
+	if _, refused := errors.AsType[*budget.PlannerRefusedError](err); err != nil && !refused {
+		return fit, fmt.Errorf("plan: %w", err)
+	}
+
+	return fit, nil
+}
+
+func (g *Gate) measuredSize(id inventory.ID) uint64 {
+	g.measuredMu.Lock()
+	defer g.measuredMu.Unlock()
+
+	return g.measured[id]
+}
+
+// setMeasured records id's built size; 0 forgets it.
+func (g *Gate) setMeasured(id inventory.ID, size uint64) {
+	g.measuredMu.Lock()
+	defer g.measuredMu.Unlock()
+	if size == 0 {
+		delete(g.measured, id)
+
+		return
+	}
+	g.measured[id] = size
+}
+
 // admitLoad plans, evicts what the load needs the disk of, and
 // reserves the estimate, all under one lock. It returns the plan and
 // the reservation token to release after the build.
@@ -106,8 +140,8 @@ func (g *Gate) admitLoad(ctx context.Context, id inventory.ID, opts inventory.Ga
 	g.admit.Lock()
 	defer g.admit.Unlock()
 
-	opts.EstimateBytes = max(opts.EstimateBytes, g.measured[id])
-	plan, err := g.planner.Plan(ctx, budget.Input{
+	opts.EstimateBytes = max(opts.EstimateBytes, g.measuredSize(id))
+	plan, err := g.planner.Plan(budget.Input{
 		Target:        id,
 		EstimateBytes: opts.EstimateBytes,
 		All:           g.manager.List(),
@@ -165,14 +199,14 @@ func (g *Gate) settle(ctx context.Context, id inventory.ID, token string, opts i
 	g.admit.Lock()
 	defer g.admit.Unlock()
 	g.tracker.Release(token)
-	delete(g.measured, id)
+	g.setMeasured(id, 0)
 	over := g.tracker.Over()
 	if over == 0 {
 		return nil
 	}
 	// Disk only, as for a pinned load: the run's retention was planned
 	// at admission.
-	plan, err := g.planner.Plan(ctx, budget.Input{
+	plan, err := g.planner.Plan(budget.Input{
 		Target:        id,
 		EstimateBytes: over,
 		All:           g.manager.List(),
@@ -201,7 +235,7 @@ func (g *Gate) retract(ctx context.Context, id inventory.ID, over uint64, plan b
 	if err := g.manager.Retract(ctx, id); err != nil {
 		return fmt.Errorf("retract %s: %w", id, err)
 	}
-	g.measured[id] = info.IndexBytes
+	g.setMeasured(id, info.IndexBytes)
 	plan.Refusal = fmt.Sprintf("the built index is %d bytes, %d over the disk budget: %s", info.IndexBytes, over, plan.Refusal)
 
 	return &BudgetRefusedError{Plan: plan}
@@ -220,7 +254,7 @@ func (g *Gate) unmarkRetiring(victims []inventory.ID) {
 }
 
 // evict unloads victim, which deletes its index. A run already unloaded or
-// removed by someone else, or pinned since planning, frees nothing and
+// removed by someone else, or loaded by hand since planning, frees nothing and
 // isn't an error: the reservation that follows refuses a load the space
 // is then short for.
 func (g *Gate) evict(ctx context.Context, victim inventory.ID) error {

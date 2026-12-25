@@ -45,11 +45,7 @@ type managedInventory struct {
 	// before its latest load put its index in place, which Retract puts
 	// back. Guarded by Catalog.mu.
 	preLoad loadIntent
-	// pinSetDuringLoad records a SetPinned while a load builds: the
-	// user's choice then outranks the pin a manual load applies. Guarded
-	// by Catalog.mu.
-	pinSetDuringLoad bool
-	mu               sync.RWMutex
+	mu      sync.RWMutex
 }
 
 // loadIntent is the part of Info a manual load overwrites.
@@ -114,7 +110,7 @@ func (c *Catalog) SetIndexRemover(fn func(ID) error) { c.removeIndex = fn }
 
 // SetOnChange registers fn to be called with an inventory's ID after
 // each of its state changes is persisted: register, load, unload,
-// evict, pin, remove. The callback runs on the changing goroutine, without the
+// evict, remove. The callback runs on the changing goroutine, without the
 // catalog's locks held, so it must not block.
 func (c *Catalog) SetOnChange(fn func(ID)) {
 	c.onChange.Store(&fn)
@@ -158,8 +154,8 @@ func NewCatalog(store *Store) *Catalog {
 
 // AttachStoreForTest swaps the persistence sink. Test-only seam: a
 // Catalog is constructed nil-store via tests that pre-build state,
-// then late-wired to an invStore shared with peer dependencies (jobs,
-// configStore). Production wires via the constructor — never call this
+// then late-wired to an invStore shared with peer dependencies (jobs).
+// Production wires via the constructor — never call this
 // from non-test code. The mutex makes the swap safe against concurrent
 // reads, but the function only exists so the test suite can keep its
 // pre-build-then-attach pattern.
@@ -313,7 +309,6 @@ func (c *Catalog) loadInternal(ctx context.Context, id ID, build BuildFunc, pin 
 	// state into JSON API responses.
 	inv.info.LoadDuration = 0
 	inv.prefaultBytes = 0
-	inv.pinSetDuringLoad = false
 	loadStartedAt := time.Now()
 	snapshot := inv.info
 	freed := c.freeing[id]
@@ -411,6 +406,7 @@ func (c *Catalog) finishLoadLocked(ctx context.Context, id ID, idx *indexread.In
 	inv.info.NodeCount = idx.Count()
 	inv.info.MaxDepth = idx.MaxDepth()
 	inv.info.HasTierData = idx.HasTierData()
+	inv.info.Totals = totalsOf(idx)
 	inv.info.LoadedAt = time.Now()
 	inv.info.LastAccessedAt = inv.info.LoadedAt
 	inv.lastAccessedNano.Store(inv.info.LoadedAt.UnixNano())
@@ -420,9 +416,7 @@ func (c *Catalog) finishLoadLocked(ctx context.Context, id ID, idx *indexread.In
 	inv.info.LoadDuration = inv.info.LoadedAt.Sub(loadStartedAt)
 	inv.preLoad = loadIntent{pinned: inv.info.Pinned, userUnloadedAt: inv.info.UserUnloadedAt}
 	if pin {
-		if !inv.pinSetDuringLoad {
-			inv.info.Pinned = true
-		}
+		inv.info.Pinned = true
 		inv.info.UserUnloadedAt = time.Time{}
 	}
 
@@ -621,26 +615,6 @@ func closeDrained(inv *managedInventory, idx *indexread.Index) {
 	idx.Close()
 }
 
-// SetPinned flips the pin state of a managed inventory. Returns
-// ErrNotFound when id is unknown. Mirrors to the store.
-func (c *Catalog) SetPinned(ctx context.Context, id ID, pinned bool) error {
-	c.mu.Lock()
-	inv, exists := c.inventories[id]
-	if !exists {
-		c.mu.Unlock()
-
-		return ErrNotFound
-	}
-	inv.info.Pinned = pinned
-	if inv.info.State == StateLoading {
-		inv.pinSetDuringLoad = true
-	}
-	w := c.stageLocked(inv.info)
-	c.mu.Unlock()
-
-	return c.persist(ctx, w)
-}
-
 // update applies fn to an inventory's info under c.mu and persists the
 // result after releasing it.
 func (c *Catalog) update(ctx context.Context, id ID, fn func(*Info)) error {
@@ -789,6 +763,7 @@ func (c *Catalog) Hydrate(ctx context.Context, info Info, indexDir string) error
 				mi.info.NodeCount = idx.Count()
 				mi.info.MaxDepth = idx.MaxDepth()
 				mi.info.HasTierData = idx.HasTierData()
+				mi.info.Totals = totalsOf(idx)
 				if m != nil {
 					c.restored = append(c.restored, restoredIndex{inv: mi, index: idx, dir: indexDir, manifest: m})
 				}
@@ -822,7 +797,7 @@ func (c *Catalog) WithIndex(id ID, fn func(*indexread.Index) error) error {
 
 // Peek is WithIndex without counting as a use: the last-access time
 // that orders evictions stays as it was. For reads the user didn't ask
-// for, like the dashboard's totals across every loaded run.
+// for, like the overview's totals across every loaded run.
 func (c *Catalog) Peek(id ID, fn func(*indexread.Index) error) error {
 	return c.withIndex(id, fn, false)
 }

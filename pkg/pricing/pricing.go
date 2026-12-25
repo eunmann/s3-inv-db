@@ -78,6 +78,9 @@ const requestsPerThousand = 1000.0
 
 // PriceTable contains comprehensive S3 pricing information.
 type PriceTable struct {
+	// Name says what the prices are, for people.
+	Name string `json:"name,omitempty"`
+
 	// PerGBMonth maps tier names to USD per GB per month for storage. A
 	// small tier without an entry takes its parent tier's price.
 	PerGBMonth map[string]float64 `json:"per_gb_month"`
@@ -181,6 +184,7 @@ var defaultUSEast1PerGB = map[string]float64{
 //   - https://aws.amazon.com/s3/storage-classes/intelligent-tiering/
 func DefaultUSEast1Prices() PriceTable {
 	return PriceTable{
+		Name:                     "us-east-1 list prices, 2025",
 		PerGBMonth:               maps.Clone(defaultUSEast1PerGB),
 		MonitoringPer1000Objects: monitoringPer1000Objects,
 		PutPer1000Requests:       putPer1000Requests,

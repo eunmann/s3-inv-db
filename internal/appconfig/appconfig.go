@@ -61,9 +61,8 @@ type Config struct {
 	Inventories []InventoryEntry `json:"inventories,omitempty"`
 }
 
-// InventoryEntry declares per-configuration auto-load settings. A
-// field it sets is managed by the file: applied at every startup and
-// read-only in the UI. A field it omits is left to the UI.
+// InventoryEntry sets auto-load for one inventory: AutoLoad off, or how
+// many runs stay loaded. A field it omits takes the server's default.
 type InventoryEntry struct {
 	AutoLoad       *bool  `json:"auto_load,omitempty"`
 	Source         string `json:"source"`

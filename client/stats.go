@@ -47,6 +47,9 @@ type StatsResponse struct {
 	// NoStorageClass is set when tiers or a cost were asked for but the
 	// inventory has no StorageClass column, so neither is known.
 	NoStorageClass bool `json:"no_storage_class,omitempty"`
+	// Noncurrent is the noncurrent versions among the objects; nil when
+	// the inventory doesn't say which they are.
+	Noncurrent *Amount `json:"noncurrent,omitempty"`
 }
 
 // TierStats is one storage class's share of a prefix.
@@ -59,11 +62,18 @@ type TierStats struct {
 	BytesHuman       string `json:"bytes_human"`
 	ObjectCount      uint64 `json:"object_count"`
 	Bytes            uint64 `json:"bytes"`
+	// NoncurrentObjectCount and NoncurrentBytes are the noncurrent
+	// versions among them, when the inventory says which they are.
+	NoncurrentObjectCount uint64 `json:"noncurrent_object_count,omitempty"`
+	NoncurrentBytes       uint64 `json:"noncurrent_bytes,omitempty"`
 }
 
 // CostEstimate is a prefix's estimated monthly storage cost, in
 // microdollars (millionths of a US dollar), with formatted totals.
 type CostEstimate struct {
+	// PriceTable names the server's price table; empty when its file has
+	// no name.
+	PriceTable string `json:"price_table,omitempty"`
 	// PerTierMicrodollars and PerTierFormatted are keyed by tier name;
 	// set when the query asked for tiers too. The tiers' costs sum to
 	// the total: the surcharges below are part of them.
@@ -192,6 +202,9 @@ type BatchStatsRow struct {
 	CostEstimate     *CostEstimate `json:"cost_estimate,omitempty"`
 	// NoStorageClass is as in StatsResponse.
 	NoStorageClass bool `json:"no_storage_class,omitempty"`
+	// Noncurrent is the noncurrent versions among the objects; nil when
+	// the inventory doesn't say which they are.
+	Noncurrent *Amount `json:"noncurrent,omitempty"`
 }
 
 // BatchStatsResponse is one row per requested prefix, in order.

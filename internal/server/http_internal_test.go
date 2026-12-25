@@ -137,7 +137,7 @@ func TestHead_AnswersLikeGet(t *testing.T) {
 func TestNotFound_PageForBrowsers(t *testing.T) {
 	router := newBasePathServer(t, testBasePath).Router()
 	page := serve(t, router, http.MethodGet, testBasePath+"/nope", map[string]string{"Accept": "text/html,*/*"})
-	if page.Code != http.StatusNotFound || !strings.Contains(page.Body.String(), "Page not found") || !strings.Contains(page.Body.String(), `href="`+testBasePath+`/inventories"`) {
+	if page.Code != http.StatusNotFound || !strings.Contains(page.Body.String(), "Page not found") || !strings.Contains(page.Body.String(), `href="`+testBasePath+`/"`) {
 		t.Errorf("browser: %d without the page and its navigation", page.Code)
 	}
 	for _, header := range []map[string]string{{"Accept": "text/html", "HX-Request": "true"}, {}} {

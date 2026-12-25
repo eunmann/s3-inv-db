@@ -124,19 +124,19 @@ func TestAsyncLifecycle_RowReflectsJobState(t *testing.T) {
 	// Wait for running so the row should render with Cancel.
 	running := waitForJobInState(t, h.JobStoreForTest(), disc.CompositeID(), jobs.StateRunning)
 
-	body := renderRunGroup(t, h, "b", "i", "")
+	body := runsHTML(t, h, "b/i", "")
 	if !strings.Contains(body, "Cancel") || !strings.Contains(body, "data-live-bar") {
 		t.Errorf("running row missing Cancel button or live progress bar:\n%s", body)
 	}
 
-	// Cancel and re-render — expect Retry to appear.
+	// Cancel and re-render: the row says so and offers Load again.
 	cancelReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/jobs/"+string(running.ID)+"/cancel", http.NoBody)
 	cancelReq = chiCtxWithParams(cancelReq, "id", string(running.ID))
 	h.CancelJob(httptest.NewRecorder(), cancelReq)
 	waitForJobInState(t, h.JobStoreForTest(), disc.CompositeID(), jobs.StateCancelled)
 
-	if body := renderRunGroup(t, h, "b", "i", ""); !strings.Contains(body, "Retry") {
-		t.Errorf("cancelled row missing Retry button:\n%s", body)
+	if body := runsHTML(t, h, "b/i", ""); !strings.Contains(body, "Loading was cancelled") || !strings.Contains(body, "Load 13 May") {
+		t.Errorf("cancelled row:\n%s", body)
 	}
 }
 

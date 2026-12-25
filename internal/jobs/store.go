@@ -163,7 +163,7 @@ func (s *Store) LatestByInventory(ctx context.Context) (map[inventory.ID]Job, er
 // LatestSuccessfulBuildForConfig returns the newest succeeded build job
 // for any run of a given inventory configuration ("<src>/<name>"),
 // excluding excludeID so the caller's own just-succeeded job can't be
-// picked as its own baseline. Used by the drawer to project an ETA from
+// picked as its own baseline. Used by the build log to project an ETA from
 // a prior baseline. Empty configID returns ErrStoreNotFound rather than
 // matching every row.
 func (s *Store) LatestSuccessfulBuildForConfig(ctx context.Context, configID string, excludeID ID) (Job, error) {
@@ -218,7 +218,7 @@ func (s *Store) MarkAborted(ctx context.Context, reason string, fromStates ...St
 
 // Job-history retention: terminal jobs last updated more than
 // RetentionWindow ago are pruned, except that each inventory always
-// keeps its RetentionKeepPerInventory most recent jobs so the drawer
+// keeps its RetentionKeepPerInventory most recent jobs so the build log
 // and retry chain still have history for rarely-rebuilt runs.
 const (
 	RetentionWindow           = 30 * 24 * time.Hour

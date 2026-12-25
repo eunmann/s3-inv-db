@@ -38,7 +38,7 @@ var (
 
 // ParquetReader reads S3 inventory records from Parquet files. It reads
 // only the column chunks it needs (key, size, storage class, access
-// tier, delete marker), a batch of rows at a time per column, so the
+// tier, delete marker, is latest), a batch of rows at a time per column, so the
 // other columns of an inventory (ETags, dates, owners, ACLs) are
 // never decoded.
 type ParquetReader struct {
@@ -50,14 +50,14 @@ type ParquetReader struct {
 	storage      parquetColumn[string]
 	accessTier   parquetColumn[string]
 	deleteMarker parquetColumn[bool]
+	isLatest     parquetColumn[latestFlag]
 	cols         [numParquetColumns]batchColumn
 	currentRGIdx int
 	anomalies    Anomalies
 	rgOpen       bool
 	bufIdx       int
 	bufLen       int
-	// hasStorageClass: the file has a storage class column.
-	hasStorageClass bool
+	columns      Columns
 }
 
 // The columns a ParquetReader reads, in cols order.
@@ -67,6 +67,7 @@ const (
 	pqStorage
 	pqAccessTier
 	pqDeleteMarker
+	pqIsLatest
 	numParquetColumns
 )
 
@@ -104,6 +105,23 @@ type ParquetReaderConfig struct {
 	// DeleteMarkerCol is is_delete_marker's column, if any. Only
 	// all-versions inventories carry it.
 	DeleteMarkerCol Column
+
+	// IsLatestCol is is_latest's column, if any. Only all-versions
+	// inventories carry it.
+	IsLatestCol Column
+
+	// VersionIDCol is version_id's column, if any. It is not read: it
+	// says the inventory lists all versions.
+	VersionIDCol Column
+}
+
+func (c ParquetReaderConfig) columns() Columns {
+	return Columns{
+		StorageClass: c.StorageCol.Index() >= 0,
+		AccessTier:   c.AccessTierCol.Index() >= 0,
+		AllVersions:  c.VersionIDCol.Index() >= 0 || c.IsLatestCol.Index() >= 0 || c.DeleteMarkerCol.Index() >= 0,
+		IsLatest:     c.IsLatestCol.Index() >= 0,
+	}
 }
 
 func (c ParquetReaderConfig) validate() error {
@@ -269,6 +287,10 @@ func configColumn(c *ParquetReaderConfig, canon string) *Column {
 		return &c.AccessTierCol
 	case "isdeletemarker":
 		return &c.DeleteMarkerCol
+	case "islatest":
+		return &c.IsLatestCol
+	case "versionid":
+		return &c.VersionIDCol
 	}
 
 	return nil
@@ -296,14 +318,15 @@ func newParquetReader(file *parquet.File, tempFile *os.File, cfg ParquetReaderCo
 	r.storage.init(plainStrings, valueString)
 	r.accessTier.init(plainStrings, valueString)
 	r.deleteMarker.init(plainBools, valueBool)
-	r.cols = [numParquetColumns]batchColumn{&r.key, &r.size, &r.storage, &r.accessTier, &r.deleteMarker}
-
-	r.hasStorageClass = cfg.StorageCol.Index() >= 0
+	r.isLatest.init(plainLatest, valueLatest)
+	r.cols = [numParquetColumns]batchColumn{&r.key, &r.size, &r.storage, &r.accessTier, &r.deleteMarker, &r.isLatest}
+	r.columns = cfg.columns()
 
 	schema := file.Schema()
 	leaves := schema.Columns()
 	indexes := [numParquetColumns]int{
 		cfg.KeyCol.Index(), cfg.SizeCol.Index(), cfg.StorageCol.Index(), cfg.AccessTierCol.Index(), cfg.DeleteMarkerCol.Index(),
+		cfg.IsLatestCol.Index(),
 	}
 	for i, idx := range indexes {
 		if idx >= len(leaves) {
@@ -336,6 +359,9 @@ func (r *ParquetReader) Next() (Row, error) {
 			}
 			if !hasSize {
 				r.anomalies.BadSizes++
+			}
+			if r.columns.IsLatest {
+				inv.Noncurrent = noncurrent(r.isLatest.out[i], &r.anomalies)
 			}
 
 			return inv, nil
@@ -765,6 +791,38 @@ func plainBools(data *encoding.Values, n int, dst []bool) ([]bool, bool) {
 	return dst, true
 }
 
+// plainLatest decodes the first n bits of a BOOLEAN page.
+func plainLatest(data *encoding.Values, n int, dst []latestFlag) ([]latestFlag, bool) {
+	if data.Kind() != encoding.Boolean {
+		return dst, false
+	}
+	const bitsPerByte = 8
+	bits := data.Boolean()
+	for i := range min(n, len(bits)*bitsPerByte) {
+		dst = append(dst, latestOf(bits[i/bitsPerByte]>>(i%bitsPerByte)&1 != 0))
+	}
+
+	return dst, true
+}
+
+func latestOf(b bool) latestFlag {
+	if b {
+		return latestTrue
+	}
+
+	return latestFalse
+}
+
+// valueLatest reads an is_latest value: a BOOLEAN, or the strings
+// parseLatest accepts.
+func valueLatest(v parquet.Value) latestFlag {
+	if v.Kind() == parquet.Boolean {
+		return latestOf(v.Boolean())
+	}
+
+	return parseLatest(valueString(v))
+}
+
 // rowAt assembles batch row i into an inventory row and reports
 // whether the row is a delete marker and whether it has a size. A column
 // the file lacks reads as its zero value.
@@ -803,8 +861,8 @@ func valueBool(v parquet.Value) bool {
 // Anomalies counts the rows read so far that could not be read exactly.
 func (r *ParquetReader) Anomalies() Anomalies { return r.anomalies }
 
-// HasStorageClass implements Reader.
-func (r *ParquetReader) HasStorageClass() bool { return r.hasStorageClass }
+// Columns implements Reader.
+func (r *ParquetReader) Columns() Columns { return r.columns }
 
 // Close releases resources.
 func (r *ParquetReader) Close() error {

@@ -80,7 +80,7 @@ func TestMemRunReadsBackAcrossBuffers(t *testing.T) {
 		if _, err := run.readNext(&got); err != nil {
 			t.Fatalf("row %d: %v", i, err)
 		}
-		if got != rows[i] {
+		if !sameRow(got, rows[i]) {
 			t.Fatalf("row %d: got %+v, want %+v", i, got, rows[i])
 		}
 		if i == len(rows)/2 && len(run.chunks) >= first {
@@ -108,8 +108,8 @@ func TestKeepResidualEncodesAndReleases(t *testing.T) {
 			kept.StartSegment()
 			ref.StartSegment()
 		}
-		kept.AddObject(k, uint64(i), tiers.ID(i%MaxTiers))
-		ref.AddObject(k, uint64(i), tiers.ID(i%MaxTiers))
+		kept.AddObject(k, uint64(i), tiers.ID(i%int(tiers.NumSlots)))
+		ref.AddObject(k, uint64(i), tiers.ID(i%int(tiers.NumSlots)))
 	}
 	if _, one := kept.soleRun(); one {
 		t.Fatal("the test needs a state of several runs")
@@ -132,7 +132,7 @@ func TestKeepResidualEncodesAndReleases(t *testing.T) {
 		if _, err := run.readNext(&got); err != nil {
 			t.Fatalf("row %d: %v", i, err)
 		}
-		if got != *w {
+		if !sameRow(got, *w) {
 			t.Fatalf("row %d: got %+v, want %+v", i, got, *w)
 		}
 	}
@@ -211,7 +211,7 @@ func TestParallelMerge_MemoryRunsJoinFinalMerge(t *testing.T) {
 				t.Fatalf("%d rows, want %d", len(got), len(want))
 			}
 			for i := range want {
-				if got[i] != want[i] {
+				if !sameRow(got[i], want[i]) {
 					t.Fatalf("row %d: got %+v, want %+v", i, got[i], want[i])
 				}
 			}

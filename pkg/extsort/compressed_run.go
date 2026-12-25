@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 
-	"github.com/eunmann/s3-inv-db/pkg/tiers"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -133,16 +132,15 @@ func (e *runEncoder) writeEncoded(shared int, suffix string, row *PrefixRow) err
 }
 
 // writeNode writes the record of an aggregator node, whose prefix is the
-// previous record's first shared bytes followed by suffix, at depth,
-// with totals count and bytes in tier or in block (see appendNodeStats).
-// Suffix is copied. A later write front-codes against no prefix, which
-// reads back the same.
-func (e *runEncoder) writeNode(shared int, suffix []byte, depth uint16, count, bytes uint64, tier tiers.ID, block *tierBlock) error {
+// previous record's first shared bytes followed by suffix, at depth, with
+// spread by tier (see appendNodeStats). Suffix is copied. A later write
+// front-codes against no prefix, which reads back the same.
+func (e *runEncoder) writeNode(shared int, suffix []byte, depth uint16, spread []tierSpread) error {
 	start := len(e.buf)
 	e.buf = binary.AppendUvarint(e.buf, uint64(shared))
 	e.buf = binary.AppendUvarint(e.buf, uint64(len(suffix)))
 	e.buf = append(e.buf, suffix...)
-	e.buf = appendNodeStats(e.buf, depth, count, bytes, tier, block)
+	e.buf = appendNodeStats(e.buf, depth, spread)
 	e.prev = ""
 
 	return e.wrote(start)

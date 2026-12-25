@@ -17,7 +17,7 @@ import (
 const uiNext inventory.ID = "src/inv/2026-10-25T03-00Z"
 
 const (
-	browseURL  = "/browse?inventory_id=src%2Finv%2F2026-10-24T03-00Z"
+	browseURL  = "/browse?inventory=src%2Finv&run=2026-10-24T03-00Z"
 	compareURL = "/compare?from=src%2Finv%2F2026-10-24T03-00Z&to=src%2Finv%2F2026-10-25T03-00Z&show_unchanged=true"
 	levelReady = `!document.querySelector('.htmx-request, .htmx-settling, [aria-busy]')`
 )
@@ -113,15 +113,16 @@ func TestBrowser_FocusFollowsTheLevel(t *testing.T) {
 			eval[bool](tb, `(document.querySelector('`+selector+`').focus(), true)`)
 			tb.press("\r")
 		}
-		follow("#level-next")
+		follow("#level-next-top")
 		pageNo(2)
-		if got := focused(); got != "level-next" {
+		if got := focused(); got != "level-next-top" {
 			t.Errorf("%s: after Next, focus is on %q, want it still on Next", target, got)
 		}
-		follow("#level-next")
+		follow("#level-next-top")
 		pageNo(3)
-		if got := focused(); got != "level-title" {
-			t.Errorf("%s: on the last page, focus is on %q, want the title", target, got)
+		// Browse swaps only the children, so it stays among their links.
+		if got, want := focused(), map[string]string{"#browse-target": "level-prev-top", "#compare-target": "level-title"}[target]; got != want {
+			t.Errorf("%s: on the last page, focus is on %q, want %q", target, got, want)
 		}
 		follow("#sort-segment")
 		pageNo(1)
@@ -136,6 +137,21 @@ func TestBrowser_FocusFollowsTheLevel(t *testing.T) {
 		if got := eval[string](tb, `document.querySelector('[data-live-announce]').textContent`); !strings.HasPrefix(got, "Showing dir0") {
 			t.Errorf("%s: announced %q", target, got)
 		}
+	}
+}
+
+// TestBrowser_BreadcrumbOpensTheWholeLevel: the title and totals follow a
+// breadcrumb, not only the children.
+func TestBrowser_BreadcrumbOpensTheWholeLevel(t *testing.T) {
+	u := newUIServer(t)
+	u.src.addRun(runOld, map[string]uint64{"a/b/x": 7, "a/c/x": 9, "d": 1})
+	u.load(runOld)
+	tb := newTab(t)
+	tb.open(u.url + "/browse?inventory=src%2Finv&prefix=a%2Fb%2F")
+	tb.click(`#level-title a[href*="prefix=a%2F"]`)
+	tb.wait(`document.getElementById('prefix').value === 'a/'`)
+	if hero := eval[string](tb, `document.querySelector('.hero').innerText`); !strings.Contains(hero, "16 B") {
+		t.Errorf("totals of a/: %q", hero)
 	}
 }
 
@@ -172,10 +188,10 @@ func TestBrowser_LevelsFitTheScreen(t *testing.T) {
 		for _, width := range []int64{320, 375, 768, 1024, 1280} {
 			tb.resize(width, 900)
 			tb.open(u.url + page)
-			if over := eval[float64](tb, `Math.max(document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll('`+target+` .overflow-x-auto')].map(e => e.scrollWidth - e.clientWidth))`); over > 0 {
+			if over := eval[float64](tb, `Math.max(document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll('`+target+` table')].map(e => e.scrollWidth - e.clientWidth))`); over > 0 {
 				t.Errorf("%s at %dpx: %gpx off screen", target, width, over)
 			}
-			row := eval[string](tb, `[...document.querySelectorAll('`+target+` tbody tr')].find(r => r.innerText.includes('short/')).innerText`)
+			row := eval[string](tb, `[...document.querySelectorAll('`+target+` .stack tbody tr')].find(r => r.innerText.includes('short/')).innerText`)
 			for _, want := range []string{"short/", "3.00 GiB", "$0.07"} {
 				if !strings.Contains(row, want) {
 					t.Errorf("%s at %dpx: the row for short/ shows %q, lacks %q", target, width, row, want)
@@ -238,7 +254,7 @@ func TestBrowser_LargeLevelShowsDirectObjects(t *testing.T) {
 		t.Error("the page reads as loading while its direct objects are read")
 	}
 	release()
-	tb.wait(`document.querySelector('tr[data-direct]:not([hidden])')?.innerText.includes('Objects directly at this level')`)
+	tb.wait(`document.querySelector('tr[data-direct]:not([hidden])')?.innerText.includes('objects directly here')`)
 	if n := eval[int](tb, `document.querySelectorAll('tr[data-direct]').length`); n != 1 {
 		t.Errorf("%d direct rows, want 1", n)
 	}

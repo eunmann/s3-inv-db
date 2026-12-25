@@ -13,7 +13,7 @@ import (
 // many goroutines at once: what every instrumented query pays on top
 // of its own work.
 func BenchmarkMetricsMiddlewareParallel(b *testing.B) {
-	h, _ := newWiredHandlersWithConfigs(b, inventory.NewCatalog(nil))
+	h := newWiredHandlers(b, inventory.NewCatalog(nil))
 	handler := h.MetricsMiddleware("stats")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	req := httptest.NewRequestWithContext(b.Context(), http.MethodGet, "/api/stats", http.NoBody)
 	b.ReportAllocs()

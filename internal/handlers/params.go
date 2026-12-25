@@ -41,15 +41,14 @@ func parseFilter(q url.Values) (indexread.Filter, error) {
 	return f, nil
 }
 
-// maxFormBodyBytes caps the form-encoded toggle bodies (pinned,
-// auto_load, retention): a few short fields fit easily in 4 KiB.
-const maxFormBodyBytes = 4 * 1024
-
 // The level pages' query parameters: Compare's baseline and compared
 // run and its filter, and the mark that the prefix is escaped (see
 // levelQuery.levelForm).
 const (
 	paramInventoryID   = "inventory_id"
+	paramInventory     = "inventory"
+	paramRun           = "run"
+	paramSince         = "since"
 	paramFrom          = "from"
 	paramTo            = "to"
 	paramShowUnchanged = "show_unchanged"
@@ -84,7 +83,7 @@ func pathParam(r *http.Request, key string) string {
 	return decoded
 }
 
-// bodyTooLarge reports whether a decode or ParseForm error came from
+// bodyTooLarge reports whether a decode error came from
 // an http.MaxBytesReader limit, which callers answer with 413.
 func bodyTooLarge(err error) bool {
 	var mbe *http.MaxBytesError

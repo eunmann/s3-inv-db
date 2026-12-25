@@ -87,7 +87,7 @@ fields little-endian:
 | Offset | Size | Field | Description |
 |--------|------|-------|-------------|
 | 0 | 4 | Magic | `0x53334944` ("S3ID" in ASCII) |
-| 4 | 4 | Version | Format version (currently `16`) |
+| 4 | 4 | Version | Format version (currently `17`) |
 | 8 | 8 | Count | Number of rows |
 | 16 | 4 | Width | Row stride in bytes |
 
@@ -242,7 +242,7 @@ starts, plus stats bounds per block of rows:
 | File | Description |
 |------|-------------|
 | `depth_offsets.u64` | `depth_offsets[d]` = the first position at depth `d`; a trailing sentinel holds the total |
-| `depth_blocks.u64` | Per block of 64 consecutive positions of one depth, bounds on their object counts and bytes |
+| `depth_blocks.u64` | Per block of 64 consecutive positions of one depth, bounds on their object counts and bytes; then levels of bounds over 64 blocks, 4096 and so on |
 
 The prefixes at depth 2 are positions `[depth_offsets[2],
 depth_offsets[3])`. A reader keeps the offsets in memory (one per
@@ -264,6 +264,19 @@ top 6 bits are an exponent `e ≥ 1` and the value is
 `(1024 | low 10 bits) << (e − 1)`, saturating at `2^64 − 1`. Minimums
 round down and maximums up, so a block's bounds hold every entry, at
 most 0.1% wider than its true extremes. 0.125 B per prefix.
+
+After the last depth's blocks come the levels: for each depth in turn
+with more than 64 blocks, a level of words that each merge the bounds
+of up to 64 blocks, then a level merging 64 words of that one, until a
+level has at most 64 words. The offsets alone give every size, so the
+file is still checked exactly on open. The levels add 1/64 of the
+blocks' size (0.002 B per prefix).
+
+A search for a depth's rows of at least some size reads down the levels
+from the lowest with few words over its span, so it reads the bounds
+and blocks around the rows it finds, not one bound per 64 rows. The
+splits behind "Where the space is" and "What changed" find a prefix's
+large children this way.
 
 Ranked queries (top-N, early size and objects pages) and filtered
 descendant pages read the bounds first and skip blocks that can't
@@ -418,6 +431,16 @@ ID). The pipeline declares the present tiers (those with data anywhere
 in the inventory) before the first row, so tiers with no data get no
 slot. A builder that declares none records all 19 tiers.
 
+An all-versions inventory with an `IsLatest` column has two slots per
+tier: one for the current objects and, after every tier's, one for the
+noncurrent versions, marked `"noncurrent": true` in `tiers.json`. Each
+gets a slot only when it has data, so an index without noncurrent
+versions stores nothing for them. A reader adds a tier's two slots up
+and reports the noncurrent part beside the sum. In an index of an
+inventory with `IsLatest` but no `StorageClass`, `tiers.json` has
+`"classes_unknown": true` and two slots, current and noncurrent, that
+name no real tier.
+
 Every prefix's per-tier counts and bytes sum exactly to its
 `object_count` and `total_bytes`; the builder checks this for every row
 and fails the build otherwise. So the files store only what the core
@@ -485,7 +508,7 @@ width 0 and reads 1 for a prefix with data.
 
 Only prefixes with two or more tiers store anything. With up to 8
 tiers the core `tier_mask` is the mask (1 byte). Past 8 the mask would
-take 2 or 3 bytes in every row, so `tier_mask` is a 1-byte code instead: 0
+take 2 to 5 bytes in every row, so `tier_mask` is a 1-byte code instead: 0
 for no data, *slot* + 1 for a prefix with one tier, `0xFF` for two or
 more, whose mask is in `tier_multi.mask`:
 
@@ -494,7 +517,7 @@ more, whose mask is in `tier_multi.mask`:
 | `tier_multi.bin` | Header (`Count` = stored slots, `Width` = slot width), slot-width descriptor, then for each such prefix in position order the slots of every tier in its mask except the highest, in slot order |
 | `tier_multi.rows` | Header (`Count` = prefixes), a bit vector with bit *pos* set for each such prefix (little-endian `uint64` words), then a rank directory: for every 8 words, the set bits before them |
 | `tier_multi.off.u64` | A variable-width array (see above): for the *k*-th such prefix, the index of its first slot in `tier_multi.bin`, plus a trailing sentinel |
-| `tier_multi.mask` | Past 8 tiers only: a 2-byte (3-byte past 16 tiers) array of the *k*-th such prefix's mask |
+| `tier_multi.mask` | Past 8 tiers only: a 2-byte array (a byte more per 8 slots past 16) of the *k*-th such prefix's mask |
 
 To read prefix *pos*: `rank(pos)` (a directory entry plus at most eight
 popcounts) gives *k*; its slots start at `off[k]`, and past 8 tiers its
@@ -524,18 +547,33 @@ the pieces of every file in parallel on every core.
     "tier_stats/tier_multi.bin": {"checksum": "…", "size": 2567019},
     "...": {"checksum": "…", "size": 0}
   },
-  "version": 3,
+  "source": {
+    "bucket": "my-bucket",
+    "scanned_at": "2026-01-01T00:00:00Z",
+    "all_versions": true,
+    "is_latest": true,
+    "storage_class": true,
+    "access_tier": false
+  },
+  "version": 4,
   "node_count": 2374251,
   "max_depth": 7
 }
 ```
 
+`source` is what the index was built from: the inventoried bucket, when
+S3 made the inventory (its manifest's `creationTimestamp`; absent when
+that doesn't say), whether it lists every version, and which optional
+columns every one of its files has. It is what says that a prefix's
+noncurrent part is zero rather than unknown.
+
 `version` is the manifest's own version (`ManifestVersion`), separate
 from the file-header format version.
 
 `tiers.json` lists the tiers that have a slot in the tier-stats rows
-(`id`, `name` and `file` for each), in slot order.
+(`id`, `name` and `file` for each, and `noncurrent` for a slot of
+noncurrent versions), in slot order.
 
 ## Versioning
 
-The format version in file headers lets a reader refuse files it would mis-decode. Version 16 is the current format; readers accept only that version, and an index written by any other version is rebuilt.
+The format version in file headers lets a reader refuse files it would mis-decode. Version 17 is the current format; readers accept only that version, and an index written by any other version is rebuilt.

@@ -119,11 +119,11 @@ func TestComparePage_UnloadedRunSaysSo(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("%v: status %d", q, w.Code)
 		}
-		target := parseHTMLFragment(t, w.Body.String()).Find("#compare-target")
+		target := parseHTMLFragment(t, w.Body.String()).Find("main")
 		if !strings.Contains(target.Text(), "That run isn't loaded") {
 			t.Errorf("%v: results = %q, want the run-not-loaded notice", q, strings.Join(strings.Fields(target.Text()), " "))
 		}
-		if target.Find(`section[aria-labelledby="compare-suggestions-title"] a`).Length() != 1 {
+		if target.Find(`section[aria-labelledby="suggestions-title"] a`).Length() != 1 {
 			t.Errorf("%v: want the b/inv suggestion", q)
 		}
 	}
@@ -141,7 +141,7 @@ func TestComparePage_EmptyStateSuggestsLatestPairs(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d", w.Code)
 	}
-	links := parseHTMLFragment(t, w.Body.String()).Find(`section[aria-labelledby="compare-suggestions-title"] a`)
+	links := parseHTMLFragment(t, w.Body.String()).Find(`section[aria-labelledby="suggestions-title"] a`)
 	if links.Length() != 1 {
 		t.Fatalf("suggestions = %d, want 1 (only b/inv has two runs)", links.Length())
 	}
@@ -149,7 +149,7 @@ func TestComparePage_EmptyStateSuggestsLatestPairs(t *testing.T) {
 	if href, _ := links.Attr("href"); href != want {
 		t.Errorf("suggestion href = %q, want %q", href, want)
 	}
-	if text := strings.Join(strings.Fields(links.Text()), " "); !strings.Contains(text, "b/inv") || !strings.Contains(text, "Compare 2026-01-02") || !strings.Contains(text, "→ 2026-01-03") {
+	if text := squash(links.Closest("tr").Text()); !strings.Contains(text, "b/inv") || !strings.Contains(text, "2026-01-02") || !strings.Contains(text, "→ 2026-01-03") {
 		t.Errorf("suggestion text = %q", text)
 	}
 }
@@ -162,11 +162,11 @@ func TestComparePage_EmptyStateExplainsTwoRunsNeeded(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ComparePage(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/compare", http.NoBody))
 		target := parseHTMLFragment(t, w.Body.String()).Find("#compare-target")
-		if !strings.Contains(target.Text(), "two loaded runs of one configuration") {
+		if !strings.Contains(target.Text(), "two loaded runs of one inventory") {
 			t.Errorf("%s: empty state = %q", name, strings.TrimSpace(target.Text()))
 		}
-		if href, _ := target.Find("a").Attr("href"); href != "/inventories" {
-			t.Errorf("%s: link = %q, want /inventories", name, href)
+		if href, _ := target.Find("a").Attr("href"); href != "/" {
+			t.Errorf("%s: link = %q, want /", name, href)
 		}
 	}
 }

@@ -51,30 +51,30 @@ func TestCompareMetric(t *testing.T) {
 	}{
 		{"grew", 100, 120, true, true, want{"100", "120", "+20", "+20%", 1}},
 		{"shrank", 100, 80, true, true, want{"100", "80", "−20", "−20%", -1}},
-		{"unchanged", 5, 5, true, true, want{"5", "5", "±0", "", 0}},
+		{"unchanged", 5, 5, true, true, want{"5", "5", "0", "", 0}},
 		{"emptied", 50, 0, true, true, want{"50", "0", "−50", "−100%", -1}},
 		{"filled", 0, 50, true, true, want{"0", "50", "+50", "", 1}},
 		{"new", 0, 50, false, true, want{"—", "50", "+50", "new", 1}},
-		{"new and empty", 0, 0, false, true, want{"—", "0", "±0", "new", 0}},
+		{"new and empty", 0, 0, false, true, want{"—", "0", "0", "new", 0}},
 		{"gone", 50, 0, true, false, want{"50", "—", "−50", "gone", -1}},
 	} {
 		m := compareMetric(tc.before, tc.after, tc.inA, tc.inB, templates.Count)
-		if got := (want{m.Before.Short, m.After.Short, m.Delta.Short, m.Change, m.Sign}); got != tc.want {
+		if got := (want{m.Before.Short, m.After.Short, m.Delta.Moved.Short, m.Change, m.Delta.Sign}); got != tc.want {
 			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
 		}
 	}
-	if m := compareMetric(1_000, 1_501_234, true, true, templates.Count); m.Delta.Exact != "+1,500,234" {
-		t.Errorf("exact delta = %q", m.Delta.Exact)
+	if m := compareMetric(1_000, 1_501_234, true, true, templates.Count); m.Delta.Moved.Exact != "+1,500,234" {
+		t.Errorf("exact delta = %q", m.Delta.Moved.Exact)
 	}
 }
 
 func TestCompareCostMetric_UnpricedSideHasNoChange(t *testing.T) {
 	m := compareCostMetric(0, 2_000_000, true, true, false, true)
-	if m.Before.Short != notPriced || m.After.Short != "$2.00" || m.Delta.Short != missingValueGlyph || m.Change != "" || m.Sign != 0 {
+	if m.Before.Short != notPriced || m.After.Short != "$2.00" || m.Delta.Moved.Short != "" || m.Change != "" || m.Delta.Sign != 0 {
 		t.Errorf("unpriced before: %+v", m)
 	}
 	m = compareCostMetric(0, 2_000_000, false, true, false, true)
-	if m.Before.Short != missingValueGlyph || m.Delta.Short != "+$2.00" || m.Change != "new" {
+	if m.Before.Short != missingValueGlyph || m.Delta.Moved.Short != "+$2.00" || m.Change != "new" {
 		t.Errorf("new prefix: %+v", m)
 	}
 }
