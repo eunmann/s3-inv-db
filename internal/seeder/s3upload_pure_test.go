@@ -547,8 +547,20 @@ func TestEncodeParquet_ReaderMatchesCSVReader(t *testing.T) {
 }
 
 func TestEncodeVersionedParquet_ReaderMatchesCSVReader(t *testing.T) {
+	t.Run("same class", func(t *testing.T) {
+		checkVersionedReaders(t, seeder.EncodeVersionedCSVGz, seeder.EncodeVersionedParquet, false)
+	})
+	t.Run("old in glacier", func(t *testing.T) {
+		checkVersionedReaders(t, seeder.EncodeOldInGlacierCSVGz, seeder.EncodeOldInGlacierParquet, true)
+	})
+}
+
+type encodeObjects func(srcBucket string, seed int64, objects []benchutil.FakeObject) (seeder.DataPayload, error)
+
+func checkVersionedReaders(t *testing.T, encodeCSV, encodeParquet encodeObjects, oldInGlacier bool) {
+	t.Helper()
 	objects := parquetObjects()
-	csvReader, err := s3inventory.NewCSVReader(strings.NewReader(uncompressed(t, seeder.EncodeVersionedCSVGz, 7, objects)), s3inventory.CSVReaderConfig{
+	csvReader, err := s3inventory.NewCSVReader(strings.NewReader(uncompressed(t, encodeCSV, 7, objects)), s3inventory.CSVReaderConfig{
 		NumCols: 10,
 		KeyCol:  s3inventory.ColumnAt(1), VersionIDCol: s3inventory.ColumnAt(2), IsLatestCol: s3inventory.ColumnAt(3),
 		DeleteMarkerCol: s3inventory.ColumnAt(4), SizeCol: s3inventory.ColumnAt(5),
@@ -557,7 +569,7 @@ func TestEncodeVersionedParquet_ReaderMatchesCSVReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := seeder.EncodeVersionedParquet("src-bucket", 7, objects)
+	payload, err := encodeParquet("src-bucket", 7, objects)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,6 +586,9 @@ func TestEncodeVersionedParquet_ReaderMatchesCSVReader(t *testing.T) {
 		}
 		if row != want || row.Noncurrent != (i%2 == 1) {
 			t.Errorf("row %d: parquet reader %+v, csv reader %+v", i, row, want)
+		}
+		if row.Noncurrent && oldInGlacier && (row.StorageClass != "GLACIER" || row.AccessTier != "") {
+			t.Errorf("row %d: the older version is in %q %q, want GLACIER", i, row.StorageClass, row.AccessTier)
 		}
 	}
 	if _, err := pqReader.Next(); !errors.Is(err, io.EOF) {

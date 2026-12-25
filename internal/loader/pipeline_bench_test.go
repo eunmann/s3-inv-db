@@ -88,7 +88,10 @@ func parquetPipelineSizes() []int {
 // index disk. Those are CSV.gz inventories; the format=parquet entries
 // build the realistic objects from Snappy Parquet files instead, for
 // the cost of one format against the other. The versions=all entries list
-// each object with an older version, so every prefix has both.
+// each object with an older version, so every prefix has both; under
+// versions=glacier the older one is in GLACIER, so most prefixes also
+// hold several classes. Two_classes spreads the objects over two storage
+// classes, many_classes over every one, with several a directory.
 func BenchmarkPipeline(b *testing.B) {
 	for _, shape := range []string{"realistic", "deep_pyramid", "realistic_sorted", "unique_dirs"} {
 		for _, n := range pipelineSizes() {
@@ -114,6 +117,17 @@ func BenchmarkPipeline(b *testing.B) {
 		for _, n := range parquetPipelineSizes() {
 			b.Run(fmt.Sprintf("shape=%s/versions=all/format=parquet/n=%d", shape, n), func(b *testing.B) {
 				runPipelineBenchWith(b, pipelineBench{preset: shape + "_versions", numObjects: n, format: seeder.FormatParquet})
+			})
+		}
+	}
+	for _, n := range parquetPipelineSizes() {
+		for _, c := range []struct{ name, preset string }{
+			{"shape=two_classes/versions=all", "two_classes_versions"},
+			{"shape=two_classes/versions=glacier", "two_classes_glacier"},
+			{"shape=many_classes", "many_classes"},
+		} {
+			b.Run(fmt.Sprintf("%s/format=parquet/n=%d", c.name, n), func(b *testing.B) {
+				runPipelineBenchWith(b, pipelineBench{preset: c.preset, numObjects: n, format: seeder.FormatParquet})
 			})
 		}
 	}
@@ -165,16 +179,20 @@ const fixtureInfoKey = "fixture.json"
 func seededInventory(b *testing.B, preset string, format seeder.Format, numObjects, chunks int) seeder.InventoryInfo {
 	b.Helper()
 	raw := s3test.RawClient(b)
+	shape, sorted := strings.CutSuffix(preset, "_sorted")
+	shape, versions := strings.CutSuffix(shape, "_versions")
+	shape, glacier := strings.CutSuffix(shape, "_glacier")
 	cfg := seeder.Config{
 		Target:     seeder.TargetS3,
 		Objects:    numObjects,
-		Preset:     strings.TrimSuffix(strings.TrimSuffix(preset, "_sorted"), "_versions"),
+		Preset:     shape,
 		Seed:       int64(numObjects ^ chunks),
 		Logger:     zerolog.Nop(),
-		SortedKeys: strings.HasSuffix(preset, "_sorted"),
+		SortedKeys: sorted,
 		Format:     format,
 
-		OldVersions: strings.HasSuffix(preset, "_versions"),
+		OldVersions:          versions || glacier,
+		OldVersionsInGlacier: glacier,
 	}
 	seed := int64(numObjects)
 	fingerprint, err := seeder.FixtureFingerprint(b.Context(), cfg, seed)

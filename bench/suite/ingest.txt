@@ -13,6 +13,10 @@ integration internal/loader ^BenchmarkPipeline$/^shape=realistic$/^format=parque
 # and noncurrent versions.
 integration internal/loader ^BenchmarkPipeline$/^shape=(realistic|unique_dirs)$/^versions=all$/^n=1000000$ 1x
 integration internal/loader ^BenchmarkPipeline$/^shape=(realistic|unique_dirs)$/^versions=all$/^format=parquet$/^n=1000000$ 1x
+integration internal/loader ^BenchmarkPipeline$/^shape=two_classes$/^versions=(all|glacier)$/^format=parquet$/^n=1000000$ 1x
+
+# Prefixes that hold many storage classes.
+integration internal/loader ^BenchmarkPipeline$/^shape=many_classes$/^format=parquet$/^n=1000000$ 1x
 
 # CSV parsing per key shape (200K rows per op, reports ns/row): line
 # splitting and URL-decoding keys, without download or gunzip.

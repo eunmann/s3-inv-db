@@ -185,8 +185,8 @@ seeded inputs, so repeated rounds agree.
 Ingestion (`bench/suite/ingest.txt`):
 
 - `internal/loader` `BenchmarkPipeline` at 1M objects (realistic,
-  deep-pyramid and realistic_sorted shapes, and realistic from Parquet;
-  see the fixtures below):
+  deep-pyramid and realistic_sorted shapes, realistic from Parquet, and
+  the old-version and many-class entries; see the fixtures below):
   the real `Pipeline.Run` end to end through the local S3 server.
   Seconds per op; also reports `input_B` (the data files a build
   downloads), `peak_heap_B`, `disk_B` (the index), `runs` (sorted runs
@@ -237,7 +237,10 @@ layout (raw keys, the same ETags and dates; about 66 MiB for 1M), so
 a build from each format can be compared on the same objects.
 `versions=all` (realistic and unique_dirs, CSV and Parquet) lists each
 object twice, the latest version and an older one, so every prefix
-holds both.
+holds both; `versions=glacier` puts the older one in GLACIER, as a
+lifecycle rule does. `two_classes` and `many_classes` spread the objects
+over two storage classes and over every one, so most prefixes hold
+several.
 Unique_dirs (`uploads/<user>/<uuid>/<file>`, a directory per object)
 is outside the gate; it sizes scratch and index disk for prefix-heavy
 inventories (docs/operations.md). An A/B across a seeder change
@@ -261,8 +264,9 @@ Scale (`bench/suite/scale.txt`, `make bench-scale BASE=<ref>`,
 `SCALE_ROUNDS=4` by default, `S3INV_LONG_BENCH=1` set for you):
 
 - `internal/loader` `BenchmarkPipeline` at 10M objects (realistic,
-  realistic_sorted, realistic from Parquet, and realistic and unique_dirs
-  with `versions=all` from CSV and Parquet).
+  realistic_sorted, realistic from Parquet, realistic and unique_dirs
+  with `versions=all` from CSV and Parquet, and two_classes with old
+  versions and many_classes from Parquet).
 - `pkg/format` `BenchmarkMPHFBuild` at 5M prefixes.
 - `pkg/indexread` `BenchmarkBrowse_Matrix` warm, over a 10M-object index.
 

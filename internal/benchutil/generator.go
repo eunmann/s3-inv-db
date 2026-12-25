@@ -34,6 +34,8 @@ const (
 	s3ProbITArchive        = 0.06
 	s3ProbITDeepArchive    = 0.04
 	s3ProbITFrequentSmall  = 0.02
+
+	twoClassesProbStandard = 0.70
 )
 
 //nolint:gochecknoglobals // immutable benchmark tier distribution
@@ -162,6 +164,40 @@ const uniqueDirsUsers = 1000
 func S3UniqueDirsConfig(numObjects int) GeneratorConfig {
 	cfg := S3RealisticConfig(numObjects)
 	cfg.Shape = ShapeUniqueDirs
+
+	return cfg
+}
+
+// S3TwoClassesConfig is S3RealisticConfig with every object in STANDARD
+// or STANDARD_IA.
+func S3TwoClassesConfig(numObjects int) GeneratorConfig {
+	cfg := S3RealisticConfig(numObjects)
+	cfg.TierDistribution = map[tiers.ID]float64{
+		tiers.Standard:   twoClassesProbStandard,
+		tiers.StandardIA: 1 - twoClassesProbStandard,
+	}
+
+	return cfg
+}
+
+// manyClassesDepth keeps S3ManyClassesConfig's directories few enough to
+// hold several objects each.
+const manyClassesDepth = 2
+
+// S3ManyClassesConfig models directories of several objects, each in any
+// storage class: most prefixes hold several classes, up to all of them.
+func S3ManyClassesConfig(numObjects int) GeneratorConfig {
+	cfg := S3RealisticConfig(numObjects)
+	cfg.MaxDepth = manyClassesDepth
+	cfg.TierDistribution = make(map[tiers.ID]float64, tiers.NumTiers)
+	for id := range tiers.NumTiers {
+		if _, small := tiers.SmallParent(id); !small {
+			cfg.TierDistribution[id] = 1
+		}
+	}
+	for id := range cfg.TierDistribution {
+		cfg.TierDistribution[id] = 1 / float64(len(cfg.TierDistribution))
+	}
 
 	return cfg
 }
