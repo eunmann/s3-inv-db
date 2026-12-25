@@ -11,6 +11,8 @@ tmp_dir = "tmp"
   # "sql" picks up edits to embedded migration files under
   # internal/migrate/migrations/*.sql so dev rebuilds pick up schema changes.
   include_ext = ["go", "html", "tmpl", "css", "js", "sql"]
+  # A killed server's builds count as crashed and back off.
+  send_interrupt = true
   kill_delay = "2s"
 
 [log]

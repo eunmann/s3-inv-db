@@ -131,7 +131,8 @@ func (o *RuntimeOptions) policies() inventory.Policies {
 // Bootstrap turns RuntimeOptions into a ready-to-Run server: it
 // resolves the state DB path, opens the SQLite connection, loads the
 // price table, and constructs Config + Server. It first locks the cache
-// directory (ErrCacheDirInUse). The returned cleanup closes the DB and
+// directory (ErrCacheDirInUse). Cancelling ctx tells the server to stop:
+// dying without that counts as a crash at the next start. The returned cleanup closes the DB and
 // releases the lock; callers must invoke it on exit.
 //
 // The error path closes any partially-initialised resources so the
@@ -148,9 +149,9 @@ func Bootstrap(ctx context.Context, opts RuntimeOptions) (*Server, func(), error
 
 	// Before anything reads or changes what another server may be using.
 	unlock := func() {}
+	var lock *cacheLock // nil without a cache dir
 	if opts.CacheDir != "" {
-		lock, err := lockCacheDir(opts.CacheDir, opts.Logger)
-		if err != nil {
+		if lock, err = lockCacheDir(opts.CacheDir, opts.Logger); err != nil {
 			return nil, nil, err
 		}
 		unlock = func() {
@@ -213,14 +214,29 @@ func Bootstrap(ctx context.Context, opts RuntimeOptions) (*Server, func(), error
 		TrustedProxies:           opts.TrustedProxies,
 		AllowedHosts:             opts.AllowedHosts,
 		BasePath:                 opts.BasePath,
+		Crashed:                  lock != nil && lock.crashed,
 	})
 	if err != nil {
 		cleanup()
 
 		return nil, nil, fmt.Errorf("create server: %w", err)
 	}
+	if lock == nil {
+		return srv, cleanup, nil
+	}
+	if err := lock.markRunning(); err != nil {
+		cleanup()
 
-	return srv, cleanup, nil
+		return nil, nil, err
+	}
+	// At once, not after the drain: the server may be killed during it.
+	stopMarking := context.AfterFunc(ctx, func() {
+		if err := lock.markStopped(); err != nil {
+			opts.Logger.Error().Err(err).Msg("note the shutdown")
+		}
+	})
+
+	return srv, func() { stopMarking(); cleanup() }, nil
 }
 
 // BootstrapAndRun is the full happy-path of the binary, factored out so

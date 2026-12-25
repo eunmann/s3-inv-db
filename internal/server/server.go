@@ -81,6 +81,10 @@ type Config struct {
 	// name in Host. Empty: any.
 	AllowedHosts []string
 
+	// Crashed says the previous server on CacheDir died without being told
+	// to stop: a build it was running counts as a failed load.
+	Crashed bool
+
 	// BasePath is the URL prefix every route is served under, such as
 	// "/admin/inventory" behind a reverse proxy; "" serves at the root.
 	// /healthz also answers at the root. New refuses a value
@@ -393,6 +397,9 @@ func (s *Server) recover(ctx context.Context, logger zerolog.Logger) bool {
 		if info.State == inventory.StateLoading {
 			info.State = inventory.StateError
 			info.Error = "interrupted by server restart"
+			if s.config.Crashed {
+				countCrashedBuild(info, time.Now())
+			}
 		}
 		indexDir := ""
 		if info.State == inventory.StateLoaded && s.bldr != nil {
@@ -428,7 +435,21 @@ func (s *Server) recover(ctx context.Context, logger zerolog.Logger) bool {
 		// Hydrate's mirror already wrote the corrected state.
 	}
 
+	if !s.config.Crashed {
+		// The operator may have fixed what failed.
+		s.manager.EndBackoffs(ctx)
+	}
+
 	return true
+}
+
+// countCrashedBuild counts the build a server died in as a failed load,
+// so one that runs it out of memory doesn't take it down at every start.
+func countCrashedBuild(info *inventory.Info, now time.Time) {
+	info.Error = "the server was killed during this build"
+	info.AutoLoadBackoffUntil = autoload.RetryAt(info, now)
+	info.LastAutoLoadFailedAt = now
+	info.AutoLoadFailureCount++
 }
 
 // reconcileCache removes, after recover, the cache directories of runs

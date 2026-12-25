@@ -35,6 +35,8 @@ func summarizeBuildError(raw string) string {
 	switch {
 	case strings.Contains(lower, "context canceled"):
 		return "Cancelled."
+	case strings.Contains(lower, "server was killed during this build"):
+		return "The server was killed during this build, often for running out of memory. Give it more memory, or load the run again."
 	case strings.Contains(lower, "server restart"), strings.Contains(lower, "server shut down"):
 		return "Interrupted by a server restart. Load it again to rebuild it."
 	case strings.Contains(lower, "lost track of this build"):

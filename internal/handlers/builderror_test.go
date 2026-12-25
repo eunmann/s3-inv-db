@@ -44,6 +44,11 @@ func TestSummarizeBuildError(t *testing.T) {
 			want: "Interrupted by a server restart. Load it again to rebuild it.",
 		},
 		{
+			name: "server killed during the build",
+			raw:  "the server was killed during this build",
+			want: "The server was killed during this build, often for running out of memory. Give it more memory, or load the run again.",
+		},
+		{
 			name: "shutdown while the job ran",
 			raw:  "interrupted: the server shut down",
 			want: "Interrupted by a server restart. Load it again to rebuild it.",
