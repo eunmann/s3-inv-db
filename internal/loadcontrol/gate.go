@@ -154,7 +154,7 @@ func (g *Gate) Fit(id inventory.ID, estimate uint64) (inventory.LoadFit, error) 
 		return fit, err
 	}
 	if free, short := g.shortBeside(plan); short {
-		fit.Fits, fit.FreeBytes = false, free
+		fit.Fits, fit.VolumeShort, fit.FreeBytes = false, true, free
 	}
 
 	return fit, nil

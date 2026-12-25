@@ -197,13 +197,16 @@ func WithGate(gate GatedLoadFunc, sizer ManifestSizeFunc) DiscoveryOption {
 	}
 }
 
-// LoadFit says whether the disk budget would admit a load by hand.
+// LoadFit says whether a load by hand would be admitted.
 type LoadFit struct {
 	// NeedBytes is the index's estimated size, FreeBytes the most the
 	// load could have after unloading every run it may.
 	NeedBytes uint64
 	FreeBytes uint64
 	Fits      bool
+	// VolumeShort: the budget has room, but the volume can't hold the
+	// index beside the runs it replaces. FreeBytes is then the volume's.
+	VolumeShort bool
 }
 
 // WithFit lets Fit foresee what the gate attached with WithGate answers.

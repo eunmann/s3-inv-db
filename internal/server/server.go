@@ -398,7 +398,10 @@ func (s *Server) recover(ctx context.Context, logger zerolog.Logger) bool {
 			info.State = inventory.StateError
 			info.Error = "interrupted by server restart"
 			if s.config.Crashed {
-				countCrashedBuild(info, time.Now())
+				info.Error = "the server was killed during this build"
+				if s.loadsByItself(info, infos) {
+					countCrashedBuild(info, time.Now())
+				}
 			}
 		}
 		indexDir := ""
@@ -426,7 +429,7 @@ func (s *Server) recover(ctx context.Context, logger zerolog.Logger) bool {
 		final, _ := s.manager.Get(info.ID)
 		logger.Info().Stringer("id", final.ID).Str("state", string(final.State)).Msg("hydrated inventory")
 		if info.State == inventory.StateLoaded && final.State != inventory.StateLoaded {
-			logger.Warn().Stringer("id", final.ID).Str("reason", final.Error).Msg("a loaded index didn't open; it will be deleted and has to be rebuilt")
+			logger.Warn().Stringer("id", final.ID).Str("reason", final.Error).Msg("a loaded run's index didn't open")
 		}
 		// Manager.Hydrate already mirrors to invStore (via SetStore),
 		// so no explicit Upsert is required here — but for the
@@ -442,10 +445,27 @@ func (s *Server) recover(ctx context.Context, logger zerolog.Logger) bool {
 	return true
 }
 
+// loadsByItself reports whether the auto-loader would load the run info
+// again, among the runs the server knows.
+func (s *Server) loadsByItself(info *inventory.Info, known []inventory.Info) bool {
+	config := info.ID.ConfigID()
+	policy := s.config.Policies.For(config)
+	if !s.config.AutoLoad || !policy.AutoLoad || !info.UserUnloadedAt.IsZero() {
+		return false
+	}
+	var newer uint32
+	for i := range known {
+		if known[i].ID.ConfigID() == config && known[i].ID > info.ID {
+			newer++
+		}
+	}
+
+	return newer < policy.Keep
+}
+
 // countCrashedBuild counts the build a server died in as a failed load,
 // so one that runs it out of memory doesn't take it down at every start.
 func countCrashedBuild(info *inventory.Info, now time.Time) {
-	info.Error = "the server was killed during this build"
 	info.AutoLoadBackoffUntil = autoload.RetryAt(info, now)
 	info.LastAutoLoadFailedAt = now
 	info.AutoLoadFailureCount++

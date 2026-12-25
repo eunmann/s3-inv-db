@@ -1,9 +1,11 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,7 +30,7 @@ func newS3Server(t *testing.T, cfg Config) *Server {
 	cfg.Logger = zerolog.Nop()
 	cfg.PriceTable = pricing.DefaultUSEast1Prices()
 	cfg.S3Source = "s3://inventory-dest/"
-	cfg.MaxIndexDisk = 1 << 30
+	cfg.MaxIndexDisk = cmp.Or(cfg.MaxIndexDisk, 1<<30)
 	cfg.Policies = inventory.Policies{Default: inventory.Policy{Keep: 1}}
 	srv, err := New(t.Context(), cfg)
 	if err != nil {
@@ -98,6 +100,25 @@ func TestServer_BudgetEvictionRemovesCache(t *testing.T) {
 	}
 	if _, err := os.Stat(dirs[1]); err != nil {
 		t.Errorf("loaded run's cache: %v", err)
+	}
+}
+
+// The gate knows how much the cache volume has free: a load by hand the
+// budget admits only by replacing a run is refused when both don't fit.
+func TestServer_ManualLoadIsHeldToTheVolume(t *testing.T) {
+	cacheRoot := t.TempDir()
+	srv := newS3Server(t, Config{DB: testDB(t), CacheDir: cacheRoot, MaxIndexDisk: math.MaxUint64 / 2})
+	const loaded inventory.ID = "src/inv/2026-01-01T00-00Z"
+	dir := buildRunCache(t, cacheRoot, loaded.Split().Run)
+	if err := srv.manager.Register(t.Context(), loaded, "n", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.manager.AutoLoad(t.Context(), loaded, func(context.Context, inventory.Info) (string, error) { return dir, nil }); err != nil {
+		t.Fatal(err)
+	}
+	fit, err := srv.gate.Fit("src/inv/2026-01-02T00-00Z", srv.tracker.Cap())
+	if err != nil || fit.Fits || !fit.VolumeShort {
+		t.Errorf("fit = %+v, %v; want the volume short", fit, err)
 	}
 }
 

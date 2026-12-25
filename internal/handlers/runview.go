@@ -247,8 +247,19 @@ func (h *Handlers) addFit(ctx context.Context, run *RunView) {
 	if !run.CanLoad() {
 		return
 	}
-	if fit := h.discovery.Fit(ctx, run.Inventory); !fit.Fits {
-		run.NoRoom = fmt.Sprintf("Not enough index disk: needs about %s, %s free.", humanfmt.BytesUint64(fit.NeedBytes), humanfmt.BytesUint64(fit.FreeBytes))
+	run.NoRoom = noRoom(h.discovery.Fit(ctx, run.Inventory))
+}
+
+// noRoom is why fit doesn't fit, or "".
+func noRoom(fit inventory.LoadFit) string {
+	need, free := humanfmt.BytesUint64(fit.NeedBytes), humanfmt.BytesUint64(fit.FreeBytes)
+	switch {
+	case fit.Fits:
+		return ""
+	case fit.VolumeShort:
+		return fmt.Sprintf("Not enough disk to build it beside the runs it replaces: needs about %s, %s free. Unload a run first.", need, free)
+	default:
+		return fmt.Sprintf("Not enough index disk: needs about %s, %s free.", need, free)
 	}
 }
 

@@ -945,7 +945,8 @@ func TestGate_Load_ManualLoadEvictsOnlyOnceBuilt(t *testing.T) {
 			defer mgr.Close()
 			dir := buildIndexDir(t)
 			ok := func(context.Context, inventory.Info) (string, error) { return dir, nil }
-			gate, tracker, size := budgetedRuns(t, mgr, ok, 0, []inventory.ID{a1}, c1)
+			// With a headroom the new index would fit in, which it must not fill.
+			gate, tracker, size := budgetedRuns(t, mgr, ok, 1, []inventory.ID{a1}, c1)
 			err := gate.Load(t.Context(), c1, func(context.Context, inventory.Info) (string, error) {
 				if got, _ := mgr.Get(a1); got.State != inventory.StateLoaded {
 					t.Errorf("%s is %s during the build, want loaded", a1, got.State)
@@ -959,8 +960,8 @@ func TestGate_Load_ManualLoadEvictsOnlyOnceBuilt(t *testing.T) {
 			if got, _ := mgr.Get(a1); got.State != tc.want {
 				t.Errorf("%s is %s after the load, want %s", a1, got.State, tc.want)
 			}
-			if over := tracker.Over(); over != 0 {
-				t.Errorf("%d bytes over the cap", over)
+			if short := tracker.Short(); short != 0 {
+				t.Errorf("%d bytes of the headroom in use", short)
 			}
 		})
 	}
@@ -988,7 +989,7 @@ func TestGate_Load_ManualLoadNeedsRoomBesideTheRunsItReplaces(t *testing.T) {
 			gate := loadcontrol.New(mgr, tracker, budget.NewPlanner(tracker, inventory.Policies{}),
 				loadcontrol.WithDiskFree(func() (uint64, error) { return tc.free(size) }))
 
-			if fit, err := gate.Fit(c1, size); err != nil || fit.Fits == tc.refused {
+			if fit, err := gate.Fit(c1, size); err != nil || fit.Fits == tc.refused || fit.VolumeShort != tc.refused {
 				t.Errorf("fit = %+v, %v; want refused %v", fit, err, tc.refused)
 			}
 			err := gate.Load(t.Context(), c1, ok, inventory.GatedLoadOptions{EstimateBytes: size, Pin: true})

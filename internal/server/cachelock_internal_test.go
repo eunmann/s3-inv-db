@@ -61,7 +61,9 @@ func TestBootstrap_RefusesACacheDirInUse(t *testing.T) {
 // at every start. A shutdown, even one cut short, costs nothing and lets
 // runs held back try again.
 func TestBootstrap_CountsABuildThatKilledTheServer(t *testing.T) {
-	const building, held inventory.ID = "src/inv/building", "src/inv/held"
+	const building, held inventory.ID = "src/inv/2026-01-03", "src/inv/2026-01-02"
+	// Loaded by hand: nothing loads them by itself again, so they don't back off.
+	const old, unloaded inventory.ID = "src/inv/2026-01-01", "src/other/2026-01-01"
 	for _, tc := range []struct {
 		name    string
 		stop    func(shutdown context.CancelFunc, cleanup func(), lockPath string)
@@ -90,7 +92,7 @@ func TestBootstrap_CountsABuildThatKilledTheServer(t *testing.T) {
 		{"stopped", func(_ context.CancelFunc, cleanup func(), _ string) { cleanup() }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts := RuntimeOptions{Addr: ":0", CacheDir: t.TempDir(), Logger: zerolog.Nop()}
+			opts := RuntimeOptions{Addr: ":0", CacheDir: t.TempDir(), MaxIndexDisk: 1 << 30, AutoLoadRetentionDefault: 2, Logger: zerolog.Nop()}
 			ctx, shutdown := context.WithCancel(t.Context())
 			defer shutdown()
 			first, cleanup, err := Bootstrap(ctx, opts)
@@ -100,6 +102,8 @@ func TestBootstrap_CountsABuildThatKilledTheServer(t *testing.T) {
 			wait := time.Now().Add(20 * time.Hour)
 			for _, info := range []inventory.Info{
 				{ID: building, State: inventory.StateLoading},
+				{ID: old, State: inventory.StateLoading},
+				{ID: unloaded, State: inventory.StateLoading, UserUnloadedAt: time.Now()},
 				{ID: held, State: inventory.StateError, Error: "boom", AutoLoadFailureCount: 9, AutoLoadBackoffUntil: wait, LastAutoLoadFailedAt: time.Now()},
 			} {
 				if err := first.invStore.Upsert(t.Context(), info); err != nil {
@@ -119,6 +123,11 @@ func TestBootstrap_CountsABuildThatKilledTheServer(t *testing.T) {
 			}
 			if counted, backsOff := got.AutoLoadFailureCount == 1, got.AutoLoadBackoffUntil.After(time.Now()); counted != tc.crashed || backsOff != tc.crashed {
 				t.Errorf("interrupted run: %d failures, backoff until %v; want counted %v", got.AutoLoadFailureCount, got.AutoLoadBackoffUntil, tc.crashed)
+			}
+			for _, id := range []inventory.ID{old, unloaded} {
+				if got, _ := second.manager.Get(id); got.State != inventory.StateError || got.AutoLoadFailureCount != 0 {
+					t.Errorf("%s = %s with %d failed auto-loads, want error with none", id, got.State, got.AutoLoadFailureCount)
+				}
 			}
 			other, _ := second.manager.Get(held)
 			if stillHeld := other.AutoLoadBackoffUntil.After(time.Now()); stillHeld != tc.crashed {
