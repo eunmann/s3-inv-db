@@ -134,8 +134,8 @@ jobs:
       - name: Start local S3 server
         run: |
           set -euo pipefail
-          image=$(sed -n 's/^ *image: &s3-image //p' infra/docker-compose.yml)
-          if [ -z "$image" ]; then echo "::error::no &s3-image in infra/docker-compose.yml"; exit 1; fi
+          image=$(sed -n '/^ *image: versity\/versitygw:/{s/^ *image: //p;q}' infra/docker-compose.yml)
+          if [ -z "$image" ]; then echo "::error::no versitygw image in infra/docker-compose.yml"; exit 1; fi
           docker run -d --name s3 -p 9000:9000 --tmpfs /data "$image" \
             --port :9000 --access devaccess --secret devsecret posix /data
           for _ in $(seq 1 30); do
