@@ -37,10 +37,7 @@ func BenchmarkRunFileWriteCompressed(b *testing.B) {
 	var totalBytes int64
 	for i := range b.N {
 		path := filepath.Join(b.TempDir(), fmt.Sprintf("run_%d.crun", i))
-		w, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{
-			BufferSize:       extsort.DefaultRunBufferSize,
-			CompressionLevel: extsort.CompressionFastest,
-		})
+		w, err := extsort.NewCompressedRunWriter(path)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -63,10 +60,7 @@ func BenchmarkRunFileReadCompressed(b *testing.B) {
 	const N = 50_000
 	rows := makePrefixRows(N)
 	path := filepath.Join(b.TempDir(), "bench.crun")
-	w, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{
-		BufferSize:       extsort.DefaultRunBufferSize,
-		CompressionLevel: extsort.CompressionFastest,
-	})
+	w, err := extsort.NewCompressedRunWriter(path)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -80,7 +74,7 @@ func BenchmarkRunFileReadCompressed(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		r, err := extsort.OpenCompressedRunFile(path, 4*1024*1024)
+		r, err := extsort.OpenCompressedRunFile(path)
 		if err != nil {
 			b.Fatal(err)
 		}

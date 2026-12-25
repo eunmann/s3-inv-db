@@ -51,7 +51,7 @@ func adversarialRunKeys(rng *rand.Rand, n int) []string {
 // bytes.
 func writeTestRun(t *testing.T, path string, write func(*CompressedRunWriter) error) []byte {
 	t.Helper()
-	w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{BufferSize: 4 << 10, CompressionLevel: CompressionFastest})
+	w, err := NewCompressedRunWriter(path)
 	if err != nil {
 		t.Fatalf("NewCompressedRunWriter: %v", err)
 	}
@@ -69,7 +69,7 @@ func writeTestRun(t *testing.T, path string, write func(*CompressedRunWriter) er
 // readTestRun decodes every row of the run file at path.
 func readTestRun(t *testing.T, path string) []PrefixRow {
 	t.Helper()
-	r, err := OpenCompressedRunFile(path, 64<<10)
+	r, err := OpenCompressedRunFile(path)
 	if err != nil {
 		t.Fatalf("OpenCompressedRunFile: %v", err)
 	}
@@ -233,7 +233,7 @@ func TestAggregatorWriteRunAllocatesNothing(t *testing.T) {
 	for i := range 300 {
 		keys = append(keys, fmt.Sprintf("p%03d/q%d/x", (i*7)%300, i%5), fmt.Sprintf("r/%03d/y", 299-i))
 	}
-	w, err := NewCompressedRunWriter(filepath.Join(t.TempDir(), "run.crun"), CompressedRunWriterOptions{})
+	w, err := NewCompressedRunWriter(filepath.Join(t.TempDir(), "run.crun"))
 	if err != nil {
 		t.Fatalf("NewCompressedRunWriter: %v", err)
 	}
@@ -250,7 +250,9 @@ func TestAggregatorWriteRunAllocatesNothing(t *testing.T) {
 			t.Fatalf("WriteRun: %v", err)
 		}
 	}
-	cycle()
+	for w.blocks.rows == 0 { // the first block grows the writer's buffers
+		cycle()
+	}
 	if allocs := testing.AllocsPerRun(10, cycle); allocs != 0 {
 		t.Errorf("a spill no larger than the last = %v allocs, want 0", allocs)
 	}

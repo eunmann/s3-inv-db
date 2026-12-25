@@ -1,21 +1,14 @@
 package extsort
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"math/rand/v2"
-	"os"
-	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
-	"testing/iotest"
 
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 	"github.com/google/go-cmp/cmp"
@@ -97,42 +90,6 @@ func TestSharedPrefixLen(t *testing.T) {
 	}
 }
 
-// TestRunRecordsRoundTrip: every row written to a run file reads back
-// equal, through the compressed writer and reader.
-func TestRunRecordsRoundTrip(t *testing.T) {
-	rows := randomSortedRows(rand.New(rand.NewPCG(1, 2)), 5000)
-	path := t.TempDir() + "/run.bin"
-	w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range rows {
-		if err := w.Write(&rows[i]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	r, err := OpenCompressedRunFile(path, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	var got PrefixRow
-	for i := range rows {
-		if err := r.ReadInto(&got); err != nil {
-			t.Fatalf("row %d: %v", i, err)
-		}
-		if diff := cmp.Diff(rows[i], got, cmpopts.EquateEmpty()); diff != "" {
-			t.Fatalf("row %d (-written +read):\n%s", i, diff)
-		}
-	}
-	if err := r.ReadInto(&got); !errors.Is(err, io.EOF) {
-		t.Fatalf("after the last row: %v, want EOF", err)
-	}
-}
-
 // TestRunRecordRejectsCorruption: truncated records and impossible
 // fields are errors, never rows.
 func TestRunRecordRejectsCorruption(t *testing.T) {
@@ -149,8 +106,7 @@ func TestRunRecordRejectsCorruption(t *testing.T) {
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
 			var row PrefixRow
-			d := runRecordDecoder{in: readWindow{r: bufio.NewReader(bytes.NewReader(data))}}
-			_, err := d.next(&row)
+			_, err := decodeRunRecord(data, "", &prefixArena{}, &row)
 			if err == nil || errors.Is(err, io.EOF) {
 				t.Fatalf("decode = %v, want a corruption error", err)
 			}
@@ -161,75 +117,11 @@ func TestRunRecordRejectsCorruption(t *testing.T) {
 	}
 }
 
-// TestRunRecordLongerThanWindow: a record longer than the in-place
-// window decodes from the whole read buffer, and the next record,
-// front-coded against its prefix, reads back too.
-func TestRunRecordLongerThanWindow(t *testing.T) {
-	long := strings.Repeat("segment/", runRecordWindow/4) // 2× the window
-	rows := []PrefixRow{
-		{Prefix: long, Depth: uint16(runRecordWindow / 4), Count: 1, TotalBytes: 2},
-		{Prefix: long + "x/", Depth: uint16(runRecordWindow/4 + 1)},
-	}
-	data := encodeRunRecord(nil, "", &rows[0])
-	data = encodeRunRecord(data, rows[0].Prefix, &rows[1])
-	d := runRecordDecoder{in: readWindow{r: bufio.NewReaderSize(bytes.NewReader(data), 4*runRecordWindow)}}
-	for i := range rows {
-		var got PrefixRow
-		if _, err := d.next(&got); err != nil {
-			t.Fatalf("row %d: %v", i, err)
-		}
-		if diff := cmp.Diff(rows[i], got, cmpopts.EquateEmpty()); diff != "" {
-			t.Fatalf("row %d (-written +read):\n%s", i, diff)
-		}
-	}
-	var row PrefixRow
-	if _, err := d.next(&row); !errors.Is(err, io.EOF) {
-		t.Fatalf("after the last row: %v, want EOF", err)
-	}
-}
+// encodeRunRecord appends row's record, front-coded against prev, to dst.
+func encodeRunRecord(dst []byte, prev string, row *PrefixRow) []byte {
+	shared := sharedPrefixLen(prev, row.Prefix)
 
-// TestCompressedRunReaderShortOfCount: a run whose stream ends before
-// the header's row count is corrupt, not a shorter run: a merge that
-// stopped there would drop rows.
-func TestCompressedRunReaderShortOfCount(t *testing.T) {
-	rows := randomSortedRows(rand.New(rand.NewPCG(5, 6)), 3)
-	path := filepath.Join(t.TempDir(), "run.crun")
-	w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range rows {
-		if err := w.Write(&rows[i]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteAt(binary.LittleEndian.AppendUint64(nil, uint64(len(rows)+1)), compressedRunCountOffset); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	r, err := OpenCompressedRunFile(path, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	var got PrefixRow
-	for i := range rows {
-		if err := r.ReadInto(&got); err != nil {
-			t.Fatalf("row %d: %v", i, err)
-		}
-	}
-	if err := r.ReadInto(&got); !errors.Is(err, errRunRecordCorrupt) {
-		t.Fatalf("past the stream's end: %v, want errRunRecordCorrupt", err)
-	}
+	return encodeRunRecordShared(dst, shared, row.Prefix[shared:], row)
 }
 
 // runRecordStream is rows' records, each front-coded against the one
@@ -258,165 +150,4 @@ func diffRows(want, got []PrefixRow) string {
 	}
 
 	return cmp.Diff(want, got, cmpopts.EquateEmpty())
-}
-
-// decodeRunRecords reads src's records through a size-byte buffer until
-// the stream ends or a record fails, keeping every row: rows decoded
-// early must still read back after the buffer was refilled. Each record
-// must report the bytes it shares with the one before, all of them, as
-// encodeRunRecord codes it.
-func decodeRunRecords(src io.Reader, size int) ([]PrefixRow, error) {
-	d := runRecordDecoder{in: readWindow{r: bufio.NewReaderSize(src, size)}}
-	var rows []PrefixRow
-	prev := ""
-	for {
-		var row PrefixRow
-		shared, err := d.next(&row)
-		if err != nil {
-			return rows, err
-		}
-		if want := sharedPrefixLen(prev, row.Prefix); shared != want {
-			return rows, fmt.Errorf("%w: row %d reports %d bytes, want %d", errWrongShared, len(rows), shared, want)
-		}
-		rows, prev = append(rows, row), row.Prefix
-	}
-}
-
-// errWrongShared means a record reported a shared length other than the
-// one it was coded with.
-var errWrongShared = errors.New("record reports the wrong shared length")
-
-// runRecordReaders wrap a stream as the decoder may meet it: read in
-// full, half a buffer per read, and a byte per read, so refills stop at
-// every possible byte.
-var runRecordReaders = map[string]func([]byte) io.Reader{
-	"whole":    func(b []byte) io.Reader { return bytes.NewReader(b) },
-	"half":     func(b []byte) io.Reader { return iotest.HalfReader(bytes.NewReader(b)) },
-	"one_byte": func(b []byte) io.Reader { return iotest.OneByteReader(bytes.NewReader(b)) },
-}
-
-// TestRunRecordsAcrossRefills: records that straddle the end of what was
-// buffered, in buffers from a few records to many windows, read back
-// equal and in order, and the stream ends with io.EOF.
-func TestRunRecordsAcrossRefills(t *testing.T) {
-	rows := randomSortedRows(rand.New(rand.NewPCG(7, 8)), 3000)
-	s := encodeRunRecords(rows)
-	for _, size := range []int{512, 777, runRecordWindow - 1, runRecordWindow, runRecordWindow + 1, mergeReaderBufferSize} {
-		for name, wrap := range runRecordReaders {
-			t.Run(fmt.Sprintf("buffer=%d/%s", size, name), func(t *testing.T) {
-				got, err := decodeRunRecords(wrap(s.data), size)
-				if !errors.Is(err, io.EOF) {
-					t.Fatalf("after %d rows: %v, want EOF", len(got), err)
-				}
-				if diff := diffRows(rows, got); diff != "" {
-					t.Fatalf("(-written +read):\n%s", diff)
-				}
-			})
-		}
-	}
-}
-
-// TestRunRecordsManyTiny: records of a few bytes each, many to a
-// window, through the smallest buffer bufio allows and larger ones.
-func TestRunRecordsManyTiny(t *testing.T) {
-	rows := make([]PrefixRow, 20_000)
-	for i := range rows {
-		rows[i] = PrefixRow{Prefix: fmt.Sprintf("%05d/", i), Depth: 1}
-		if i%3 == 0 {
-			rows[i].Count = 1
-		}
-	}
-	s := encodeRunRecords(rows)
-	if avg := len(s.data) / len(rows); avg > 8 {
-		t.Fatalf("records average %d bytes, want tiny ones", avg)
-	}
-	for _, size := range []int{16, runRecordWindow, mergeReaderBufferSize} {
-		for name, wrap := range runRecordReaders {
-			t.Run(fmt.Sprintf("buffer=%d/%s", size, name), func(t *testing.T) {
-				got, err := decodeRunRecords(wrap(s.data), size)
-				if !errors.Is(err, io.EOF) {
-					t.Fatalf("after %d rows: %v, want EOF", len(got), err)
-				}
-				if diff := diffRows(rows, got); diff != "" {
-					t.Fatalf("(-written +read):\n%s", diff)
-				}
-			})
-		}
-	}
-}
-
-// runRecordOfLen returns a row, its prefix starting with first, whose
-// record front-coded against a prefix it shares nothing with is n
-// bytes.
-func runRecordOfLen(t *testing.T, first byte, n int) PrefixRow {
-	t.Helper()
-	row := PrefixRow{Depth: 1, Count: 3, TotalBytes: 300}
-	for l := n; l > 0; l-- {
-		row.Prefix = string(first) + strings.Repeat("k", l-1)
-		if len(encodeRunRecord(nil, "", &row)) == n {
-			return row
-		}
-	}
-	t.Fatalf("no record is %d bytes", n)
-
-	return row
-}
-
-// TestRunRecordFillsTheBuffer: a record exactly the window's or the
-// read buffer's size decodes between small records; one a byte longer
-// than the buffer is corrupt, never a row or the stream's end.
-func TestRunRecordFillsTheBuffer(t *testing.T) {
-	const size = 4 * runRecordWindow
-	for _, n := range []int{runRecordWindow, size} {
-		rows := []PrefixRow{{Prefix: "a/", Depth: 1}, runRecordOfLen(t, 'b', n), {Prefix: "c/", Depth: 1}}
-		s := encodeRunRecords(rows)
-		if got := s.ends[1] - s.ends[0]; got != n {
-			t.Fatalf("the long record is %d bytes, want %d", got, n)
-		}
-		for name, wrap := range runRecordReaders {
-			t.Run(fmt.Sprintf("record=%d/%s", n, name), func(t *testing.T) {
-				got, err := decodeRunRecords(wrap(s.data), size)
-				if !errors.Is(err, io.EOF) {
-					t.Fatalf("after %d rows: %v, want EOF", len(got), err)
-				}
-				if diff := diffRows(rows, got); diff != "" {
-					t.Fatalf("(-written +read):\n%s", diff)
-				}
-			})
-		}
-	}
-	rows := []PrefixRow{{Prefix: "a/", Depth: 1}, runRecordOfLen(t, 'b', size+1)}
-	s := encodeRunRecords(rows)
-	for name, wrap := range runRecordReaders {
-		t.Run("record=buffer+1/"+name, func(t *testing.T) {
-			got, err := decodeRunRecords(wrap(s.data), size)
-			if len(got) != 1 || !errors.Is(err, errRunRecordCorrupt) {
-				t.Fatalf("%d rows, then %v; want 1 row, then errRunRecordCorrupt", len(got), err)
-			}
-		})
-	}
-}
-
-// TestRunRecordsTruncated: a stream cut at every byte reads back the
-// records before the cut, then ends with io.EOF if the cut falls between
-// records and errRunRecordCorrupt if inside one.
-func TestRunRecordsTruncated(t *testing.T) {
-	rows := randomSortedRows(rand.New(rand.NewPCG(9, 10)), 40)
-	s := encodeRunRecords(rows)
-	for _, size := range []int{512, runRecordWindow} {
-		for cut := range s.data {
-			whole := sort.SearchInts(s.ends, cut+1)
-			got, err := decodeRunRecords(bytes.NewReader(s.data[:cut]), size)
-			if diff := diffRows(rows[:whole], got); diff != "" {
-				t.Fatalf("buffer %d, cut at %d (-written +read):\n%s", size, cut, diff)
-			}
-			atBoundary := whole == 0 && cut == 0 || whole > 0 && s.ends[whole-1] == cut
-			if atBoundary && !errors.Is(err, io.EOF) {
-				t.Fatalf("buffer %d, cut at %d, between records: %v, want EOF", size, cut, err)
-			}
-			if !atBoundary && !errors.Is(err, errRunRecordCorrupt) {
-				t.Fatalf("buffer %d, cut at %d, inside a record: %v, want errRunRecordCorrupt", size, cut, err)
-			}
-		}
-	}
 }

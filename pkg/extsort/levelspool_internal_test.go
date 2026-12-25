@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/eunmann/s3-inv-db/pkg/format"
@@ -442,7 +443,7 @@ func TestSpoolReaderAcrossRefills(t *testing.T) {
 	want := spoolTestRecords(3000)
 	data := spoolStream(t, want)
 	for _, size := range []int{64, 100, 4096, levelSpoolBufSize} {
-		for name, wrap := range runRecordReaders {
+		for name, wrap := range windowReaders {
 			t.Run(fmt.Sprintf("buffer=%d/%s", size, name), func(t *testing.T) {
 				got, err := readSpool(wrap(data), size)
 				if !errors.Is(err, io.EOF) {
@@ -473,7 +474,7 @@ func TestSpoolReaderFillsTheBuffer(t *testing.T) {
 	want := []spoolRecord{spoolTestRecord(0), big, spoolTestRecord(2)}
 	data := spoolStream(t, want)
 	tooLong := spoolStream(t, []spoolRecord{spoolTestRecord(0), big})
-	for name, wrap := range runRecordReaders {
+	for name, wrap := range windowReaders {
 		t.Run(name, func(t *testing.T) {
 			got, err := readSpool(wrap(data), size)
 			if !errors.Is(err, io.EOF) {
@@ -559,4 +560,13 @@ func BenchmarkLevelSpoolRead(b *testing.B) {
 			b.Fatalf("read %d of %d records", read, n)
 		}
 	}
+}
+
+// windowReaders wrap a stream as a readWindow may meet it: read in
+// full, half a buffer per read, and a byte per read, so refills stop at
+// every possible byte.
+var windowReaders = map[string]func([]byte) io.Reader{
+	"whole":    func(b []byte) io.Reader { return bytes.NewReader(b) },
+	"half":     func(b []byte) io.Reader { return iotest.HalfReader(bytes.NewReader(b)) },
+	"one_byte": func(b []byte) io.Reader { return iotest.OneByteReader(bytes.NewReader(b)) },
 }

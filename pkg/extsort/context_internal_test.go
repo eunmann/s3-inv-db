@@ -25,7 +25,7 @@ func TestIndexBuilderContextCancellation(t *testing.T) {
 
 		// Create a run file with many rows
 		runFile := filepath.Join(dir, "run_0000.crun")
-		writer, err := NewCompressedRunWriter(runFile, CompressedRunWriterOptions{BufferSize: 4096})
+		writer, err := NewCompressedRunWriter(runFile)
 		if err != nil {
 			t.Fatalf("NewCompressedRunWriter: %v", err)
 		}
@@ -45,7 +45,7 @@ func TestIndexBuilderContextCancellation(t *testing.T) {
 		writer.Close()
 
 		// Create iterator
-		iter, err := NewMergeIterator([]string{runFile}, 4096)
+		iter, err := NewMergeIterator([]string{runFile})
 		if err != nil {
 			t.Fatalf("NewMergeIterator: %v", err)
 		}
@@ -69,7 +69,7 @@ func TestIndexBuilderContextCancellation(t *testing.T) {
 
 		// Create a run file with many rows
 		runFile := filepath.Join(dir, "run_0000.crun")
-		writer, err := NewCompressedRunWriter(runFile, CompressedRunWriterOptions{BufferSize: 4096})
+		writer, err := NewCompressedRunWriter(runFile)
 		if err != nil {
 			t.Fatalf("NewCompressedRunWriter: %v", err)
 		}
@@ -89,7 +89,7 @@ func TestIndexBuilderContextCancellation(t *testing.T) {
 		writer.Close()
 
 		// Create iterator
-		iter, err := NewMergeIterator([]string{runFile}, 4096)
+		iter, err := NewMergeIterator([]string{runFile})
 		if err != nil {
 			t.Fatalf("NewMergeIterator: %v", err)
 		}

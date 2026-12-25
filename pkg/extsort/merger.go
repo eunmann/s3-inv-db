@@ -229,10 +229,10 @@ func (t *loserTree) breakTie(x, y *loserEntry) bool {
 
 // NewMergeIterator creates a merge iterator from multiple run file paths.
 // The caller is responsible for calling Close() to release resources.
-func NewMergeIterator(paths []string, bufferSize int) (*MergeIterator, error) {
+func NewMergeIterator(paths []string) (*MergeIterator, error) {
 	readers := make([]*CompressedRunReader, 0, len(paths))
 	for _, path := range paths {
-		r, err := OpenCompressedRunFile(path, bufferSize)
+		r, err := OpenCompressedRunFile(path)
 		if err != nil {
 			for _, opened := range readers {
 				opened.Close()

@@ -72,7 +72,7 @@ func BenchmarkAggregator_AddObject(b *testing.B) {
 
 func runAggregatorAddBench(b *testing.B, keys []string) {
 	b.Helper()
-	enc := newRunEncoder(discardRecords{}, DefaultRunBufferSize)
+	enc := runEncoder{sink: &discardRecords{}}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
@@ -139,7 +139,7 @@ func BenchmarkAggregator_AddObjectSegmented(b *testing.B) {
 func runSegmentedAddBench(b *testing.B, keys []string, segments int) {
 	b.Helper()
 	agg := NewAggregator(0, 0)
-	enc := newRunEncoder(discardRecords{}, DefaultRunBufferSize)
+	enc := runEncoder{sink: &discardRecords{}}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
@@ -207,7 +207,7 @@ func BenchmarkAggregator_Spill(b *testing.B) {
 		}{{"tree", keys, 1}, {"segments", sorted, 4}} {
 			b.Run(fmt.Sprintf("n=%d/%s", n, c.name), func(b *testing.B) {
 				agg := NewAggregator(0, 0)
-				enc := newRunEncoder(discardRecords{}, DefaultRunBufferSize)
+				enc := runEncoder{sink: &discardRecords{}}
 				b.ReportAllocs()
 				for range b.N {
 					b.StopTimer()

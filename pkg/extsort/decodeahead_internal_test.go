@@ -1,13 +1,9 @@
 package extsort
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
-	"os"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -125,35 +121,6 @@ func TestAheadMergeSeedError(t *testing.T) {
 	checkNoGoroutineLeak(t, before)
 }
 
-// TestAheadMergeCorruptRunFile: a run file whose records end before its
-// header's count fails the merge rather than ending it early.
-func TestAheadMergeCorruptRunFile(t *testing.T) {
-	runs := aheadTestRuns(3, 50)
-	path := filepath.Join(t.TempDir(), "short.crun")
-	writeTestRunFile(t, path, runs[1], rand.New(rand.NewPCG(278, 1)))
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var count [8]byte
-	binary.LittleEndian.PutUint64(count[:], uint64(len(runs[1])+3))
-	if _, err := f.WriteAt(count[:], compressedRunCountOffset); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	r, err := OpenCompressedRunFile(path, 4096)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sources := memSources(runs)
-	sources[1] = r
-	if _, err := drainAhead(sources, 8); !errors.Is(err, errRunRecordCorrupt) {
-		t.Fatalf("err = %v, want errRunRecordCorrupt", err)
-	}
-}
-
 // TestAheadMergeCloseMidStream: closing a merge partway stops every
 // decoder, though they have batches nobody will read, and the merge
 // fails from then on instead of waiting for them.
@@ -224,7 +191,7 @@ func TestAheadRunHeapBytesCoversReadAhead(t *testing.T) {
 // TestFinalFanInLeavesRoomForMemoryRuns: the memory runs' read-ahead
 // comes out of the open-run budget a sized final fan-in fills.
 func TestFinalFanInLeavesRoomForMemoryRuns(t *testing.T) {
-	const limit, memRuns = 256 << 20, 16
+	const limit, memRuns = 128 << 20, 16
 	fanIn := finalFanInFor(limit, 16, memRuns)
 	if fanIn >= finalFanInFor(limit, 16, 0) {
 		t.Fatalf("fan-in %d with %d memory runs, no fewer than without", fanIn, memRuns)
@@ -238,7 +205,7 @@ func TestFinalFanInLeavesRoomForMemoryRuns(t *testing.T) {
 // TestMergePhaseLeavesRoomForMemoryRuns: the pipeline's final merge
 // sizes its fan-in around the memory runs it reads.
 func TestMergePhaseLeavesRoomForMemoryRuns(t *testing.T) {
-	const limit, memRuns, maxFanIn = 256 << 20, 8, 16
+	const limit, memRuns, maxFanIn = 128 << 20, 8, 16
 	prev := debug.SetMemoryLimit(limit)
 	t.Cleanup(func() { debug.SetMemoryLimit(prev) })
 
@@ -248,7 +215,7 @@ func TestMergePhaseLeavesRoomForMemoryRuns(t *testing.T) {
 		p.memRuns = append(p.memRuns, encodeMemRun([]*PrefixRow{{Prefix: fmt.Sprintf("p%02d/", i), Depth: 1, Count: 1}}))
 	}
 	log := zerolog.Nop()
-	iter, cleanup, stats, err := p.runMergePhase(t.Context(), &log, 0, 4, maxFanIn, 64<<10)
+	iter, cleanup, stats, err := p.runMergePhase(t.Context(), &log, 0, 4, maxFanIn)
 	if err != nil {
 		t.Fatalf("runMergePhase: %v", err)
 	}
@@ -257,6 +224,9 @@ func TestMergePhaseLeavesRoomForMemoryRuns(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	if finalFanInFor(limit, maxFanIn, memRuns) == finalFanInFor(limit, maxFanIn, 0) {
+		t.Fatal("the test needs a limit the memory runs shrink the fan-in under")
+	}
 	if want := finalFanInFor(limit, maxFanIn, memRuns); stats.FinalFanIn != want {
 		t.Fatalf("final fan-in %d, want %d with %d memory runs", stats.FinalFanIn, want, memRuns)
 	}

@@ -13,7 +13,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"math/bits"
 	"runtime"
@@ -141,8 +140,8 @@ func (b *classBuffer) keep(row *PrefixRow) {
 	b.free = b.free[n:n]
 }
 
-// A run record is the row in varints, its prefix front-coded against the
-// previous record of the same run:
+// A memory run's record is the row in varints, its prefix front-coded
+// against the previous record's:
 //
 //	shared    uvarint  bytes of the previous prefix this one starts with
 //	suffixLen uvarint
@@ -160,13 +159,6 @@ func (b *classBuffer) keep(row *PrefixRow) {
 
 // errRunRecordCorrupt means a run record cannot be decoded.
 var errRunRecordCorrupt = errors.New("corrupt run record")
-
-// encodeRunRecord appends row's record, front-coded against prev, to dst.
-func encodeRunRecord(dst []byte, prev string, row *PrefixRow) []byte {
-	shared := sharedPrefixLen(prev, row.Prefix)
-
-	return encodeRunRecordShared(dst, shared, row.Prefix[shared:], row)
-}
 
 // encodeRunRecordShared appends the record of row whose prefix is the
 // previous record's first shared bytes followed by suffix; row.Prefix
@@ -239,74 +231,6 @@ func load64(s string, i int) uint64 {
 	return binary.LittleEndian.Uint64(unsafe.Slice(unsafe.StringData(s[i:]), 8))
 }
 
-// runRecordWindow is the least of a run's stream a refill makes sure is
-// buffered: more than any record of a key S3 allows (maxKeyBytes) needs,
-// and small enough that the bytes decoded were read into the buffer
-// recently.
-const runRecordWindow = 4 << 10
-
-// runRecordDecoder reads a run's records from a buffered stream. It
-// decodes them from the read buffer in place, not byte by byte through
-// the reader, and carves the prefixes from an arena, so no row aliases
-// the buffer: reading varints a byte per call and allocating each prefix
-// were most of a sorted build's serial final merge.
-type runRecordDecoder struct {
-	in    readWindow
-	prev  string // the last prefix read
-	arena prefixArena
-}
-
-// next reads the next record into row and returns how many bytes of the
-// previous record's prefix it is coded as starting with (it may share
-// more): io.EOF when the stream ends before a record,
-// errRunRecordCorrupt when it ends inside one.
-func (d *runRecordDecoder) next(row *PrefixRow) (int, error) {
-	rec, err := decodeRunRecord(d.in.rest(), d.prev, &d.arena, row)
-	if errors.Is(err, errRunRecordShort) {
-		rec, err = d.refill(row)
-	}
-	if err != nil {
-		return 0, err
-	}
-	d.in.advance(rec.size)
-	d.prev = row.Prefix
-
-	return rec.shared, nil
-}
-
-// refill decodes the record that runs past the window into row after
-// refilling the window.
-func (d *runRecordDecoder) refill(row *PrefixRow) (decodedRecord, error) {
-	readErr := d.in.refill(runRecordWindow)
-	if len(d.in.rest()) == 0 {
-		if errors.Is(readErr, io.EOF) {
-			return decodedRecord{}, io.EOF
-		}
-
-		return decodedRecord{}, fmt.Errorf("read run record: %w", readErr)
-	}
-	rec, err := decodeRunRecord(d.in.rest(), d.prev, &d.arena, row)
-	if errors.Is(err, errRunRecordShort) && readErr == nil {
-		// Longer than what is buffered: fill the whole buffer.
-		readErr = d.in.refill(d.in.r.Size())
-		rec, err = decodeRunRecord(d.in.rest(), d.prev, &d.arena, row)
-	}
-	if !errors.Is(err, errRunRecordShort) {
-		return rec, err
-	}
-	switch {
-	case readErr == nil:
-		return decodedRecord{}, fmt.Errorf("%w: a record longer than the %d-byte read buffer", errRunRecordCorrupt, d.in.r.Size())
-	case !errors.Is(readErr, io.EOF):
-		return decodedRecord{}, fmt.Errorf("read run record: %w", readErr)
-	}
-
-	return decodedRecord{}, fmt.Errorf("%w: stream ends inside a record", errRunRecordCorrupt)
-}
-
-// errRunRecordShort means the bytes end inside the record.
-var errRunRecordShort = errors.New("run record continues past the bytes given")
-
 // decodedRecord is a decoded record's length and how many bytes of the
 // previous prefix its prefix starts with.
 type decodedRecord struct {
@@ -314,7 +238,7 @@ type decodedRecord struct {
 }
 
 // decodeRunRecord decodes the record at the start of b, front-coded
-// against prev, into row: errRunRecordShort when b ends inside it. The
+// against prev, into row: errRunRecordCorrupt when b ends inside it. The
 // prefix comes from arena.
 func decodeRunRecord(b []byte, prev string, arena *prefixArena, row *PrefixRow) (decodedRecord, error) {
 	c := recordCursor{b: b}
@@ -326,7 +250,7 @@ func decodeRunRecord(b []byte, prev string, arena *prefixArena, row *PrefixRow) 
 		return decodedRecord{}, fmt.Errorf("%w: %d shared of %d bytes, suffix %d", errRunRecordCorrupt, shared, len(prev), suffixLen)
 	}
 	if suffixLen > uint64(len(b)-c.off) {
-		return decodedRecord{}, errRunRecordShort
+		return decodedRecord{}, fmt.Errorf("%w: a suffix of %d bytes in %d", errRunRecordCorrupt, suffixLen, len(b)-c.off)
 	}
 	*row = PrefixRow{Classes: row.Classes[:0]}
 	if n := int(shared + suffixLen); n > 0 {
@@ -420,7 +344,7 @@ func (c *recordCursor) check(what string) error {
 	case c.bad:
 		return fmt.Errorf("%w: %s: bad varint", errRunRecordCorrupt, what)
 	case c.short:
-		return errRunRecordShort
+		return fmt.Errorf("%w: %s: cut short", errRunRecordCorrupt, what)
 	}
 
 	return nil

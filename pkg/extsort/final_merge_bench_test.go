@@ -116,7 +116,7 @@ func writeOverlappingRuns(b *testing.B, dir string, runs, rowsPerRun int, overla
 		}
 		extsort.SortPrefixRows(rows)
 		path := filepath.Join(dir, fmt.Sprintf("run_%04d.crun", r))
-		w, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{CompressionLevel: extsort.CompressionFastest})
+		w, err := extsort.NewCompressedRunWriter(path)
 		if err != nil {
 			b.Fatalf("writer: %v", err)
 		}
