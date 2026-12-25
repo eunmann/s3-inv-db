@@ -60,7 +60,7 @@ Locally, run the fast checks; PR Validation is the full gate.
 
 1. `make lint`, and commit any auto-fixes (the pre-commit hook does this for agent commits).
 2. `make test-unit`; `make test` when S3-facing code changed (`pkg/s3fetch`, `internal/s3disco`, `internal/loader`, `internal/seeder`).
-3. Critical-path changes: push, dispatch the timings on GitHub (Implementation, step 4) and read every row of the report, `cpu_s` included. No benchmarks on this machine.
+3. Critical-path changes: push, dispatch the timings on GitHub (Implementation, step 4) and read the list at the end of the run: each entry under "NEEDS THE USER'S YES" blocks the merge, even when the run is green. No benchmarks on this machine.
 
 PR Validation runs lint, tidy, deadcode, actionlint, build, CSS freshness, the full suite with `-race` against a local S3 server and the coverage floor, plus govulncheck when dependencies or the Go version change and a server image build when its inputs do. When a run fails, read only the failing job's log tail (`gh run view <id> --log-failed | tail -n 100`).
 

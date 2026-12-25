@@ -19,7 +19,7 @@ With `base=$(git merge-base refs/review/base-<n> refs/review/pr-<n>)`, run `.cla
 
 **Critical path.** If the PR touches the index pipeline or the query path, dependency bumps and added checks included (bench/README.md "When to run"), each of these is a `high`, blocking finding:
 
-- No timings against `main` in its **Performance** section, or timings that failed, are noisy, miss a shape the change affects, or are of older code. Check the run with `gh run view`.
+- No timings against `main` in its **Performance** section, or timings that failed, are noisy, miss a shape the change affects, or are of older code. Check the run with `gh run view`: a green run can still list slowdowns under "NEEDS THE USER'S YES".
 - A slowdown in CPU, wall time, peak memory, allocations or index size without the user's recorded yes to it. A justification by the author is not a yes.
 - "No timings needed" on a change that can alter code that runs there.
 
