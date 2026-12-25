@@ -335,7 +335,7 @@ func NewCoreStatsWriter(outDir string, plan *CoreStatsPlan, enc TierMaskEncoding
 		return nil, errors.Join(fmt.Errorf("write core stats header: %w", err), w.Abort())
 	}
 	if choice.exceptions > 0 {
-		if w.patch, err = newPatchWriter(outDir, sums); err != nil {
+		if w.patch, err = newPatchWriter(outDir, corePatchFiles, sums); err != nil {
 			return nil, errors.Join(err, w.Abort())
 		}
 	}
@@ -459,7 +459,7 @@ func (w *CoreStatsWriter) Abort() error {
 // at Open so the hot accessors are branch-free LE loads + masks.
 type CoreStatsReader struct {
 	mmap     *MmapFile
-	patch    *corePatch
+	patch    *patchReader
 	rowCount uint64
 	stride   int
 	desc     CoreStatsStride
@@ -488,7 +488,7 @@ func OpenCoreStats(indexDir string) (*CoreStatsReader, error) {
 
 		return nil, err
 	}
-	if r.patch, err = openCorePatch(indexDir, r.rowCount); err != nil {
+	if r.patch, err = openPatch(indexDir, corePatchFiles, r.rowCount); err != nil {
 		mmap.Close()
 
 		return nil, err
@@ -560,7 +560,7 @@ func (r *CoreStatsReader) field(pos uint64, fieldOff int, n uint8) uint64 {
 	return v & widthMask[n]
 }
 
-// Patched field indexes, in corePatch row order.
+// Patched field indexes, in core_patch.bin order.
 const (
 	patchCount = iota
 	patchBytes

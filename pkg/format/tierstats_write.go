@@ -15,28 +15,31 @@ import (
 
 // Tier stats store only what a prefix's core row doesn't already give.
 // The core row carries the prefix's totals and its tier mask (the tier
-// slots holding data), and every prefix's per-tier counts and bytes sum
-// to its totals. So a prefix with one tier needs nothing more, and in a
-// prefix with several, the last tier is the totals minus the others.
-// The builder picks the smaller of two layouts for the rest, from exact
-// sizes computed over the whole index:
+// slots holding data). A prefix's noncurrent versions, all classes
+// together, are in the old files (tier_old.go), so its current objects'
+// totals are known too, and the slots of each of the two groups, current
+// and noncurrent, sum to the group's totals. So a prefix with one storage
+// class needs nothing more, whatever versions it holds, and in a prefix
+// with several, the last slot of each group is its totals minus the
+// others. The builder picks the smaller of two layouts for the rest, from
+// exact sizes computed over the whole index:
 //
 //   - multi (tier_multi.bin + .rows + .off.u64): for every prefix with
-//     two or more tiers, the slots of every tier in its mask except the
-//     highest, in slot order. A bit vector marks those prefixes; its
+//     two or more classes, the slots in its mask except the highest of
+//     each group, in slot order. A bit vector marks those prefixes; its
 //     rank locates a prefix's run of slots through the offsets array.
-//   - dense (tier_dense.bin): every prefix stores slots 0..T-2 of the T
-//     present tiers, zeros included; slot T-1 is derived.
+//   - dense (tier_dense.bin): every prefix stores every slot but the last
+//     of each group, zeros included.
 //
-// An index with one present tier writes no tier files. Each stored slot
-// is a count then bytes, little-endian, at the widths the layout's
-// largest stored values need, recorded in a 2-byte descriptor.
+// An index with one class writes neither. Each stored slot is a count
+// then bytes, little-endian, at the widths the layout's largest stored
+// values need, recorded in a 2-byte descriptor.
 //
 // The core row's tier field follows from the layout (TierMaskEncoding):
 // the dense layout gives the mask itself, so the field is empty; the
-// multi layout stores the mask, or past 8 slots, where the mask takes
-// several bytes, a 1-byte code with the masks of the multi-tier prefixes in
-// tier_multi.mask.
+// multi layout stores the mask (CoreMask), or past 8 slots, where the
+// mask takes several bytes, a 1-byte code with the masks of the prefixes
+// of several classes in tier_multi.mask.
 const (
 	TierMultiFile        = "tier_multi.bin"
 	TierMultiRowsFile    = "tier_multi.rows"
@@ -54,13 +57,13 @@ const (
 	TierMaskPlain TierMaskEncoding = iota
 	// TierMaskDerived stores nothing: the dense layout's slots give it.
 	TierMaskDerived
-	// TierMaskCode stores one byte: 0 for no data, slot+1 for a prefix
-	// with one tier, tierCodeSeveral for two or more, whose mask is at
-	// the prefix's rank in tier_multi.mask.
+	// TierMaskCode stores one byte: 0 for no data, slot+1 for a mask of
+	// one slot, tierCodeSeveral for two or more, whose mask is at the
+	// prefix's rank in tier_multi.mask.
 	TierMaskCode
 )
 
-// tierCodeSeveral is the TierMaskCode value of a multi-tier prefix.
+// tierCodeSeveral is the TierMaskCode value of a prefix of several classes.
 const tierCodeSeveral = 0xFF
 
 // tierCodeMinSlots is the fewest slots that take TierMaskCode: below it
@@ -143,15 +146,18 @@ type TierStatsPlan struct {
 	// slotByTier maps a tier ID to its slot, or -1 when the tier is
 	// absent from the declared present set.
 	slotByTier [tiers.NumSlots]int
-	slots      int
-	rows       uint64
-	// For the multi layout: prefixes with two or more tiers, and the
-	// slots they store.
-	multiRows  uint64
-	multiSlots uint64
-	multiBits  slotBits
-	denseBits  slotBits
-	maxMask    uint64
+	// The present slots: slots in all, of them current ones first, of
+	// classes storage classes. classSlots is each slot's class's slots.
+	slots, current, classes int
+	classSlots              [tiers.NumSlots]uint64
+	rows                    uint64
+	// counts are the rows of several classes, the slots the multi layout
+	// stores for them and the rows with noncurrent versions.
+	counts    TierCounts
+	multiBits slotBits
+	denseBits slotBits
+	old       oldPlan
+	maxMask   uint64
 	// force overrides the size-based choice; tests only.
 	force tierLayout
 }
@@ -177,8 +183,86 @@ func NewTierStatsPlan(present []tiers.ID) (*TierStatsPlan, error) {
 	for tid := range p.slotByTier {
 		p.slotByTier[tid] = slices.Index(sorted, tiers.ID(tid))
 	}
+	for class := range tiers.NumTiers {
+		var mask uint64
+		for _, id := range []tiers.ID{class, tiers.Noncurrent(class)} {
+			if slot := p.slotByTier[id]; slot >= 0 {
+				mask |= 1 << slot
+			}
+		}
+		if mask == 0 {
+			continue
+		}
+		p.classes++
+		if p.slotByTier[class] >= 0 {
+			p.current++
+		}
+		for m := mask; m != 0; m &= m - 1 {
+			p.classSlots[bits.TrailingZeros64(m)] = mask
+		}
+	}
 
 	return p, nil
+}
+
+// hasOld reports whether the index tells noncurrent versions apart.
+func (p *TierStatsPlan) hasOld() bool { return p.current < p.slots }
+
+// several reports whether mask holds slots of two or more classes.
+func (p *TierStatsPlan) several(mask uint64) bool {
+	return mask != 0 && mask&^p.classSlots[bits.TrailingZeros64(mask)] != 0
+}
+
+// CoreMask is mask as the core row's tier field encodes it: for a prefix
+// of one class, that class's first slot, since the old files tell its
+// noncurrent versions apart.
+func (p *TierStatsPlan) CoreMask(mask uint64) uint64 {
+	if mask == 0 || p.several(mask) {
+		return mask
+	}
+	first := p.classSlots[bits.TrailingZeros64(mask)]
+
+	return first & -first
+}
+
+// derivedSlots is the highest slot of mask among the first current ones,
+// and the highest among the rest: the ones no layout stores.
+func derivedSlots(mask uint64, current int) uint64 {
+	low := mask & (1<<current - 1)
+
+	return topBit(low) | topBit(mask&^low)
+}
+
+// topBit is v's highest set bit alone, 0 for 0.
+func topBit(v uint64) uint64 {
+	if v == 0 {
+		return 0
+	}
+
+	return 1 << (bits.Len64(v) - 1)
+}
+
+// TierCounts are what places rows in the tier files: how many of the rows
+// before one hold several classes, how many slots the multi layout stores
+// for those, and how many hold noncurrent versions.
+type TierCounts struct{ Multi, Stored, Old uint64 }
+
+// Add adds the counts of o.
+func (c *TierCounts) Add(o TierCounts) {
+	c.Multi += o.Multi
+	c.Stored += o.Stored
+	c.Old += o.Old
+}
+
+// Tally adds a row with the given mask to c.
+func (p *TierStatsPlan) Tally(c *TierCounts, mask uint64) {
+	if mask>>p.current != 0 {
+		c.Old++
+	}
+	if p.several(mask) {
+		c.Multi++
+		c.Stored += uint64(bits.OnesCount64(mask &^ derivedSlots(mask, p.current)))
+	}
 }
 
 // A prefix's tier slots are its tier mask and, for each slot in the
@@ -204,6 +288,8 @@ func (p *TierStatsPlan) Add(classes []tiers.ClassStats, totalCount, totalBytes u
 			return 0, slots[:start], fmt.Errorf("%w: tier %d has more noncurrent versions than objects", errTierSumMismatch, c.Class)
 		}
 		sum.add(c.Count, c.Bytes)
+		sum.old += c.Old
+		sum.oldBytes += c.OldBytes
 		anyOld = anyOld || c.Old|c.OldBytes != 0
 		if c.Count == c.Old && c.Bytes == c.OldBytes {
 			continue
@@ -232,35 +318,43 @@ func (p *TierStatsPlan) Add(classes []tiers.ClassStats, totalCount, totalBytes u
 			errTierSumMismatch, sum.count, sum.bytes, totalCount, totalBytes)
 	}
 	p.rows++
-	if p.slots == 1 {
+	if anyOld {
+		p.old.add(sum.old, sum.oldBytes)
+	}
+	if p.classes == 1 {
+		p.Tally(&p.counts, mask)
+
 		return mask, slots, nil
 	}
-	p.maxMask = max(p.maxMask, mask)
-	vals := slots[start:]
-	// The multi layout stores every slot of a multi-tier prefix but its
-	// highest; the dense layout every slot but the present set's last,
-	// and a slot without data adds nothing to the widths.
-	if n := len(vals); n >= 4 {
-		p.multiRows++
-		p.multiSlots += uint64(n/2 - 1)
-		for k := 0; k < n-2; k += 2 {
-			p.multiBits.add(vals[k], vals[k+1])
-		}
-	}
-	dense := len(vals)
-	if mask>>(p.slots-1) != 0 {
-		dense -= 2
-	}
-	for k := 0; k < dense; k += 2 {
-		p.denseBits.add(vals[k], vals[k+1])
-	}
+	p.addStored(mask, slots[start:])
 
 	return mask, slots, nil
 }
 
+// addStored records what each layout stores of a row: a slot without
+// data adds nothing to the widths.
+func (p *TierStatsPlan) addStored(mask uint64, vals []uint64) {
+	p.Tally(&p.counts, mask)
+	p.maxMask = max(p.maxMask, p.CoreMask(mask))
+	multi := uint64(0)
+	if p.several(mask) {
+		multi = mask &^ derivedSlots(mask, p.current)
+	}
+	dense := mask &^ derivedSlots(1<<p.slots-1, p.current)
+	for k := 0; mask != 0; k, mask = k+2, mask&(mask-1) {
+		bit := mask & -mask
+		if multi&bit != 0 {
+			p.multiBits.add(vals[k], vals[k+1])
+		}
+		if dense&bit != 0 {
+			p.denseBits.add(vals[k], vals[k+1])
+		}
+	}
+}
+
 // tierSum adds up a prefix's tiers; carry is non-zero once a sum
-// overflowed.
-type tierSum struct{ count, bytes, carry uint64 }
+// overflowed. The noncurrent sums are at most the others.
+type tierSum struct{ count, bytes, old, oldBytes, carry uint64 }
 
 func (s *tierSum) add(count, bytes uint64) {
 	var cc, cb uint64
@@ -286,7 +380,7 @@ func (p *TierStatsPlan) choose() tierLayout {
 // for the layout the plan picks. Call it after the last Add.
 func (p *TierStatsPlan) MaskEncoding() TierMaskEncoding {
 	switch {
-	case p.slots <= 1:
+	case p.classes <= 1:
 		return TierMaskPlain
 	case p.choose() == tierLayoutDense:
 		return TierMaskDerived
@@ -304,21 +398,27 @@ func (p *TierStatsPlan) multiMaskSize() uint64 {
 		return p.rows * uint64(tierMaskWidth(p.maxMask))
 	}
 
-	return p.rows + uint64(HeaderSize) + p.multiRows*uint64(tierMultiMaskWidth(p.slots)) + arrayTailPad
+	return p.rows + uint64(HeaderSize) + p.counts.Multi*uint64(tierMultiMaskWidth(p.slots)) + arrayTailPad
 }
 
-// multiSize and denseSize are the exact on-disk sizes of each layout.
+// multiSize and denseSize are the exact on-disk sizes of each layout,
+// without the old files, which both have.
 func (p *TierStatsPlan) multiSize() uint64 {
-	slotsFile := uint64(tierSlotDataOff) + p.multiSlots*uint64(p.multiBits.widths().slotBytes()) + coreStatsReadTailPad
+	slotsFile := uint64(tierSlotDataOff) + p.counts.Stored*uint64(p.multiBits.widths().slotBytes()) + coreStatsReadTailPad
 	words := bitWords(p.rows)
 	rowsFile := uint64(HeaderSize) + 8*words + 8*((words+rankBlockWords-1)/rankBlockWords)
-	offsetsFile := uint64(HeaderSize) + (p.multiRows+1)*uint64(byteWidthOf(p.multiSlots)) + arrayTailPad
+	offsetsFile := uint64(HeaderSize) + (p.counts.Multi+1)*uint64(byteWidthOf(p.counts.Stored)) + arrayTailPad
 
 	return slotsFile + rowsFile + offsetsFile
 }
 
+// denseSlots is the slots a dense row stores.
+func (p *TierStatsPlan) denseSlots() int {
+	return p.slots - bits.OnesCount64(derivedSlots(1<<p.slots-1, p.current))
+}
+
 func (p *TierStatsPlan) denseSize() uint64 {
-	return uint64(tierSlotDataOff) + p.rows*uint64(p.slots-1)*uint64(p.denseBits.widths().slotBytes()) + coreStatsReadTailPad
+	return uint64(tierSlotDataOff) + p.rows*uint64(p.denseSlots())*uint64(p.denseBits.widths().slotBytes()) + coreStatsReadTailPad
 }
 
 // errTierPlanMismatch means the rows written differ from the rows the
@@ -330,43 +430,53 @@ var errTierPlanMismatch = errors.New("tier stats rows differ from their plan")
 // form: every count and width their headers hold is in the plan.
 type TierStatsWriter struct {
 	plan *TierStatsPlan
+	dir  string // tier_stats
 	rows uint64
 	// The layout's files: dense, or the multi layout's four (masks only
-	// past 8 slots). All nil with one present tier.
+	// past 8 slots). All nil with one class.
 	dense   *slotFile
 	multi   *slotFile
 	offsets *narrowArrayWriter
 	rowBits *rankedBitsWriter
 	masks   *narrowArrayWriter
 	stored  uint64
+	old     *oldWriter // nil when nothing tells noncurrent versions apart
 }
 
 // NewTierStatsWriter creates the tier files plan's layout needs in
-// outDir, recording their checksums in sums. With one present tier it
-// creates none.
+// outDir, recording their checksums in sums. With one class it creates
+// only the old files, and those only for an index that has any.
 func NewTierStatsWriter(outDir string, plan *TierStatsPlan, sums *Checksums) (*TierStatsWriter, error) {
-	w := &TierStatsWriter{plan: plan}
-	if plan.slots == 1 {
+	dir := filepath.Join(outDir, TierStatsDir)
+	w := &TierStatsWriter{plan: plan, dir: dir}
+	if plan.classes == 1 && !plan.hasOld() {
 		return w, nil
 	}
-	dir := filepath.Join(outDir, TierStatsDir)
 	if err := os.MkdirAll(dir, DirPerm); err != nil {
 		return nil, fmt.Errorf("create tier_stats dir: %w", err)
 	}
 	var err error
+	if plan.hasOld() {
+		if w.old, err = newOldWriter(dir, &plan.old, sums); err != nil {
+			return nil, err
+		}
+	}
+	if plan.classes == 1 {
+		return w, nil
+	}
 	if plan.choose() == tierLayoutDense {
 		width := plan.denseBits.widths()
-		if w.dense, err = createSlotFile(filepath.Join(dir, TierDenseFile), plan.rows, (plan.slots-1)*width.slotBytes(), width, sums); err != nil {
-			return nil, err
+		if w.dense, err = createSlotFile(filepath.Join(dir, TierDenseFile), plan.rows, plan.denseSlots()*width.slotBytes(), width, sums); err != nil {
+			return nil, errors.Join(err, w.Abort())
 		}
 
 		return w, nil
 	}
 	width := plan.multiBits.widths()
-	if w.multi, err = createSlotFile(filepath.Join(dir, TierMultiFile), plan.multiSlots, width.slotBytes(), width, sums); err != nil {
-		return nil, err
+	if w.multi, err = createSlotFile(filepath.Join(dir, TierMultiFile), plan.counts.Stored, width.slotBytes(), width, sums); err != nil {
+		return nil, errors.Join(err, w.Abort())
 	}
-	if w.offsets, err = newNarrowArrayWriter(filepath.Join(dir, TierMultiOffsetsFile), byteWidthOf(plan.multiSlots), sums); err != nil {
+	if w.offsets, err = newNarrowArrayWriter(filepath.Join(dir, TierMultiOffsetsFile), byteWidthOf(plan.counts.Stored), sums); err != nil {
 		return nil, errors.Join(err, w.Abort())
 	}
 	if w.rowBits, err = newRankedBitsWriter(filepath.Join(dir, TierMultiRowsFile), sums); err != nil {
@@ -391,6 +501,11 @@ func (w *TierStatsWriter) AddSlots(mask uint64, slots []uint64) error {
 		return fmt.Errorf("%w: mask %#x with %d values, of %d slots", errTierPlanMismatch, mask, len(slots), w.plan.slots)
 	}
 	w.rows++
+	if w.old != nil {
+		if err := w.old.add(w.plan.oldTotals(mask, slots)); err != nil {
+			return err
+		}
+	}
 	switch {
 	case w.dense != nil:
 		return w.addDense(mask, slots)
@@ -401,13 +516,32 @@ func (w *TierStatsWriter) AddSlots(mask uint64, slots []uint64) error {
 	return nil
 }
 
-// addDense writes every slot but the last, zeros for those without
-// data.
+// oldTotals sums the slots of noncurrent versions, whose values slots
+// holds last.
+//
+//nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
+func (p *TierStatsPlan) oldTotals(mask uint64, slots []uint64) (uint64, uint64) {
+	var count, bytes uint64
+	for k := 2 * bits.OnesCount64(mask&(1<<p.current-1)); k < len(slots); k += 2 {
+		count += slots[k]
+		bytes += slots[k+1]
+	}
+
+	return count, bytes
+}
+
+// addDense writes every slot but the derived ones, zeros for those
+// without data.
 func (w *TierStatsWriter) addDense(mask uint64, slots []uint64) error {
-	for slot := range w.plan.slots - 1 {
+	stored := uint64(1)<<w.plan.slots - 1
+	stored &^= derivedSlots(stored, w.plan.current)
+	for slot := range w.plan.slots {
 		var count, bytes uint64
 		if mask&(1<<slot) != 0 {
 			count, bytes, slots = slots[0], slots[1], slots[2:]
+		}
+		if stored&(1<<slot) == 0 {
+			continue
 		}
 		if err := w.dense.put(count, bytes); err != nil {
 			return err
@@ -417,9 +551,10 @@ func (w *TierStatsWriter) addDense(mask uint64, slots []uint64) error {
 	return nil
 }
 
-// addMulti writes a multi-tier prefix's slots but its highest.
+// addMulti writes the slots of a prefix of several classes but the
+// derived ones.
 func (w *TierStatsWriter) addMulti(mask uint64, slots []uint64) error {
-	multi := len(slots) >= 4
+	multi := w.plan.several(mask)
 	if err := w.rowBits.add(multi); err != nil {
 		return err
 	}
@@ -434,7 +569,11 @@ func (w *TierStatsWriter) addMulti(mask uint64, slots []uint64) error {
 			return err
 		}
 	}
-	for k := 0; k < len(slots)-2; k += 2 {
+	derived := derivedSlots(mask, w.plan.current)
+	for k := 0; mask != 0; k, mask = k+2, mask&(mask-1) {
+		if mask&-mask&derived != 0 {
+			continue
+		}
 		if err := w.multi.put(slots[k], slots[k+1]); err != nil {
 			return err
 		}
@@ -445,38 +584,44 @@ func (w *TierStatsWriter) addMulti(mask uint64, slots []uint64) error {
 }
 
 // Close finishes the files once every row the plan counted is written.
-// On an error every file it started is removed.
+// On an error it leaves no tier file.
 func (w *TierStatsWriter) Close() error {
-	if w.rows != w.plan.rows || (w.multi != nil && w.stored != w.plan.multiSlots) {
+	if w.rows != w.plan.rows || (w.multi != nil && w.stored != w.plan.counts.Stored) {
 		return errors.Join(fmt.Errorf("%w: wrote %d rows and %d slots, planned %d and %d",
-			errTierPlanMismatch, w.rows, w.stored, w.plan.rows, w.plan.multiSlots), w.Abort())
+			errTierPlanMismatch, w.rows, w.stored, w.plan.rows, w.plan.counts.Stored), w.Abort())
 	}
-	switch {
-	case w.dense != nil:
-		err := w.dense.close()
-		w.dense = nil
-
-		return err
-	case w.multi != nil:
+	if w.offsets != nil {
 		if err := w.offsets.put(w.stored); err != nil {
 			return errors.Join(err, w.Abort())
 		}
-		paths := []string{w.multi.path, w.offsets.path, w.rowBits.path}
-		if w.masks != nil {
-			paths = append(paths, w.masks.path)
-		}
-		err := errors.Join(w.multi.close(), w.offsets.close(), w.rowBits.close(), w.masks.close())
-		w.multi, w.offsets, w.rowBits, w.masks = nil, nil, nil, nil
-		if err != nil {
-			for _, path := range paths {
-				err = errors.Join(err, removeIfErr(path))
-			}
-		}
-
-		return err
+	}
+	errs := []error{w.old.close()}
+	if w.dense != nil {
+		errs = append(errs, w.dense.close())
+	}
+	if w.multi != nil {
+		errs = append(errs, w.multi.close(), w.offsets.close(), w.rowBits.close(), w.masks.close())
+	}
+	w.dense, w.multi, w.offsets, w.rowBits, w.masks, w.old = nil, nil, nil, nil, nil, nil
+	if err := errors.Join(errs...); err != nil {
+		return errors.Join(err, removeTierFiles(w.dir))
 	}
 
 	return nil
+}
+
+// removeTierFiles removes whichever tier files dir holds.
+func removeTierFiles(dir string) error {
+	names := []string{
+		TierDenseFile, TierMultiFile, TierMultiRowsFile, TierMultiOffsetsFile, TierMultiMaskFile,
+		TierOldFile, TierOldRowsFile, TierOldPatchFile, TierOldPatchRowsFile,
+	}
+	errs := make([]error, len(names))
+	for i, name := range names {
+		errs[i] = removeIfErr(filepath.Join(dir, name))
+	}
+
+	return errors.Join(errs...)
 }
 
 // Abort removes every file the writer started. Idempotent.
@@ -491,14 +636,14 @@ func (w *TierStatsWriter) Abort() error {
 	if w.rowBits != nil {
 		errs = append(errs, w.rowBits.abort())
 	}
-	errs = append(errs, w.offsets.abort(), w.masks.abort())
-	w.dense, w.multi, w.offsets, w.rowBits, w.masks = nil, nil, nil, nil, nil
+	errs = append(errs, w.offsets.abort(), w.masks.abort(), w.old.abort())
+	w.dense, w.multi, w.offsets, w.rowBits, w.masks, w.old = nil, nil, nil, nil, nil, nil
 
 	return errors.Join(errs...)
 }
 
-// slotFile writes a tier_multi.bin / tier_dense.bin: Header, slot-width
-// descriptor, slots, tail pad.
+// slotFile writes a tier_multi.bin, tier_dense.bin or tier_old.bin:
+// Header, slot-width descriptor, slots, tail pad.
 type slotFile struct {
 	path  string
 	f     *hashedFile

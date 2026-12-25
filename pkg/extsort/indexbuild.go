@@ -181,6 +181,7 @@ func (b *IndexBuilder) startTierPlan() error {
 		return fmt.Errorf("plan tier stats: %w", err)
 	}
 	b.tierPlan, b.resolvedTiers = plan, present
+	b.spool.tally = plan.Tally
 
 	return nil
 }
@@ -197,7 +198,7 @@ func (b *IndexBuilder) planRow(e *spoolEntry, slots []uint64) ([]uint64, error) 
 		return slots, fmt.Errorf("prefix segment %q at depth %d: tier stats: %w", e.name, depth, err)
 	}
 	r.tierMask, r.tiers = mask, slots[start:]
-	b.corePlan.Add(r.count, r.bytes, mask)
+	b.corePlan.Add(r.count, r.bytes, b.tierPlan.CoreMask(mask))
 	if depth > 0 {
 		// The interner copies what it keeps, so the name may alias the
 		// entry's buffer.
@@ -786,12 +787,14 @@ func (b *IndexBuilder) closeStatsWriters(depthW *format.DepthIndexWriter) error 
 // writeStatsRow writes one spooled row's stats, the next in level
 // order: its tier stats, core row and depth-index entry.
 func (b *IndexBuilder) writeStatsRow(depthW *format.DepthIndexWriter, starts []uint64, row int64, depth int, r *spoolRecord) error {
+	var mask uint64
 	if b.tierW != nil {
 		if err := b.tierW.AddSlots(r.tierMask, r.tiers); err != nil {
 			return fmt.Errorf("row %d at depth %d: write tier stats: %w", row, depth, err)
 		}
+		mask = b.tierPlan.CoreMask(r.tierMask)
 	}
-	if err := b.coreW.Add(r.count, r.bytes, starts[depth+1]+r.childLocal, r.tierMask); err != nil {
+	if err := b.coreW.Add(r.count, r.bytes, starts[depth+1]+r.childLocal, mask); err != nil {
 		return fmt.Errorf("write core stats row: %w", err)
 	}
 	if err := depthW.Add(uint32(depth), r.count, r.bytes); err != nil {

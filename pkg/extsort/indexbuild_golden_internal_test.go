@@ -18,7 +18,7 @@ import (
 
 // The index files are a pure function of the rows added: a change to how
 // the builder carries rows to its writers must not change one byte.
-// These digests were taken at format version 17; a test failing here means the change altered the
+// These digests were taken at format version 18; a test failing here means the change altered the
 // on-disk format, which takes a Version bump.
 
 // goldenVersioned are two classes and their noncurrent versions.
@@ -104,36 +104,36 @@ func TestIndexFilesMatchGolden(t *testing.T) {
 		{
 			name: "tiers=all/multi", ids: tiers.AllTierIDs(), p: 0.08,
 			files:  []string{format.TierMultiFile, format.TierMultiMaskFile, format.TierMultiOffsetsFile, format.TierMultiRowsFile},
-			digest: "73df2b76ec75acedd6cc91fd42b69fc6ef32fe59f5b706cd48abb680ff5031ed",
+			digest: "694a0e39dbbc762ee8fa21323e3a5c93415db3350ccb0d9c1d223e4ec8fb3c6b",
 		},
 		{
 			name: "tiers=all/dense", ids: tiers.AllTierIDs(), p: 0.98,
 			files:  []string{format.TierDenseFile},
-			digest: "d5a099c53d47cc157b3dc69a1137e21bb02692e3c43726b09814169cd80a8f4a",
+			digest: "0ee3391ddcb518acb13108b71cebc1a329bf8f7becf77742cd558081c6774331",
 		},
 		{
 			name: "tiers=3/multi", declared: three, ids: three, p: 0.15,
 			files:  []string{format.TierMultiFile, format.TierMultiOffsetsFile, format.TierMultiRowsFile},
-			digest: "038471c01fbeb497d7e3080622cbe34ed84ffd9755d62e544ec3df94463a5406",
+			digest: "516f3c6045b37664379069281551304eb766b6d5d27ad8fa33d29f9f508c7dd0",
 		},
 		{
 			name: "tiers=3/dense", declared: three, ids: three, p: 0.95,
 			files:  []string{format.TierDenseFile},
-			digest: "22d4308ff7da0caafc6dfda70f5da2dfbd7b8b0c45b51d70c81f3087d26f7d76",
+			digest: "9cd59f81c545b719430f5c3341f0df095925f77ac6626d7a9aa48b26a9fd5805",
 		},
 		{
 			name: "tiers=1", declared: []tiers.ID{tiers.Outposts}, ids: []tiers.ID{tiers.Outposts}, p: 0.7,
-			digest: "b0507befa9ff8e57a30d7891921ef94e62cee8b5ddb659f725b31593bc9d52ad",
+			digest: "fe35f02c78957f21e76e61f37158150c430dfbb63ab3a50c22077dc6899e3358",
 		},
 		{
 			name: "noncurrent/multi", declared: goldenVersioned, ids: goldenVersioned, p: 0.15,
-			files:  []string{format.TierMultiFile, format.TierMultiOffsetsFile, format.TierMultiRowsFile},
-			digest: "36d3e5ab2daef0f3cc7c54df743f4f88f98362041f3f1f66dc10230dacc91e68",
+			files:  []string{format.TierMultiFile, format.TierMultiOffsetsFile, format.TierMultiRowsFile, format.TierOldFile, format.TierOldRowsFile},
+			digest: "957df349fb017dbb543504a925a2fb86ee99614ebc446001586c905febe34421",
 		},
 		{
 			name: "noncurrent/dense", declared: goldenVersioned, ids: goldenVersioned, p: 0.95,
-			files:  []string{format.TierDenseFile},
-			digest: "1106228725bbc0bb36b8487ac84dc06ea9d9e061329cc8043fa9bc3422893760",
+			files:  []string{format.TierDenseFile, format.TierOldFile, format.TierOldRowsFile},
+			digest: "6f24eeec0301b8730a495c60a9cfa3d8b24a1542b2aa7dc53762da423136d431",
 		},
 	}
 	// The rows replay on one goroutine, and in chunks of 64 rows on four.

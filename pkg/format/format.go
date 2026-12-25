@@ -10,7 +10,7 @@ const (
 	// version; an index written by another version is rebuilt. 17:
 	// levels of bounds above the depth blocks, and tier slots for old
 	// versions.
-	Version uint32 = 17
+	Version uint32 = 18
 )
 
 // Header is the common header for all columnar files.

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -110,15 +111,15 @@ func checkSpoolTestDepths(t *testing.T, s *levelSpool, n int) {
 }
 
 // TestLevelSpoolMarks: every markEvery rows of a depth a mark places the
-// next record in the depth's file and counts the multi-tier rows and
-// stored tier slots before it, and the records from one mark to the
+// next record in the depth's file and holds the tally of the rows before
+// it, and the records from one mark to the
 // next, or to the file's end, read back on their own.
 func TestLevelSpoolMarks(t *testing.T) {
 	const every = 64
 	for _, n := range []int{1, 4 * every, 4*3*every + 9} {
 		s := newLevelSpool(t.TempDir())
 		t.Cleanup(func() { _ = s.close() })
-		s.markEvery = every
+		s.markEvery, s.tally = every, tallySlots
 		for i := range n {
 			e := s.next()
 			e.depth, e.rec = i%4, spoolTestRecord(i)
@@ -136,6 +137,13 @@ func TestLevelSpoolMarks(t *testing.T) {
 	}
 }
 
+// tallySlots counts a mask's slots, whatever their class.
+func tallySlots(c *format.TierCounts, mask uint64) {
+	c.Multi++
+	c.Stored += uint64(bits.OnesCount64(mask))
+	c.Old += mask >> tiers.NumTiers & 1
+}
+
 // checkDepthMarks reads a depth of s, the spool TestLevelSpoolMarks
 // filled, from each of its marks.
 func checkDepthMarks(t *testing.T, r *spoolReader, s *levelSpool, depth int, every uint64) {
@@ -147,10 +155,11 @@ func checkDepthMarks(t *testing.T, r *spoolReader, s *levelSpool, depth int, eve
 	if want := (sf.rows + every - 1) / every; uint64(len(sf.marks)) != want {
 		t.Fatalf("depth %d: %d marks for %d rows, want %d", depth, len(sf.marks), sf.rows, want)
 	}
-	var local, multi, stored uint64
+	var local uint64
+	var want format.TierCounts
 	for j, m := range sf.marks {
-		if m.multi != multi || m.stored != stored {
-			t.Fatalf("depth %d mark %d: %d multi-tier rows, %d stored slots before it; want %d, %d", depth, j, m.multi, m.stored, multi, stored)
+		if m.tiers != want {
+			t.Fatalf("depth %d mark %d: %+v before it, want %+v", depth, j, m.tiers, want)
 		}
 		end := sf.size
 		if j+1 < len(sf.marks) {
@@ -169,10 +178,7 @@ func checkDepthMarks(t *testing.T, r *spoolReader, s *levelSpool, depth int, eve
 			if diff := cmp.Diff(spoolTestRecord(depth+4*int(local)), got, spoolRecordCmp...); diff != "" {
 				t.Fatalf("depth %d row %d from mark %d (-added +read):\n%s", depth, local, j, diff)
 			}
-			if k := uint64(bits.OnesCount64(got.tierMask)); k >= 2 {
-				multi++
-				stored += k - 1
-			}
+			tallySlots(&want, got.tierMask)
 			local++
 		}
 		if err := r.close(); err != nil {
@@ -182,9 +188,8 @@ func checkDepthMarks(t *testing.T, r *spoolReader, s *levelSpool, depth int, eve
 			t.Fatalf("depth %d: read up to row %d from mark %d, want %d", depth, local, j, want)
 		}
 	}
-	if local != sf.rows || multi != sf.multi || stored != sf.stored {
-		t.Fatalf("depth %d: read %d rows, %d multi-tier, %d stored slots; counted %d, %d, %d",
-			depth, local, multi, stored, sf.rows, sf.multi, sf.stored)
+	if local != sf.rows || want != sf.tiers {
+		t.Fatalf("depth %d: read %d rows, %+v; counted %d, %+v", depth, local, want, sf.rows, sf.tiers)
 	}
 }
 

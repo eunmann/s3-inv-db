@@ -141,7 +141,7 @@ func buildTierIndex(t *testing.T, present []tiers.ID, rows []tierTestRow, force 
 	coreRows := make([]coreTestRow, len(rows))
 	for i := range rows {
 		c, b := rows[i].totals()
-		coreRows[i] = coreTestRow{count: c, bytes: b, child: uint64(len(rows)), mask: masks[i]}
+		coreRows[i] = coreTestRow{count: c, bytes: b, child: uint64(len(rows)), mask: plan.CoreMask(masks[i])}
 	}
 	writeCoreFiles(t, dir, coreRows, plan.MaskEncoding())
 	data, err := tiers.EncodeManifest(present, false)
@@ -183,6 +183,46 @@ func randomTierRows(r *rand.Rand, present []tiers.ID, n int, p float64, countBit
 	}
 
 	return rows
+}
+
+// widenOld gives a few rows noncurrent versions too wide for the slot
+// widths the others take: counts, bytes and both, the largest values
+// included.
+func widenOld(rows []tierTestRow) []tierTestRow {
+	old := tiers.Noncurrent(tiers.Standard)
+	rows[0].counts[old], rows[0].bytes[old] = 1<<40, 1<<60
+	rows[len(rows)/2].counts[old], rows[len(rows)/2].bytes[old] = 1<<33, 0
+	rows[len(rows)-1].counts[old], rows[len(rows)-1].bytes[old] = 1, 1<<63
+
+	return rows
+}
+
+// TestTierOldPatch: a few noncurrent totals too wide for the rest go to
+// the patch files, and every row still reads back exact, the values that
+// equal the patched fields' sentinels included.
+func TestTierOldPatch(t *testing.T) {
+	for _, present := range [][]tiers.ID{{tiers.Standard, tiers.Noncurrent(tiers.Standard)}, versionedTiers, allTierSlots()} {
+		for _, force := range []tierLayout{tierLayoutDense, tierLayoutMulti} {
+			rows := widenOld(randomTierRows(rand.New(rand.NewPCG(4, uint64(len(present)))), present, 3000, 0.4, 7, 7))
+			old := tiers.Noncurrent(tiers.Standard)
+			rows[1].counts[old], rows[1].bytes[old] = 1<<8-1, 1
+			rows[2].counts[old], rows[2].bytes[old] = 1, 1<<8-1
+			cr, tr := buildTierIndex(t, present, rows, force)
+			if tr.old.patch == nil {
+				t.Fatalf("%d slots: no patch files in %s", len(present), filepath.Dir(cr.mmap.path))
+			}
+			checkBreakdowns(t, present, rows, tr)
+		}
+	}
+}
+
+// TestTierStatsOnlyNoncurrent: an index holding nothing but one class's
+// noncurrent versions still tells them apart.
+func TestTierStatsOnlyNoncurrent(t *testing.T) {
+	present := []tiers.ID{tiers.Noncurrent(tiers.GlacierIR)}
+	rows := randomTierRows(rand.New(rand.NewPCG(8, 8)), present, 300, 0.7, 8, 20)
+	_, tr := buildTierIndex(t, present, rows, tierLayoutAuto)
+	checkBreakdowns(t, present, rows, tr)
 }
 
 func checkBreakdowns(t *testing.T, present []tiers.ID, rows []tierTestRow, tr *TierStatsReader) {
@@ -523,7 +563,7 @@ func TestTierStatsMaskMatchesData(t *testing.T) {
 // TestTierStatsCloseFailureLeavesNothing: a failed Close removes every
 // file the writer started.
 func TestTierStatsCloseFailureLeavesNothing(t *testing.T) {
-	present := []tiers.ID{tiers.Standard, tiers.GlacierIR}
+	present := versionedTiers
 	rows := make([]tierTestRow, 1)
 	rows[0].counts[tiers.Standard], rows[0].bytes[tiers.Standard] = 1, 1
 	for _, force := range []tierLayout{tierLayoutDense, tierLayoutMulti} {
@@ -555,7 +595,7 @@ func TestTierStatsCloseFailureLeavesNothing(t *testing.T) {
 // planned (more, fewer, or wider) fail the writer, which leaves no
 // file behind.
 func TestTierStatsWriterRejectsRowsOffPlan(t *testing.T) {
-	present := []tiers.ID{tiers.Standard, tiers.GlacierIR, tiers.DeepArchive}
+	present := versionedTiers
 	rows := randomTierRows(rand.New(rand.NewPCG(5, 6)), present, 200, 0.5, 8, 20)
 	wide := slices.Clone(rows)
 	wide[100].counts[tiers.Standard], wide[100].counts[tiers.GlacierIR] = 1<<40, 1<<40
@@ -567,6 +607,7 @@ func TestTierStatsWriterRejectsRowsOffPlan(t *testing.T) {
 			{"fewer", rows[:len(rows)-1]},
 			{"more", append(slices.Clone(rows), rows[0])},
 			{"wider", wide},
+			{"wider noncurrent", widenOld(slices.Clone(rows))},
 		} {
 			dir := t.TempDir()
 			w, err := NewTierStatsWriter(dir, planTierRows(t, present, rows, force, nil), nil)

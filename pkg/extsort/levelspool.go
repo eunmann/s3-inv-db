@@ -39,9 +39,9 @@ import (
 // building phase's critical path.
 //
 // Every markEvery rows of a depth the write stage marks where the next
-// record starts and how many multi-tier rows and stored tier slots came
-// before it, so the replay can decode and write the rows from one mark
-// to the next on their own (levelChunks).
+// record starts and what the rows before it take of the tier files, so
+// the replay can decode and write the rows from one mark to the next on
+// their own (levelChunks).
 type levelSpool struct {
 	err error // the stages' first error; read once they have stopped
 	dir string
@@ -54,6 +54,9 @@ type levelSpool struct {
 	// to slots, the batch's buffer, and returns it; its error fails the
 	// spool as a write error does.
 	plan func(e *spoolEntry, slots []uint64) ([]uint64, error)
+	// tally, when set, counts a row with the given tier mask as
+	// format.TierStatsPlan.Tally does.
+	tally func(c *format.TierCounts, mask uint64)
 	// keys, when set, sees each entry once plan has, while the write
 	// stage may be reading it, every entry once in Add order. It must not
 	// write the entry; its error fails the spool as a write error does.
@@ -255,22 +258,21 @@ type spoolFile struct {
 	bw   *bufio.Writer
 	// marks holds a mark every markEvery rows, from the first.
 	marks []spoolMark
-	// The rows and bytes written, and the multi-tier rows and stored
-	// tier slots among those rows.
-	rows, size, multi, stored uint64
+	// The rows and bytes written, and those rows' tier counts.
+	rows, size uint64
+	tiers      format.TierCounts
 }
 
 // spoolMark is where a row whose index within its depth is a multiple
-// of markEvery starts in its depth's file, and the multi-tier rows (two
-// or more tiers) and stored tier slots (each such row's tiers but one)
-// of the depth before it: what places the multi tier layout's rows from
-// the mark on.
+// of markEvery starts in its depth's file, and the tier counts of the
+// depth's rows before it: what places the tier rows from the mark on.
 type spoolMark struct {
-	off, multi, stored uint64
+	off   uint64
+	tiers format.TierCounts
 }
 
-// spoolMarkRows is the rows between marks: 24 B of marks per 16Ki rows,
-// about 1.5 MiB at a billion prefixes, and runs short enough that the
+// spoolMarkRows is the rows between marks: 32 B of marks per 16Ki rows,
+// about 2 MiB at a billion prefixes, and runs short enough that the
 // replay's last ones leave its workers idle a few milliseconds at most.
 const spoolMarkRows = 1 << 14
 
@@ -353,7 +355,7 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 	}
 	s.rec = buf
 	if sf.rows%s.markEvery == 0 {
-		sf.marks = append(sf.marks, spoolMark{off: sf.size, multi: sf.multi, stored: sf.stored})
+		sf.marks = append(sf.marks, spoolMark{off: sf.size, tiers: sf.tiers})
 	}
 	head := binary.AppendUvarint(sf.bw.AvailableBuffer(), uint64(len(buf)))
 	if _, err := sf.bw.Write(head); err != nil {
@@ -364,9 +366,8 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 	}
 	sf.rows++
 	sf.size += uint64(len(head) + len(buf))
-	if n := uint64(bits.OnesCount64(r.tierMask)); n >= 2 {
-		sf.multi++
-		sf.stored += n - 1
+	if s.tally != nil {
+		s.tally(&sf.tiers, r.tierMask)
 	}
 
 	return nil

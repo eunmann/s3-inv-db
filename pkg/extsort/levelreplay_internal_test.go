@@ -162,7 +162,7 @@ func TestParallelReplayFailureLeavesNothing(t *testing.T) {
 			}
 		}, context.Background, errSpoolTruncated.Error()},
 		{"marks disagree", func(_ *testing.T, b *IndexBuilder) {
-			b.spool.depths[2].marks[2].multi++
+			b.spool.depths[2].marks[2].tiers.Multi++
 		}, context.Background, "tier"},
 		{"rows past the marks", func(_ *testing.T, b *IndexBuilder) {
 			b.spool.depths[2].rows--
