@@ -289,7 +289,11 @@ func (r *TierStatsReader) appendClasses(dst []TierBreakdown, mask uint64, counts
 	if dst == nil {
 		n := len(r.classes)
 		if nonZeroOnly {
-			n = min(n, bits.OnesCount64(mask))
+			var held uint64
+			for m := mask; m != 0; m &= m - 1 {
+				held |= 1 << r.classOf[bits.TrailingZeros64(m)]
+			}
+			n = bits.OnesCount64(held)
 		}
 		dst = make([]TierBreakdown, 0, n)
 	}
