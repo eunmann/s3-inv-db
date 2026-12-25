@@ -326,6 +326,9 @@ func (s *Scheduler) run(ctx context.Context, cancel context.CancelCauseFunc, job
 		defer s.releaseSlot()
 	case <-ctx.Done():
 		s.abandonStart(start)
+	}
+	// Both may have been ready, and select then picks either.
+	if ctx.Err() != nil {
 		job.State = StateCancelled
 		if errors.Is(context.Cause(ctx), ErrShutdown) {
 			job.State, job.Error = StateAborted, shutdownAbortMsg
