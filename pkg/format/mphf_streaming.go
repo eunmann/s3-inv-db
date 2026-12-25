@@ -15,7 +15,7 @@ import (
 // StreamingMPHFBuilder builds the minimal perfect hash function that
 // maps each prefix to its position, with memory bounded whatever the
 // prefix count. Add keeps no prefix: it appends the prefix's key hash,
-// fingerprint and position key, 24 bytes, to one of spillBuckets spill
+// fingerprint and position key, 21 bytes, to one of spillBuckets spill
 // files in tempDir chosen by the hash's top byte, and counts the hash's
 // top maxPartBits bits. Start then splits the keys into partitions by
 // their hashes' top bits and builds each on its own, from its spill
@@ -77,10 +77,12 @@ func (b *StreamingMPHFBuilder) SetMemoryBudget(bytes int64) {
 // Position keys: a prefix's position is the first position of its
 // depth plus its index within the depth, so a builder that knows only
 // the index when it adds a prefix passes both, and Start the depths'
-// first positions.
+// first positions. The key takes posKeyBits: 137 billion prefixes a
+// depth, at twice the depths a key of S3's has.
 const (
-	posLocalBits = 52
-	posMaxDepth  = 1<<(64-posLocalBits) - 1
+	posKeyBits   = 48
+	posLocalBits = 37
+	posMaxDepth  = 1<<(posKeyBits-posLocalBits) - 1
 	posLocalMask = 1<<posLocalBits - 1
 )
 
@@ -128,6 +130,9 @@ func (b *StreamingMPHFBuilder) KeyHashes(prefix string) (uint64, uint64) {
 func (b *StreamingMPHFBuilder) AddKey(keyHash, fingerprint, posKey uint64) error {
 	if b.started {
 		return ErrMPHFAlreadyBuilt
+	}
+	if posKey>>posKeyBits != 0 {
+		return fmt.Errorf("%w: key %#x", ErrMPHFPosition, posKey)
 	}
 	if err := b.spill.add(b.tempDir, keyHash, fingerprint, posKey); err != nil {
 		return err
@@ -189,11 +194,14 @@ func (b *StreamingMPHFBuilder) Close() error {
 }
 
 // Spill files: one per value of a key hash's top byte, each record the
-// key hash, fingerprint and position key, little-endian.
+// hash's other bytes, the fingerprint and the position key's posKeyBits,
+// little-endian.
 const (
 	spillBits        = 8
 	spillBuckets     = 1 << spillBits
-	spillRecordBytes = 24
+	spillHashBytes   = 7
+	spillPosAt       = spillHashBytes + 8 - 2 // a word ending in the position
+	spillRecordBytes = spillPosAt + 8
 	// SpillBufBytes buffers each spill file's writes: one 4 MiB slab
 	// across the buckets from the first key until the build.
 	spillBufBytes = 16 << 10
@@ -316,9 +324,12 @@ func (s *mphfSpill) add(tempDir string, keyHash, fingerprint, posKey uint64) err
 	if s.err = sf.room(func() string { return spillPath(s.dir, bucket) }); s.err != nil {
 		return s.err
 	}
-	sf.buf = binary.LittleEndian.AppendUint64(sf.buf, keyHash)
-	sf.buf = binary.LittleEndian.AppendUint64(sf.buf, fingerprint)
-	sf.buf = binary.LittleEndian.AppendUint64(sf.buf, posKey)
+	at := len(sf.buf)
+	sf.buf = sf.buf[:at+spillRecordBytes]
+	rec := sf.buf[at:]
+	binary.LittleEndian.PutUint64(rec, keyHash)
+	binary.LittleEndian.PutUint64(rec[spillHashBytes:], fingerprint)
+	binary.LittleEndian.PutUint64(rec[spillPosAt:], fingerprint>>posKeyBits|posKey<<(64-posKeyBits))
 	s.hist[keyHash>>(64-maxPartBits)]++
 
 	return nil

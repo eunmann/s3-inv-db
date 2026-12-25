@@ -207,6 +207,10 @@ func TestPositionKeyRange(t *testing.T) {
 		if err != nil && !errors.Is(err, ErrMPHFPosition) {
 			t.Errorf("PositionKey(%d, %d) = %v, want ErrMPHFPosition", c.depth, c.local, err)
 		}
+		b := NewStreamingMPHFBuilder(t.TempDir())
+		if err := errors.Join(b.AddKey(0, 0, key), b.Close()); c.ok && err != nil {
+			t.Errorf("AddKey with PositionKey(%d, %d) = %v", c.depth, c.local, err)
+		}
 		if c.ok && (key>>posLocalBits != uint64(c.depth) || key&posLocalMask != c.local) {
 			t.Errorf("PositionKey(%d, %d) = %#x", c.depth, c.local, key)
 		}
@@ -586,6 +590,16 @@ func TestChoosePartBits(t *testing.T) {
 	}
 }
 
+// TestAddKeyRefusesWidePosition: a position key past the bits a spill
+// record holds is refused, never cut to another position.
+func TestAddKeyRefusesWidePosition(t *testing.T) {
+	b := NewStreamingMPHFBuilder(t.TempDir())
+	defer b.Close()
+	if err := b.AddKey(1, 2, 1<<posKeyBits); !errors.Is(err, ErrMPHFPosition) {
+		t.Fatalf("AddKey = %v, want ErrMPHFPosition", err)
+	}
+}
+
 // TestMPHFBuildAllocsIndependentOfKeys: Add and the build allocate per
 // spill file, partition and worker, never per key: once every bucket
 // has a spill file, eight times the keys over the same partitions and
@@ -613,7 +627,7 @@ func TestMPHFBuildAllocsIndependentOfKeys(t *testing.T) {
 				files++
 			}
 		}
-		if wantFiles >= 0 && files != wantFiles {
+		if files != wantFiles {
 			t.Fatalf("%d keys made %d spill files, want %d", n, files, wantFiles)
 		}
 		h, err := b.Start(context.Background(), dir, nil, workers, nil)
@@ -634,11 +648,11 @@ func TestMPHFBuildAllocsIndependentOfKeys(t *testing.T) {
 	if got := allocs(100_000, 0); got > limit/4 {
 		t.Errorf("%d allocations at 100K keys, without spill files, want at most %d", got, limit/4)
 	}
-	small, large := allocs(200_000, -1), allocs(1_600_000, spillBuckets)
+	small, large := allocs(250_000, spillBuckets), allocs(1_600_000, spillBuckets)
 	if small > limit || large > limit {
-		t.Errorf("%d allocations at 200K keys and %d at 1.6M, want at most %d", small, large, limit)
+		t.Errorf("%d allocations at 250K keys and %d at 1.6M, want at most %d", small, large, limit)
 	}
 	if large > small+small/4 {
-		t.Errorf("allocations grow with the keys: %d at 200K, %d at 1.6M", small, large)
+		t.Errorf("allocations grow with the keys: %d at 250K, %d at 1.6M", small, large)
 	}
 }

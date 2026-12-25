@@ -55,7 +55,7 @@ const (
 	// bucket.
 	maxSplitters = 4
 	// SpillReadBytes is a worker's read buffer: whole records.
-	spillReadBytes = spillRecordBytes * 683
+	spillReadBytes = spillRecordBytes * 780
 )
 
 // ErrMPHFAborted is the error of a build that Abort ended.
@@ -507,25 +507,29 @@ func (h *MPHFBuild) readPart(p int, s *partScratch, read []byte) error {
 		s.work, s.marks = make([]uint64, size), make([]uint64, 2*levelWords(int(size)))
 	}
 	s.hashes, s.fps, s.pos = s.hashes[:0], s.fps[:0], s.pos[:0]
+	var top uint64 // the byte every key hash of the file starts with
 	decode := func(recs []byte) error {
-		for r := 0; r < len(recs); r += spillRecordBytes {
-			pos, err := h.position(binary.LittleEndian.Uint64(recs[r+16:]))
+		for ; len(recs) >= spillRecordBytes; recs = recs[spillRecordBytes:] {
+			pos, err := h.position(binary.LittleEndian.Uint64(recs[spillPosAt:]) >> (64 - posKeyBits))
 			if err != nil {
 				return err
 			}
-			s.hashes = append(s.hashes, binary.LittleEndian.Uint64(recs[r:]))
-			s.fps = append(s.fps, binary.LittleEndian.Uint64(recs[r+8:]))
+			s.hashes = append(s.hashes, binary.LittleEndian.Uint64(recs)&(1<<(64-spillBits)-1)|top)
+			s.fps = append(s.fps, binary.LittleEndian.Uint64(recs[spillHashBytes:]))
 			s.pos = append(s.pos, pos)
 		}
 
 		return nil
 	}
 	if h.plan.bits > spillBits {
+		top = uint64(p>>(h.plan.bits-spillBits)) << (64 - spillBits)
+
 		return readSpill(&spillFile{path: partPath(h.b.spill.dir, p), crc: h.partCRCs[p]}, n, read, decode)
 	}
 	per := 1 << (spillBits - h.plan.bits)
 	for b := p * per; b < (p+1)*per; b++ {
 		if h.plan.buckets[b] > 0 {
+			top = uint64(b) << (64 - spillBits)
 			if err := readSpill(&h.b.spill.files[b], h.plan.buckets[b], read, decode); err != nil {
 				return err
 			}
@@ -714,12 +718,11 @@ func (h *MPHFBuild) splitBucket(b int, subs []spillFile, read []byte) error {
 		return nil
 	}
 	dir := h.b.spill.dir
-	shift := 64 - h.plan.bits
+	shift := 64 - (h.plan.bits - spillBits) // leaves the hash's bits after its top byte
 	first := b * len(subs)
 	err := readSpill(&h.b.spill.files[b], h.plan.buckets[b], read, func(recs []byte) error {
 		for r := 0; r < len(recs); r += spillRecordBytes {
-			// Within the bucket, though a damaged record's hash may not be.
-			i := int(binary.LittleEndian.Uint64(recs[r:])>>shift) % len(subs)
+			i := int(binary.LittleEndian.Uint64(recs[r:]) << spillBits >> shift)
 			sf, p := &subs[i], first+i
 			if err := sf.room(func() string { return partPath(dir, p) }); err != nil {
 				return err
