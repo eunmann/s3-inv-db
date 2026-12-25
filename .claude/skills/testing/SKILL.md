@@ -48,6 +48,10 @@ The authoritative source is `.golangci.yml`. Notable rules:
 - `make test` / `make test-race` — the full suite including `integration`-tagged S3 tests, in Docker against a local S3 server.
 - `make cover-check` — unit coverage must stay at or above `COVER_MIN` (a ratchet).
 
+## Timings
+
+Tests prove a critical-path change (index pipeline or query path) correct, not fast. It also needs timings against `main` showing no slowdown before it merges, and a suite entry for every shape it affects: bench/README.md "When to run". They run on GitHub (`gh workflow run bench-scale.yml`), never on the user's desktop; don't run `make bench-*` here.
+
 ## S3 integration tests
 
 - Tests that talk to S3 live in `*_s3_test.go` files with `//go:build integration` and use `internal/s3test` (`RawClient`, `FetchClient`, `Bucket`). `s3test` refuses to run unless `AWS_ENDPOINT_URL_S3` points at a non-AWS host, so a test can never touch a real account.

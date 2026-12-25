@@ -23,6 +23,9 @@ const FINDINGS = {
   required: ['findings'],
 }
 const checkout = A.checkout || 'the main checkout'
+// Critical-path timings (bench/README.md "When to run"): a run and its result,
+// a dispatched run, or why none is needed.
+const timings = A.timings || 'none'
 // The custom agents load when a session starts; in a session that added or
 // changed them, pass inlineAgents: true to run general-purpose agents that
 // read the same definitions from the checkout.
@@ -35,7 +38,7 @@ const fixer = role('review-fixer')
 phase('Find')
 const found = await parallel(A.groups.map(g => () =>
   agent(
-    `${finder.preamble}Mode: ${A.mode}. Range: ${A.range}. Checkout: ${checkout} (run git and read files there). Group ${g.name}, paths: ${g.paths.join(' ')}.`,
+    `${finder.preamble}Mode: ${A.mode}. Range: ${A.range}. Checkout: ${checkout} (run git and read files there). Group ${g.name}, paths: ${g.paths.join(' ')}. Critical-path timings: ${timings}.`,
     { agentType: finder.agentType, label: `R${A.round} · ${g.name} · find`, phase: 'Find', schema: FINDINGS })
     .then(r => ({ g, findings: r ? r.findings : null }), () => ({ g, findings: null }))))
 // A finder that failed reviewed nothing; report it so the coordinator never

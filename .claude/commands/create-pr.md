@@ -1,6 +1,6 @@
 ---
 description: Push branch, create a pull request, and optionally request a Copilot review. Use when your work is committed and ready for PR.
-allowed-tools: Bash(git push:*), Bash(gh pr create:*), Bash(gh pr edit:*), Bash(.claude/scripts/wait-copilot-review.sh:*), Bash(git log:*), Bash(git diff:*), Bash(git branch:*), Bash(git merge-base:*), Bash(gh pr list:*), Bash(gh pr view:*), Bash(git status:*), Bash(git add:*), Bash(git commit:*)
+allowed-tools: Bash(git push:*), Bash(gh pr create:*), Bash(gh pr edit:*), Bash(gh workflow run:*), Bash(gh run list:*), Bash(gh run view:*), Bash(gh run download:*), Bash(.claude/scripts/wait-copilot-review.sh:*), Bash(git log:*), Bash(git diff:*), Bash(git branch:*), Bash(git merge-base:*), Bash(gh pr list:*), Bash(gh pr view:*), Bash(git status:*), Bash(git add:*), Bash(git commit:*)
 ---
 
 # Create Pull Request
@@ -24,7 +24,8 @@ Before creating anything, validate:
 3. **Uncommitted changes.** If there are staged or unstaged changes, commit them first:
    - Review the diff to write the commit message in the `workflow` skill's Commit Messages format.
    - Stage and commit all relevant changes (exclude secrets, .env files).
-4. **Has commits ahead of main.** If `git log main..HEAD` is empty after handling uncommitted changes, stop and tell the user there is nothing to PR.
+4. **Critical path timed.** If the branch touches the index pipeline or the query path, dependencies included (bench/README.md "When to run"), it needs GitHub timings against `main`. If they are missing, open the PR as a draft (`--draft`) with "Timings pending" under Performance, and dispatch them after the push: `gh workflow run bench-scale.yml --ref <branch> -f suite=ingest|query -f base=main`. If they show a slowdown the user has not accepted, ask them now, as its own question with the numbers, what it buys and the alternative. No answer means no merge.
+5. **Has commits ahead of main.** If `git log main..HEAD` is empty after handling uncommitted changes, stop and tell the user there is nothing to PR.
 
 If a hard check fails (on main, existing PR, no commits), report the problem clearly and stop. Do not create a PR.
 
@@ -34,7 +35,7 @@ If all preflight checks pass, execute all tool calls in a single message. After 
 
 1. **Push** the branch: `git push -u origin $(git branch --show-current)`.
 
-2. **Create the PR** using `gh pr create`. Analyze all commits since main (not just the latest) to write the title and body. The title uses the commit header format (`type(scope): summary`), because the squash merge makes it the commit on `main`. The body states what changed and why — neutral and factual, no commentary on effort or size. It always has a **Performance** section: when the branch ran `make bench-ingest` / `make bench-query`, the expected change per suite entry (before → after time, memory and allocations per op, plus peak heap / disk for the pipeline, with benchstat significance); otherwise one line saying no benchmark was needed and why. Put each closed issue on its own `Closes #N` line — GitHub closes only the first issue of a comma-separated `Closes #a, #b` list:
+2. **Create the PR** using `gh pr create`. Analyze all commits since main (not just the latest) to write the title and body. The title uses the commit header format (`type(scope): summary`), because the squash merge makes it the commit on `main`. The body states what changed and why — neutral and factual, no commentary on effort or size. It always has a **Performance** section: for a critical-path change, the timing run and before → after per suite entry (CPU, wall time, peak memory, allocations, index size, with benchstat significance), and any slowdown the user accepted, with their answer; otherwise one line on why the change cannot alter code that runs there. Reporting a slowdown is not asking about it. Put each closed issue on its own `Closes #N` line — GitHub closes only the first issue of a comma-separated `Closes #a, #b` list:
 
 ```
 gh pr create --title "<type(scope): summary, under 70 chars>" --body "$(cat <<'EOF'
@@ -45,7 +46,8 @@ Closes #<issue>
 Closes #<another issue>
 
 ## Performance
-- <suite entry>: <before> → <after> (<metric>, p=<p>), or "No benchmark needed: <reason>."
+- <run URL>; <suite entry>: <before> → <after> (<metric>, p=<p>), or "No timings needed: <why it cannot alter critical-path code>."
+- Accepted tradeoff: <slowdown, what it buys, the user's answer> (only if there is one)
 
 ## Test Plan
 - [ ] <how to verify the changes>

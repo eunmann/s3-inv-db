@@ -25,7 +25,11 @@ Before branching, challenge whether this is the right scope: what is independent
 1. **Read first.** Read the related features, consumers, and call paths the change touches. For non-trivial work, apply the `repo-research` skill.
 2. **Implement directly.** Write code and its tests together. Use the `tdd` skill for bug fixes, where the failing test proves the bug.
 3. **Refactor where warranted**, in its own commit.
-4. **Performance.** Only ingestion changes (`make bench-ingest BASE=main`) and index data-structure / query changes (`make bench-query BASE=main`) are benchmarked, with only that area's suite — see bench/README.md "When to run". Nothing else is benchmarked: it takes a long time. Report the result in the PR's **Performance** section; a regression needs an explicit justification.
+4. **Performance: never merge a critical-path change (the entire index pipeline and the entire query path) without timings that show it is no slower.** Loading S3 Inventories quickly and querying them fast is what the project is for.
+   - Time it on GitHub against `main`, for every shape it affects: `gh workflow run bench-scale.yml --ref <branch> -f suite=ingest|query -f base=main`. Never time on the user's desktop.
+   - A slowdown is a tradeoff only the user can accept: ask them directly, as its own question, with the before and after numbers, what it buys and the alternative. No answer means no merge.
+   - Added checks in per-row, per-prefix or per-query code and bumps of dependencies that run there are timed too. Skip only what cannot alter code that runs there, and say why. When unsure, time it.
+   - Packages, shapes and the full rule: bench/README.md "When to run".
 
 ### Atomic Commits
 
@@ -56,7 +60,7 @@ Locally, run the fast checks; PR Validation is the full gate.
 
 1. `make lint`, and commit any auto-fixes (the pre-commit hook does this for agent commits).
 2. `make test-unit`; `make test` when S3-facing code changed (`pkg/s3fetch`, `internal/s3disco`, `internal/loader`, `internal/seeder`).
-3. `make bench-ingest` or `make bench-query` (`BASE=main`) only if the branch changed ingestion or data-structure / query code.
+3. Critical-path changes: push, dispatch the timings on GitHub (Implementation, step 4) and read every row of the report, `cpu_s` included. No benchmarks on this machine.
 
 PR Validation runs lint, tidy, deadcode, actionlint, build, CSS freshness, the full suite with `-race` against a local S3 server and the coverage floor, plus govulncheck when dependencies or the Go version change and a server image build when its inputs do. When a run fails, read only the failing job's log tail (`gh run view <id> --log-failed | tail -n 100`).
 
@@ -67,12 +71,13 @@ Run `/review-loop`: one full review of the branch, then checks of its own fixes,
 ## Finishing Up
 
 1. Summarize what changed and why — no commentary on effort or scale.
-2. Open the PR (`/create-pr`). Its description includes a **Performance** section with the measured before → after numbers for every benchmarked change, so reviewers know what to expect.
+2. Open the PR (`/create-pr`). Its **Performance** section has the timing run and its before → after numbers, plus any slowdown the user accepted; or one line saying why no timings were needed.
 3. **Before merging**, in this order:
    1. `/review-loop` has finished on the branch.
    2. Every open review thread is addressed with `/address-pr-comments`.
    3. PR Validation is green on the final head (its `Gate` job is the required check). Update the branch after another PR lands.
-   4. Merge with `gh pr merge --squash --delete-branch`. Never push directly to `main`.
+   4. A critical-path change has timings of the final code, and the user has said yes to every slowdown in them. Otherwise don't merge.
+   5. Merge with `gh pr merge --squash --delete-branch`. Never push directly to `main`.
 4. After merge: `git checkout main && git pull`, delete the local branch (`git branch -D feature/<short-name>`; squash merges aren't ancestors, so `-d` refuses), and remove any worktree.
 
 ## Working Multiple Branches at Once
@@ -80,4 +85,4 @@ Run `/review-loop`: one full review of the branch, then checks of its own fixes,
 - Give every branch its own git worktree (`git worktree add ../wt-<short-name> -b feature/<short-name> main`) and do all edits, builds and tests for that branch inside it.
 - Put changes that touch the same files on one branch (or a stack); disjoint changes can proceed in parallel worktrees.
 - Run lint in a worktree as `GOLANGCI_LINT_CACHE=$PWD/.golangci-cache make lint` and remove the cache directory afterwards, so the shared cache never holds another checkout's paths.
-- Run one heavy phase at a time (`make test`, a benchmark run, a review fan-out): benchmarks in particular need a quiet machine.
+- Run one heavy phase at a time (`make test`, a review fan-out). Timings run on GitHub, any number at once.
