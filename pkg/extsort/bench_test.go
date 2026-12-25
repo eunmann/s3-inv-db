@@ -76,8 +76,11 @@ func benchmarkExtsortEndToEnd(b *testing.B, numObjects int) {
 		phase1Duration := time.Since(phase1Start)
 
 		phase2Start := time.Now()
-		runPath := filepath.Join(runDir, "run_0000.run")
-		writer, err := extsort.NewRunWriter(runPath, 4*1024*1024)
+		runPath := filepath.Join(runDir, "run_0000.crun")
+		writer, err := extsort.NewCompressedRunWriter(runPath, extsort.CompressedRunWriterOptions{
+			BufferSize:       4 * 1024 * 1024,
+			CompressionLevel: extsort.CompressionFastest,
+		})
 		if err != nil {
 			b.Fatalf("create run file: %v", err)
 		}
@@ -179,10 +182,12 @@ func BenchmarkParallelMerge(b *testing.B) {
 			}
 			extsort.SortPrefixRows(rows)
 
-			path := filepath.Join(dir, fmt.Sprintf("run_%02d.run", i))
-			writer, err := extsort.NewRunWriter(path, 0)
+			path := filepath.Join(dir, fmt.Sprintf("run_%02d.crun", i))
+			writer, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{
+				CompressionLevel: extsort.CompressionFastest,
+			})
 			if err != nil {
-				b.Fatalf("new writer: %v", err)
+				b.Fatalf("new compressed writer: %v", err)
 			}
 			if err := writer.WriteAll(rows); err != nil {
 				b.Fatalf("write all: %v", err)

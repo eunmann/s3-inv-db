@@ -48,18 +48,19 @@ func runEquivalenceTest(t *testing.T, runCount, rowsPerRun, maxFanIn, finalFanIn
 		for j := range rowsPerRun {
 			prefixes[j] = fmt.Sprintf("p/%06d/", j*(i%3+1)+i%5)
 		}
-		paths[i] = createTestRunFile(t, dir, fmt.Sprintf("input_%04d.run", i), prefixes, i*rowsPerRun)
+		paths[i] = createTestRunFile(t, dir, fmt.Sprintf("input_%04d.crun", i), prefixes, i*rowsPerRun)
 	}
 
 	// The merger deletes its inputs, so the serial merge reads them first.
 	serialOut := drainSerial(t, paths)
 
 	merger := NewParallelMerger(ParallelMergeConfig{
-		NumWorkers: 4,
-		MaxFanIn:   maxFanIn,
-		FinalFanIn: finalFanIn,
-		BufferSize: 64 * 1024,
-		TempDir:    t.TempDir(),
+		NumWorkers:       4,
+		MaxFanIn:         maxFanIn,
+		FinalFanIn:       finalFanIn,
+		BufferSize:       64 * 1024,
+		TempDir:          t.TempDir(),
+		CompressionLevel: CompressionFastest,
 	})
 	parallelOut := mergeAllRows(t, merger, paths)
 
@@ -78,11 +79,11 @@ func runEquivalenceTest(t *testing.T, runCount, rowsPerRun, maxFanIn, finalFanIn
 
 func drainSerial(t *testing.T, paths []string) []PrefixRow {
 	t.Helper()
-	readers := make([]*RunReader, 0, len(paths))
+	readers := make([]*CompressedRunReader, 0, len(paths))
 	for _, p := range paths {
-		r, err := OpenRunFile(p, 64*1024)
+		r, err := OpenCompressedRunFile(p, 64*1024)
 		if err != nil {
-			t.Fatalf("OpenRunFile %s: %v", filepath.Base(p), err)
+			t.Fatalf("OpenCompressedRunFile %s: %v", filepath.Base(p), err)
 		}
 		readers = append(readers, r)
 	}

@@ -6,11 +6,12 @@ import (
 )
 
 // memRun is a sorted run held in memory: a worker's last aggregator
-// state, encoded as a run file's records are, which the final merge
-// reads in place instead of writing it to a run file and reading it
-// back. A record takes a fraction of the aggregator's node, so the
-// worker lets go of its aggregator as soon as it has written the run,
-// and the merge lets go of each buffer once it has read it.
+// state, encoded as a run file's records are but not compressed, which
+// the final merge reads in place instead of writing it to a run file
+// and reading it back. A record takes a fraction of the aggregator's
+// node, so the worker lets go of its aggregator as soon as it has
+// written the run, and the merge lets go of each buffer once it has
+// read it.
 type memRun struct {
 	chunks [][]byte
 	off    int // bytes of chunks[0] read

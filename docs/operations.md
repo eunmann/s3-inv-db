@@ -131,11 +131,9 @@ per concurrent build, on top of `max_index_disk`: scratch and index
 peak together while the build finalizes, at about 55 bytes per prefix
 (index included) when directory names repeat and 100 bytes per prefix
 with a UUID directory per object, which is 2.0× and 1.5× their gzipped
-inventory. A build that spills to stay within `GOMEMLIMIT` peaks as it
-merges instead, its run files (15–25 bytes per prefix, for each run the
-prefix is in) still there: about 60 and 115 bytes per prefix, 2.3× and
-1.8× the inventory, with a 0.8 GiB limit. A prefix with noncurrent
-versions adds about 15 bytes to either peak.
+inventory. A prefix with noncurrent versions adds about 15 bytes to
+that peak. Run files spilled under memory pressure (10–30 bytes per
+prefix) are removed before that peak.
 
 Measured with `BenchmarkPipeline` (`peak_disk_B`, with
 `S3INV_DISK_PEAK=1`):

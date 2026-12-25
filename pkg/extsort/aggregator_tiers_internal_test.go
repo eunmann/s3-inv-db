@@ -151,14 +151,14 @@ func TestAggregatorTierLayoutsAreExact(t *testing.T) {
 				case "memory run":
 					rows = memRunRows(t, agg)
 				default:
-					path := filepath.Join(dir, "run.run")
-					written := writeTestRun(t, path, func(w *RunWriter) error {
+					path := filepath.Join(dir, "run.crun")
+					written := writeTestRun(t, path, func(w *CompressedRunWriter) error {
 						_, err := agg.WriteRun(w)
 
 						return err
 					})
 					drained := ref.Drain()
-					if want := writeTestRun(t, filepath.Join(dir, "drained.run"), func(w *RunWriter) error {
+					if want := writeTestRun(t, filepath.Join(dir, "drained.crun"), func(w *CompressedRunWriter) error {
 						return w.WriteAll(drained)
 					}); !bytes.Equal(written, want) {
 						t.Fatalf("%s: WriteRun's run file (%d B) differs from Drain+WriteAll's (%d B)", where, len(written), len(want))

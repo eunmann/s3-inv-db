@@ -14,12 +14,12 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
-// createTestRunFile creates a run file with the given prefixes.
+// createTestRunFile creates a compressed run file with the given prefixes.
 func createTestRunFile(t *testing.T, dir, name string, prefixes []string, countOffset int) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
 
-	writer, err := NewRunWriter(path, 0)
+	writer, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{})
 	if err != nil {
 		t.Fatalf("create run file %s: %v", name, err)
 	}
@@ -103,7 +103,7 @@ func createSpreadRuns(t *testing.T, dir string, n int) []string {
 		for j := range prefixes {
 			prefixes[j] = fmt.Sprintf("file%02d/prefix%04d/", i, j)
 		}
-		paths[i] = createTestRunFile(t, dir, fmt.Sprintf("run%02d.run", i), prefixes, i*100)
+		paths[i] = createTestRunFile(t, dir, fmt.Sprintf("run%02d.crun", i), prefixes, i*100)
 	}
 
 	return paths
@@ -112,8 +112,8 @@ func createSpreadRuns(t *testing.T, dir string, n int) []string {
 func TestParallelMerger_TwoFiles(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	path1 := createTestRunFile(t, tmpDir, "run1.run", []string{"a/", "c/", "e/", "g/"}, 0)
-	path2 := createTestRunFile(t, tmpDir, "run2.run", []string{"b/", "d/", "f/", "h/"}, 10)
+	path1 := createTestRunFile(t, tmpDir, "run1.crun", []string{"a/", "c/", "e/", "g/"}, 0)
+	path2 := createTestRunFile(t, tmpDir, "run2.crun", []string{"b/", "d/", "f/", "h/"}, 10)
 
 	merger := NewParallelMerger(ParallelMergeConfig{
 		NumWorkers: 2,
@@ -131,8 +131,8 @@ func TestParallelMerger_TwoFiles(t *testing.T) {
 func TestParallelMerger_DuplicatePrefixes(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	path1 := createTestRunFile(t, tmpDir, "run1.run", []string{"a/", "b/", "c/"}, 0)
-	path2 := createTestRunFile(t, tmpDir, "run2.run", []string{"b/", "c/", "d/"}, 10)
+	path1 := createTestRunFile(t, tmpDir, "run1.crun", []string{"a/", "b/", "c/"}, 0)
+	path2 := createTestRunFile(t, tmpDir, "run2.crun", []string{"b/", "c/", "d/"}, 10)
 
 	merger := NewParallelMerger(ParallelMergeConfig{
 		TempDir: tmpDir,
@@ -176,7 +176,7 @@ func TestParallelMerger_ManyFiles(t *testing.T) {
 
 func TestParallelMerger_SingleFile(t *testing.T) {
 	tmpDir := t.TempDir()
-	path := createTestRunFile(t, tmpDir, "single.run", []string{"a/", "b/", "c/"}, 0)
+	path := createTestRunFile(t, tmpDir, "single.crun", []string{"a/", "b/", "c/"}, 0)
 
 	merger := NewParallelMerger(ParallelMergeConfig{})
 
@@ -299,7 +299,7 @@ func TestParallelMerger_FailureRemovesRuns(t *testing.T) {
 	}
 }
 
-// corruptRunBody overwrites a run's body, keeping its header.
+// corruptRunBody overwrites a run's compressed body, keeping its header.
 func corruptRunBody(t *testing.T, path string) {
 	t.Helper()
 	info, err := os.Stat(path)
@@ -310,8 +310,8 @@ func corruptRunBody(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	garbage := bytes.Repeat([]byte{0xA5}, int(info.Size())-runFileHeader)
-	if _, err := f.WriteAt(garbage, runFileHeader); err != nil {
+	garbage := bytes.Repeat([]byte{0xA5}, int(info.Size())-compressedRunFileHeader)
+	if _, err := f.WriteAt(garbage, compressedRunFileHeader); err != nil {
 		f.Close()
 		t.Fatal(err)
 	}
@@ -323,17 +323,17 @@ func corruptRunBody(t *testing.T, path string) {
 func TestParallelMerger_TierDataPreserved(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	path1 := filepath.Join(tmpDir, "run1.run")
-	path2 := filepath.Join(tmpDir, "run2.run")
+	path1 := filepath.Join(tmpDir, "run1.crun")
+	path2 := filepath.Join(tmpDir, "run2.crun")
 
-	w1, _ := NewRunWriter(path1, 0)
+	w1, _ := NewCompressedRunWriter(path1, CompressedRunWriterOptions{})
 	row1 := &PrefixRow{Prefix: "data/"}
 	row1.AddTier(tiers.Standard, 5, 500)
 	row1.AddTier(tiers.GlacierFR, 5, 500)
 	w1.Write(row1)
 	w1.Close()
 
-	w2, _ := NewRunWriter(path2, 0)
+	w2, _ := NewCompressedRunWriter(path2, CompressedRunWriterOptions{})
 	row2 := &PrefixRow{Prefix: "data/"}
 	row2.AddTier(tiers.Standard, 15, 1500)
 	row2.AddTier(tiers.GlacierIR, 5, 500)

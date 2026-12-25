@@ -43,10 +43,11 @@ func runMergeBuildSeamBench(b *testing.B, n, runFileCount int) {
 		b.StartTimer()
 
 		merger := NewParallelMerger(ParallelMergeConfig{
-			NumWorkers: 4,
-			MaxFanIn:   runFileCount,
-			BufferSize: 1 * 1024 * 1024,
-			TempDir:    runDir,
+			NumWorkers:       4,
+			MaxFanIn:         runFileCount,
+			BufferSize:       1 * 1024 * 1024,
+			TempDir:          runDir,
+			CompressionLevel: CompressionFastest,
 		})
 
 		iter, cleanup, err := merger.MergeAllToIterator(b.Context(), runPaths)
@@ -71,8 +72,8 @@ func runMergeBuildSeamBench(b *testing.B, n, runFileCount int) {
 }
 
 // writePartitionedRunFiles distributes `objects` round-robin across
-// `runFileCount` aggregators, sorts each, and writes a run
-// file per partition. Returns the list of paths in order.
+// `runFileCount` aggregators, sorts each, and writes a compressed
+// run file per partition. Returns the list of paths in order.
 func writePartitionedRunFiles(tb testing.TB, runDir string, objects []benchutil.FakeObject, runFileCount int) []string {
 	tb.Helper()
 	if err := makeDir(runDir); err != nil {
@@ -89,10 +90,13 @@ func writePartitionedRunFiles(tb testing.TB, runDir string, objects []benchutil.
 	for i, agg := range parts {
 		rows := agg.Drain()
 		SortPrefixRows(rows)
-		path := filepath.Join(runDir, fmt.Sprintf("run_%02d.run", i))
-		w, err := NewRunWriter(path, DefaultRunBufferSize)
+		path := filepath.Join(runDir, fmt.Sprintf("run_%02d.crun", i))
+		w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{
+			BufferSize:       DefaultRunBufferSize,
+			CompressionLevel: CompressionFastest,
+		})
 		if err != nil {
-			tb.Fatalf("NewRunWriter: %v", err)
+			tb.Fatalf("NewCompressedRunWriter: %v", err)
 		}
 		if err := w.WriteSorted(rows); err != nil {
 			tb.Fatalf("WriteSorted: %v", err)

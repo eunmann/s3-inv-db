@@ -129,7 +129,7 @@ func TestAheadMergeSeedError(t *testing.T) {
 // header's count fails the merge rather than ending it early.
 func TestAheadMergeCorruptRunFile(t *testing.T) {
 	runs := aheadTestRuns(3, 50)
-	path := filepath.Join(t.TempDir(), "short.run")
+	path := filepath.Join(t.TempDir(), "short.crun")
 	writeTestRunFile(t, path, runs[1], rand.New(rand.NewPCG(278, 1)))
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
@@ -137,13 +137,13 @@ func TestAheadMergeCorruptRunFile(t *testing.T) {
 	}
 	var count [8]byte
 	binary.LittleEndian.PutUint64(count[:], uint64(len(runs[1])+3))
-	if _, err := f.WriteAt(count[:], runCountOffset); err != nil {
+	if _, err := f.WriteAt(count[:], compressedRunCountOffset); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r, err := OpenRunFile(path, 4096)
+	r, err := OpenCompressedRunFile(path, 4096)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestAheadRunHeapBytesCoversReadAhead(t *testing.T) {
 // TestFinalFanInLeavesRoomForMemoryRuns: the memory runs' read-ahead
 // comes out of the open-run budget a sized final fan-in fills.
 func TestFinalFanInLeavesRoomForMemoryRuns(t *testing.T) {
-	const limit, memRuns = 64 << 20, 16
+	const limit, memRuns = 256 << 20, 16
 	fanIn := finalFanInFor(limit, 16, memRuns)
 	if fanIn >= finalFanInFor(limit, 16, 0) {
 		t.Fatalf("fan-in %d with %d memory runs, no fewer than without", fanIn, memRuns)

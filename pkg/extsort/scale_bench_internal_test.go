@@ -43,7 +43,7 @@ func BenchmarkPipelineScale_E2E(b *testing.B) {
 				os.MkdirAll(runDir, 0o750)
 				start := time.Now()
 
-				// Ingest phase: 8 flushes of run files.
+				// Ingest phase: 8 flushes of compressed run files.
 				runPaths := make([]string, 0, flushes)
 				ingestStart := time.Now()
 				for f := range flushes {
@@ -53,8 +53,11 @@ func BenchmarkPipelineScale_E2E(b *testing.B) {
 						o := objs[base+i]
 						agg.AddObject(o.Key, o.Size, o.TierID)
 					}
-					path := filepath.Join(runDir, fmt.Sprintf("run_%02d.run", f))
-					w, err := NewRunWriter(path, DefaultRunBufferSize)
+					path := filepath.Join(runDir, fmt.Sprintf("run_%02d.crun", f))
+					w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{
+						BufferSize:       DefaultRunBufferSize,
+						CompressionLevel: CompressionFastest,
+					})
 					if err != nil {
 						b.Fatal(err)
 					}

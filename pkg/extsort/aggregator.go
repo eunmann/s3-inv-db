@@ -753,7 +753,7 @@ func (a *Aggregator) Drain() []*PrefixRow {
 // WriteRun writes the rows Drain would hand out to w, byte for byte as
 // w.WriteAll(a.Drain()) would, clears the aggregator for reuse and
 // returns how many rows it wrote.
-func (a *Aggregator) WriteRun(w *RunWriter) (int, error) {
+func (a *Aggregator) WriteRun(w *CompressedRunWriter) (int, error) {
 	return a.writeRun(&w.enc)
 }
 

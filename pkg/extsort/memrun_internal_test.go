@@ -15,7 +15,7 @@ import (
 // readRunRows returns every row of the run file at path.
 func readRunRows(t *testing.T, path string) []*PrefixRow {
 	t.Helper()
-	r, err := OpenRunFile(path, 64*1024)
+	r, err := OpenCompressedRunFile(path, 64*1024)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestParallelMerge_MemoryRunsJoinFinalMerge(t *testing.T) {
 				for j := range prefixes {
 					prefixes[j] = fmt.Sprintf("p/%06d/", j*(i%3+1)+i%5)
 				}
-				paths[i] = createTestRunFile(t, dir, fmt.Sprintf("in_%04d.run", i), prefixes, i*40)
+				paths[i] = createTestRunFile(t, dir, fmt.Sprintf("in_%04d.crun", i), prefixes, i*40)
 			}
 			want := drainSerial(t, paths)
 
@@ -182,7 +182,7 @@ func TestParallelMerge_MemoryRunsJoinFinalMerge(t *testing.T) {
 			}
 			merger := NewParallelMerger(ParallelMergeConfig{
 				NumWorkers: 2, MaxFanIn: 4, FinalFanIn: c.finalFanIn,
-				BufferSize: 64 * 1024, TempDir: t.TempDir(),
+				BufferSize: 64 * 1024, TempDir: t.TempDir(), CompressionLevel: CompressionFastest,
 			})
 			iter, cleanup, err := merger.mergeAllToIterator(t.Context(), files, mem)
 			if err != nil {
