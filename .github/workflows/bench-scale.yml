@@ -62,7 +62,7 @@ jobs:
           fail() { echo "::error::$1"; exit 1; }
           head=$(git rev-parse HEAD)
           if [ "$EVENT" = schedule ]; then
-            suite=scale rounds= base_go=
+            suite=scale rounds='' base_go=''
             base=$(git rev-list -1 --before="7 days ago" HEAD)
             if [ -z "$base" ] || [ "$base" = "$head" ]; then
               echo "No commits since the base; nothing to compare."
