@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/eunmann/s3-inv-db/pkg/format"
+	"golang.org/x/sys/cpu"
 )
 
 // The parallel replay. Every per-row output has its place before the
@@ -176,6 +177,8 @@ type chunkResult struct {
 	depth format.DepthIndexPart
 	err   error
 	busy  time.Duration
+	// Workers fill neighbouring results row by row.
+	_ cpu.CacheLinePad
 }
 
 // replayWorker decodes and writes chunks, one goroutine's.
@@ -188,6 +191,7 @@ type replayWorker struct {
 	plan  *format.TierStatsPlan // nil without tier
 	vals  []uint64
 	rec   spoolRecord
+	_     cpu.CacheLinePad
 }
 
 func (l *levelRanges) newWorker() *replayWorker {

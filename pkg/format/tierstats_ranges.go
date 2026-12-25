@@ -7,6 +7,8 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/cpu"
 )
 
 // TierStatsRanges writes the files a TierStatsWriter does, byte for
@@ -115,6 +117,8 @@ type TierStatsRange struct {
 	part                         *TierStatsPart
 	dense, multi, offsets, masks rangeBuf
 	old                          rangeBuf
+	// Every row moves old's end, beside the next goroutine's range.
+	_ cpu.CacheLinePad
 }
 
 // NewRange returns a range writer for one goroutine.
