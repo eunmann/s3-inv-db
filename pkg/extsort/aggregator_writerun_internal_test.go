@@ -49,11 +49,11 @@ func adversarialRunKeys(rng *rand.Rand, n int) []string {
 
 // writeTestRun writes a run file at path through write and returns its
 // bytes.
-func writeTestRun(t *testing.T, path string, write func(*CompressedRunWriter) error) []byte {
+func writeTestRun(t *testing.T, path string, write func(*RunWriter) error) []byte {
 	t.Helper()
-	w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{BufferSize: 4 << 10, CompressionLevel: CompressionFastest})
+	w, err := NewRunWriter(path, 4<<10)
 	if err != nil {
-		t.Fatalf("NewCompressedRunWriter: %v", err)
+		t.Fatalf("NewRunWriter: %v", err)
 	}
 	if err := writeAndCloseRun(w, path, func() error { return write(w) }); err != nil {
 		t.Fatalf("write run: %v", err)
@@ -69,9 +69,9 @@ func writeTestRun(t *testing.T, path string, write func(*CompressedRunWriter) er
 // readTestRun decodes every row of the run file at path.
 func readTestRun(t *testing.T, path string) []PrefixRow {
 	t.Helper()
-	r, err := OpenCompressedRunFile(path, 64<<10)
+	r, err := OpenRunFile(path, 64<<10)
 	if err != nil {
-		t.Fatalf("OpenCompressedRunFile: %v", err)
+		t.Fatalf("OpenRunFile: %v", err)
 	}
 	defer r.Close()
 	var rows []PrefixRow
@@ -135,14 +135,14 @@ func TestAggregatorWriteRunMatchesDrain(t *testing.T) {
 								runs["segment"]++
 							}
 							var n int
-							got := writeTestRun(t, filepath.Join(dir, "direct.crun"), func(w *CompressedRunWriter) error {
+							got := writeTestRun(t, filepath.Join(dir, "direct.run"), func(w *RunWriter) error {
 								var err error
 								n, err = direct.WriteRun(w)
 
 								return err
 							})
 							rows := drained.Drain()
-							want := writeTestRun(t, filepath.Join(dir, "drained.crun"), func(w *CompressedRunWriter) error {
+							want := writeTestRun(t, filepath.Join(dir, "drained.run"), func(w *RunWriter) error {
 								return w.WriteAll(rows)
 							})
 							where := fmt.Sprintf("seed=%d %s segmentEvery=%d maxDepth=%d spillEvery=%d", seed, name, segmentEvery, maxDepth, spillEvery)
@@ -156,7 +156,7 @@ func TestAggregatorWriteRunMatchesDrain(t *testing.T) {
 							for i, r := range rows {
 								wantRows[i] = cloneRow(r)
 							}
-							if read := readTestRun(t, filepath.Join(dir, "direct.crun")); !slices.EqualFunc(wantRows, read, sameRow) {
+							if read := readTestRun(t, filepath.Join(dir, "direct.run")); !slices.EqualFunc(wantRows, read, sameRow) {
 								t.Fatalf("%s: WriteRun's rows read back (-Drain +read):\n%s", where, gocmp.Diff(wantRows, read))
 							}
 						}
@@ -188,7 +188,7 @@ func TestAggregatorWriteRunMatchesDrain(t *testing.T) {
 // to front-code a later row against none, so spills and rows written
 // one after another through the same writer read back as written.
 func TestAggregatorWriteRunAfterOtherRows(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "run.crun")
+	path := filepath.Join(t.TempDir(), "run.run")
 	agg := NewAggregator(0, 0)
 	var want []PrefixRow
 	collect := func(keys ...string) {
@@ -202,7 +202,7 @@ func TestAggregatorWriteRunAfterOtherRows(t *testing.T) {
 		}
 	}
 	last := PrefixRow{Prefix: "zz/top/", Depth: 2, Count: 1, TotalBytes: 9}
-	writeTestRun(t, path, func(w *CompressedRunWriter) error {
+	writeTestRun(t, path, func(w *RunWriter) error {
 		lead := PrefixRow{Prefix: "data/lead/", Depth: 2}
 		if err := w.Write(&lead); err != nil {
 			return err
@@ -233,9 +233,9 @@ func TestAggregatorWriteRunAllocatesNothing(t *testing.T) {
 	for i := range 300 {
 		keys = append(keys, fmt.Sprintf("p%03d/q%d/x", (i*7)%300, i%5), fmt.Sprintf("r/%03d/y", 299-i))
 	}
-	w, err := NewCompressedRunWriter(filepath.Join(t.TempDir(), "run.crun"), CompressedRunWriterOptions{})
+	w, err := NewRunWriter(filepath.Join(t.TempDir(), "run.run"), 0)
 	if err != nil {
-		t.Fatalf("NewCompressedRunWriter: %v", err)
+		t.Fatalf("NewRunWriter: %v", err)
 	}
 	defer w.Close()
 	cycle := func() {

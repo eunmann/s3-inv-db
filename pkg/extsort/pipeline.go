@@ -1077,17 +1077,14 @@ func (p *Pipeline) flushAggregator(ctx context.Context, agg *Aggregator, workerI
 	runIdx := p.runCount
 	p.runCount++
 	p.runFilesMu.Unlock()
-	runPath := filepath.Join(p.tempDir, fmt.Sprintf("run_%04d.crun", runIdx))
+	runPath := filepath.Join(p.tempDir, fmt.Sprintf("run_%04d.run", runIdx))
 
 	// Run file buffer: a fixed 4 MiB is well above the syscall sweet
 	// spot for sequential writes and bounded per-worker, so no need to
 	// derive it from a fractional memory partition.
 	const bufferSize = DefaultRunBufferSize
 
-	writer, err := NewCompressedRunWriter(runPath, CompressedRunWriterOptions{
-		BufferSize:       int(bufferSize),
-		CompressionLevel: CompressionFastest, // Optimize for write speed during ingest
-	})
+	writer, err := NewRunWriter(runPath, int(bufferSize))
 	if err != nil {
 		return fmt.Errorf("create run file: %w", err)
 	}
@@ -1142,8 +1139,8 @@ func (p *Pipeline) flushAggregator(ctx context.Context, agg *Aggregator, workerI
 }
 
 // keepResidual keeps a finished worker's last aggregator state as a run
-// in memory for the final merge to read: compressing it into a run file
-// only to read it back is most of a build's spill work when workers
+// in memory for the final merge to read: writing it to a run file only
+// to read it back is most of a build's spill work when workers
 // rarely spill before their last flush. Its records take a fraction of
 // the aggregator, which is released at once; they stay until the merge
 // has read them, which is before the index is finalized. Under heap
@@ -1185,7 +1182,7 @@ func (p *Pipeline) runMergePhase(ctx context.Context, log *zerolog.Logger, numRu
 		return &singleRunIterator{reader: run}, run.Close, MergeStatistics{}, nil
 	}
 	if numRunFiles == 1 && len(p.memRuns) == 0 {
-		reader, err := OpenCompressedRunFile(p.runFiles[0], int(perReaderBuffer))
+		reader, err := OpenRunFile(p.runFiles[0], int(perReaderBuffer))
 		if err != nil {
 			return nil, nil, MergeStatistics{}, fmt.Errorf("open single run: %w", err)
 		}
@@ -1201,12 +1198,11 @@ func (p *Pipeline) runMergePhase(ctx context.Context, log *zerolog.Logger, numRu
 		}, MergeStatistics{}, nil
 	}
 	parallelMerger := NewParallelMerger(ParallelMergeConfig{
-		NumWorkers:       numWorkers,
-		MaxFanIn:         maxFanIn,
-		BufferSize:       int(perReaderBuffer),
-		TempDir:          p.tempDir,
-		CompressionLevel: CompressionFastest,
-		memoryRuns:       len(p.memRuns),
+		NumWorkers: numWorkers,
+		MaxFanIn:   maxFanIn,
+		BufferSize: int(perReaderBuffer),
+		TempDir:    p.tempDir,
+		memoryRuns: len(p.memRuns),
 		OnRoundComplete: func(round, remaining int) {
 			p.reportProgress("merging", int64(numRunFiles-remaining), int64(numRunFiles))
 			p.publish(events.Event{
@@ -1427,7 +1423,7 @@ func (p *reportingIterator) Next() (*PrefixRow, error) {
 
 func (p *reportingIterator) Remaining() uint64 { return p.inner.Remaining() }
 
-// singleRunIterator wraps a CompressedRunReader to implement the iterator interface expected by IndexBuilder.
+// singleRunIterator wraps a RunReader to implement the iterator interface expected by IndexBuilder.
 // Reuses one PrefixRow across all Next() calls — caller must consume the
 // returned row before calling Next again. IndexBuilder.Add does this.
 type singleRunIterator struct {

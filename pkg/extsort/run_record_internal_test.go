@@ -98,11 +98,11 @@ func TestSharedPrefixLen(t *testing.T) {
 }
 
 // TestRunRecordsRoundTrip: every row written to a run file reads back
-// equal, through the compressed writer and reader.
+// equal, through the run writer and reader.
 func TestRunRecordsRoundTrip(t *testing.T) {
 	rows := randomSortedRows(rand.New(rand.NewPCG(1, 2)), 5000)
 	path := t.TempDir() + "/run.bin"
-	w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{})
+	w, err := NewRunWriter(path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestRunRecordsRoundTrip(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r, err := OpenCompressedRunFile(path, 0)
+	r, err := OpenRunFile(path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,13 +188,13 @@ func TestRunRecordLongerThanWindow(t *testing.T) {
 	}
 }
 
-// TestCompressedRunReaderShortOfCount: a run whose stream ends before
+// TestRunReaderShortOfCount: a run whose stream ends before
 // the header's row count is corrupt, not a shorter run: a merge that
 // stopped there would drop rows.
-func TestCompressedRunReaderShortOfCount(t *testing.T) {
+func TestRunReaderShortOfCount(t *testing.T) {
 	rows := randomSortedRows(rand.New(rand.NewPCG(5, 6)), 3)
-	path := filepath.Join(t.TempDir(), "run.crun")
-	w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{})
+	path := filepath.Join(t.TempDir(), "run.run")
+	w, err := NewRunWriter(path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,13 +210,13 @@ func TestCompressedRunReaderShortOfCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.WriteAt(binary.LittleEndian.AppendUint64(nil, uint64(len(rows)+1)), compressedRunCountOffset); err != nil {
+	if _, err := f.WriteAt(binary.LittleEndian.AppendUint64(nil, uint64(len(rows)+1)), runCountOffset); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r, err := OpenCompressedRunFile(path, 0)
+	r, err := OpenRunFile(path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

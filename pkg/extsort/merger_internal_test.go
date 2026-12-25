@@ -202,7 +202,7 @@ func memSources(runs [][]PrefixRow) []runSource {
 // depend on it sharing all.
 func writeTestRunFile(t *testing.T, path string, rows []PrefixRow, rng *rand.Rand) {
 	t.Helper()
-	w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{BufferSize: 4096, CompressionLevel: CompressionFastest})
+	w, err := NewRunWriter(path, 4096)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,9 +230,9 @@ func mixedSources(t *testing.T, dir string, runs [][]PrefixRow, filesFirst bool,
 		if (i%2 == 0) != filesFirst {
 			continue
 		}
-		path := filepath.Join(dir, fmt.Sprintf("run_%04d.crun", i))
+		path := filepath.Join(dir, fmt.Sprintf("run_%04d.run", i))
 		writeTestRunFile(t, path, run, rng)
-		r, err := OpenCompressedRunFile(path, 4096)
+		r, err := OpenRunFile(path, 4096)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -27,8 +27,8 @@ func makePrefixRows(n int) []*extsort.PrefixRow {
 	return rows
 }
 
-// BenchmarkRunFileWriteCompressed measures the compressed (zstd) path.
-func BenchmarkRunFileWriteCompressed(b *testing.B) {
+// BenchmarkRunFileWrite measures writing a run file.
+func BenchmarkRunFileWrite(b *testing.B) {
 	const N = 50_000
 	rows := makePrefixRows(N)
 
@@ -36,11 +36,8 @@ func BenchmarkRunFileWriteCompressed(b *testing.B) {
 	b.ResetTimer()
 	var totalBytes int64
 	for i := range b.N {
-		path := filepath.Join(b.TempDir(), fmt.Sprintf("run_%d.crun", i))
-		w, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{
-			BufferSize:       extsort.DefaultRunBufferSize,
-			CompressionLevel: extsort.CompressionFastest,
-		})
+		path := filepath.Join(b.TempDir(), fmt.Sprintf("run_%d.run", i))
+		w, err := extsort.NewRunWriter(path, extsort.DefaultRunBufferSize)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -57,16 +54,12 @@ func BenchmarkRunFileWriteCompressed(b *testing.B) {
 	b.ReportMetric(float64(totalBytes)/float64(b.N*N), "bytes/row")
 }
 
-// BenchmarkRunFileReadCompressed measures read throughput including zstd
-// decoder setup cost (relevant for parallel-merge fan-in).
-func BenchmarkRunFileReadCompressed(b *testing.B) {
+// BenchmarkRunFileRead measures reading one, opening it included.
+func BenchmarkRunFileRead(b *testing.B) {
 	const N = 50_000
 	rows := makePrefixRows(N)
-	path := filepath.Join(b.TempDir(), "bench.crun")
-	w, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{
-		BufferSize:       extsort.DefaultRunBufferSize,
-		CompressionLevel: extsort.CompressionFastest,
-	})
+	path := filepath.Join(b.TempDir(), "bench.run")
+	w, err := extsort.NewRunWriter(path, extsort.DefaultRunBufferSize)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -80,7 +73,7 @@ func BenchmarkRunFileReadCompressed(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		r, err := extsort.OpenCompressedRunFile(path, 4*1024*1024)
+		r, err := extsort.OpenRunFile(path, 4*1024*1024)
 		if err != nil {
 			b.Fatal(err)
 		}

@@ -8,7 +8,7 @@ data structures make that fast. Byte layouts are in
 flowchart LR
     M["manifest.json"] --> D["Download<br/>a chunk ahead"] --> P["Parse<br/>CSV / Parquet"]
     P --> A["Aggregate<br/>object → every ancestor prefix"]
-    A -->|memory cap| S["Spill sorted run<br/>(zstd file)"]
+    A -->|memory cap| S["Spill sorted<br/>run file"]
     A -->|input done| R["Last state kept<br/>in memory"]
     S --> K["K-way merge"]
     R --> K
@@ -44,15 +44,14 @@ flowchart LR
    two classes and up to about 80 per class for more. A class's
    noncurrent versions are a second count and byte total beside its own.
 3. **Spill.** An aggregator walks its prefixes in order and writes them
-   to a zstd-compressed run file when any of these holds: the
-   aggregators together exceed `0.15 × GOMEMLIMIT` (512 MiB with no
-   limit); the live heap reaches 70% of the limit, or the in-use heap
-   95%; or a 50K-row check finds the cap reached mid-file. A worker's
-   last state stays in memory unless the heap is under pressure, as
-   the same records uncompressed (about 16 bytes a prefix), and its
-   aggregator is freed.
+   to a run file when any of these holds: the aggregators together
+   exceed `0.15 × GOMEMLIMIT` (512 MiB with no limit); the live heap
+   reaches 70% of the limit, or the in-use heap 95%; or a 50K-row check
+   finds the cap reached mid-file. A worker's last state stays in memory
+   unless the heap is under pressure, as the same records (about 16
+   bytes a prefix), and its aggregator is freed.
 4. **Merge.** A K-way merge adds up rows for the same prefix across all
-   runs. It reads up to 64 run files at once (about 2.5 MB of heap
+   runs. It reads up to 64 run files at once (about 130 KB of heap
    each, within `0.25 × GOMEMLIMIT`); past that, it first merges the
    smallest files in rounds. The final merge decodes each run, file or
    memory, on its own goroutine, up to 512 rows ahead, fewer when they
@@ -149,8 +148,9 @@ Aggregation spills sorted runs and a heap-based K-way merge combines
 them, which keeps memory bounded for any bucket size
 ([Knuth, TAOCP Vol. 3 §5.4](https://www-cs-faculty.stanford.edu/~knuth/taocp.html)).
 Run files store prefixes front-coded (each sharing the previous
-prefix's start) with varint fields, compressed with
-[zstd](https://www.rfc-editor.org/rfc/rfc8878).
+prefix's start) with varint fields and a checksum. They aren't
+compressed: that would halve them, for about a tenth more CPU in a build
+that spills.
 
 ### Depth-block bounds
 

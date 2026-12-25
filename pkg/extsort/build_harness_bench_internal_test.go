@@ -170,11 +170,8 @@ func buildIndexBounded(cfg benchutil.GeneratorConfig, outDir, tempDir string) (*
 }
 
 func flushAggregatorToRun(agg *Aggregator, tempDir string, runIdx int) (string, error) {
-	path := filepath.Join(tempDir, fmt.Sprintf("harness_run_%04d.crun", runIdx))
-	writer, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{
-		BufferSize:       harnessRunBufferSize,
-		CompressionLevel: CompressionFastest,
-	})
+	path := filepath.Join(tempDir, fmt.Sprintf("harness_run_%04d.run", runIdx))
+	writer, err := NewRunWriter(path, harnessRunBufferSize)
 	if err != nil {
 		return "", fmt.Errorf("create run file: %w", err)
 	}
@@ -239,11 +236,8 @@ func buildFromRuns(outDir, tempDir string, runFiles []string, finalRows []*Prefi
 }
 
 func writeFinalRun(tempDir string, rows []*PrefixRow, runIdx int) (string, error) {
-	path := filepath.Join(tempDir, fmt.Sprintf("harness_run_%04d.crun", runIdx))
-	writer, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{
-		BufferSize:       harnessRunBufferSize,
-		CompressionLevel: CompressionFastest,
-	})
+	path := filepath.Join(tempDir, fmt.Sprintf("harness_run_%04d.run", runIdx))
+	writer, err := NewRunWriter(path, harnessRunBufferSize)
 	if err != nil {
 		return "", fmt.Errorf("create final run file: %w", err)
 	}

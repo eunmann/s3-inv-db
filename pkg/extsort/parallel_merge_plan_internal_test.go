@@ -91,9 +91,8 @@ func TestFinalFanInFitsMemoryLimit(t *testing.T) {
 		wantWorkers int
 	}{
 		{name: "unset", limit: unsetMemoryLimit, wantFanIn: DefaultFinalFanIn, wantWorkers: 32},
-		{name: "1GiB", limit: gib, wantFanIn: 64, wantWorkers: 6},
-		{name: "4GiB", limit: 4 * gib, wantFanIn: 64, wantWorkers: 25},
-		{name: "256MiB shrinks", limit: gib / 4, wantFanIn: 23, wantWorkers: 1},
+		{name: "1GiB", limit: gib, wantFanIn: 64, wantWorkers: 32},
+		{name: "64MiB shrinks", limit: gib / 16, wantFanIn: 51, wantWorkers: 5},
 		{name: "tiny floors at MaxFanIn", limit: 1, wantFanIn: 16, wantWorkers: 1},
 		{name: "huge", limit: 1024 * gib, wantFanIn: DefaultFinalFanIn, wantWorkers: 32},
 	}
@@ -109,10 +108,11 @@ func TestFinalFanInFitsMemoryLimit(t *testing.T) {
 			if !ok {
 				return
 			}
-			// Every disk round's readers, and the final merge's with
-			// their read-ahead, fit the same budget.
-			if open := int64(roundWorkersFor(c.limit, 32, 16)) * 16 * openRunHeapBytes; open > budget && budget >= 16*openRunHeapBytes {
-				t.Errorf("round holds %d bytes of readers, budget %d", open, budget)
+			// Every disk round's readers and outputs, and the final
+			// merge's readers with their read-ahead, fit the same budget.
+			job := int64(16*openRunHeapBytes + mergeWriterBufferSize)
+			if open := int64(roundWorkersFor(c.limit, 32, 16)) * job; open > budget && budget >= job {
+				t.Errorf("round holds %d bytes of buffers, budget %d", open, budget)
 			}
 			if final := int64(c.wantFanIn) * (openRunHeapBytes + aheadRunHeapBytes); final > budget && c.wantFanIn > 16 {
 				t.Errorf("final merge holds %d bytes of readers, budget %d", final, budget)
@@ -128,7 +128,7 @@ func TestNewParallelMergerAppliesMemoryLimit(t *testing.T) {
 		wantWorkers    int
 		wantFinalFanIn int
 	}{
-		{name: "256MiB", limit: 256 << 20, wantWorkers: 1, wantFinalFanIn: 23},
+		{name: "64MiB", limit: 64 << 20, wantWorkers: 5, wantFinalFanIn: 51},
 		{name: "unset", limit: math.MaxInt64, wantWorkers: 32, wantFinalFanIn: DefaultFinalFanIn},
 	}
 	for _, c := range cases {

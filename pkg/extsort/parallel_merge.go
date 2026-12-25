@@ -31,17 +31,15 @@ type ParallelMergeConfig struct {
 	// sizes it from GOMEMLIMIT (finalFanInFor).
 	FinalFanIn int
 	// BufferSize is each run reader's buffer.
-	BufferSize       int
-	CompressionLevel CompressionLevel
+	BufferSize int
 	// memoryRuns is how many runs held in memory the final merge reads
 	// beside the files: each decodes ahead too, so a sized FinalFanIn
 	// leaves room for their read-ahead.
 	memoryRuns int
 }
 
-// mergeReaderBufferSize is each merge reader's buffer. The zstd decoder
-// already reads ahead, so a larger buffer only adds heap per open run:
-// 1 MiB merged no faster than 16 KiB.
+// mergeReaderBufferSize is each merge reader's buffer. The kernel already
+// reads ahead, so a larger buffer mostly adds heap per open run.
 const mergeReaderBufferSize = 64 << 10
 
 // mergeWriterBufferSize is each disk-round output's write buffer.
@@ -55,11 +53,11 @@ const mergeWriterBufferSize = 1 << 20
 // faster when they don't.
 const DefaultFinalFanIn = 64
 
-// openRunHeapBytes is the heap one open run reader holds: its decoder's
-// block buffers and window history plus the read buffer, measured at
-// ~2.1 MB and rounded up. The final merge's readers each hold
-// aheadRunHeapBytes more, for the rows they decode ahead.
-const openRunHeapBytes = 5 << 19
+// openRunHeapBytes is the heap one open run reader holds: its read
+// buffer and its arena's current chunk, rounded up. The final merge's
+// readers each hold aheadRunHeapBytes more, for the rows they decode
+// ahead.
+const openRunHeapBytes = 1 << 17
 
 // OpenRunsFractionOfLimit is the share of GOMEMLIMIT the open run
 // readers of a merge may hold. The final merge runs after ingest
@@ -94,15 +92,17 @@ func finalFanInFor(memoryLimit int64, maxFanIn, memoryRuns int) int {
 }
 
 // roundWorkersFor caps a disk round's concurrent jobs so their open
-// readers, maxFanIn each, fit the open-run budget. An unset limit
-// keeps numWorkers.
+// readers, maxFanIn each, and their outputs' write buffers fit the
+// open-run budget. An unset limit keeps numWorkers.
 func roundWorkersFor(memoryLimit int64, numWorkers, maxFanIn int) int {
 	budget, ok := openRunBytes(memoryLimit)
 	if !ok {
 		return numWorkers
 	}
 
-	return min(numWorkers, max(int(budget/openRunHeapBytes)/maxFanIn, 1))
+	job := int64(maxFanIn)*openRunHeapBytes + mergeWriterBufferSize
+
+	return min(numWorkers, max(int(budget/job), 1))
 }
 
 // ParallelMerger coordinates parallel merging of sorted run files.
@@ -193,7 +193,7 @@ func (m *ParallelMerger) MergeAllToIterator(ctx context.Context, inputPaths []st
 
 // mergeAllToIterator is MergeAllToIterator with sorted runs held in
 // memory joining the final merge beside the files. They still decode
-// records but need no read buffer or zstd stream, so they don't count
+// records but need no read buffer, so they don't count
 // toward FinalFanIn; a FinalFanIn sized from GOMEMLIMIT leaves room for
 // their read-ahead when config.memoryRuns counts them.
 func (m *ParallelMerger) mergeAllToIterator(ctx context.Context, inputPaths []string, inMemory []*memRun) (RowIterator, func() error, error) {
@@ -255,7 +255,7 @@ func (m *ParallelMerger) mergeAllToIterator(ctx context.Context, inputPaths []st
 func (m *ParallelMerger) finalIterator(paths []string, inMemory []*memRun) (*aheadMerge, error) {
 	sources := make([]runSource, 0, len(paths)+len(inMemory))
 	for _, path := range paths {
-		r, err := OpenCompressedRunFile(path, m.config.BufferSize)
+		r, err := OpenRunFile(path, m.config.BufferSize)
 		if err != nil {
 			for _, opened := range sources {
 				_ = opened.Close()
@@ -352,7 +352,7 @@ func (m *ParallelMerger) mergeRound(ctx context.Context, groups [][]string, roun
 
 	// Send jobs
 	for i, group := range groups {
-		outputPath := filepath.Join(m.tempDir, fmt.Sprintf("merge_%s_r%d_%04d.crun", m.instanceID, round, m.runCount.Add(1)))
+		outputPath := filepath.Join(m.tempDir, fmt.Sprintf("merge_%s_r%d_%04d.run", m.instanceID, round, m.runCount.Add(1)))
 		jobs <- mergeJob{
 			inputPaths: group,
 			outputPath: outputPath,
@@ -417,10 +417,10 @@ func (m *ParallelMerger) mergeWorker(ctx context.Context, jobs <-chan mergeJob, 
 
 // openInputReaders opens all input run files, closing any successfully
 // opened readers if one fails.
-func (m *ParallelMerger) openInputReaders(inputPaths []string) ([]*CompressedRunReader, error) {
-	readers := make([]*CompressedRunReader, 0, len(inputPaths))
+func (m *ParallelMerger) openInputReaders(inputPaths []string) ([]*RunReader, error) {
+	readers := make([]*RunReader, 0, len(inputPaths))
 	for _, path := range inputPaths {
-		reader, err := OpenCompressedRunFile(path, m.config.BufferSize)
+		reader, err := OpenRunFile(path, m.config.BufferSize)
 		if err != nil {
 			for _, r := range readers {
 				r.Close()
@@ -435,11 +435,8 @@ func (m *ParallelMerger) openInputReaders(inputPaths []string) ([]*CompressedRun
 }
 
 // createMergeOutputWriter creates the run writer for a merge job's output.
-func (m *ParallelMerger) createMergeOutputWriter(outputPath string) (*CompressedRunWriter, error) {
-	w, err := NewCompressedRunWriter(outputPath, CompressedRunWriterOptions{
-		BufferSize:       mergeWriterBufferSize,
-		CompressionLevel: m.config.CompressionLevel,
-	})
+func (m *ParallelMerger) createMergeOutputWriter(outputPath string) (*RunWriter, error) {
+	w, err := NewRunWriter(outputPath, mergeWriterBufferSize)
 	if err != nil {
 		return nil, fmt.Errorf("create output writer: %w", err)
 	}
@@ -450,7 +447,7 @@ func (m *ParallelMerger) createMergeOutputWriter(outputPath string) (*Compressed
 // drainMerger pulls every row from merger and writes it to outputWriter,
 // aborting promptly when ctx is cancelled. The caller still owns merger
 // and outputWriter on return.
-func drainMerger(ctx context.Context, merger *MergeIterator, outputWriter *CompressedRunWriter) (uint64, error) {
+func drainMerger(ctx context.Context, merger *MergeIterator, outputWriter *RunWriter) (uint64, error) {
 	var count uint64
 	for {
 		select {

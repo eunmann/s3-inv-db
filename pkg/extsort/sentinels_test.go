@@ -15,14 +15,14 @@ import (
 // wrong-format file passes silently into the merge pipeline.
 func TestRunFileReader_RejectsBadMagic(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "bad.crun")
+	path := filepath.Join(dir, "bad.run")
 	// Pad past the header so the read doesn't fail with "short read" first.
 	junk := append([]byte{0xDE, 0xAD, 0xBE, 0xEF}, make([]byte, 64)...)
 	if err := os.WriteFile(path, junk, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	_, err := extsort.OpenCompressedRunFile(path, 4096)
+	_, err := extsort.OpenRunFile(path, 4096)
 	if !errors.Is(err, extsort.ErrInvalidMagic) {
 		t.Fatalf("err = %v, want ErrInvalidMagic", err)
 	}

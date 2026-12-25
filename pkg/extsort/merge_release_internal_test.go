@@ -52,7 +52,7 @@ func mergeBuildPipeline(t *testing.T, runFiles, memRuns int) *Pipeline {
 // runFilesLeft lists the run files still in dir.
 func runFilesLeft(t *testing.T, dir string) []string {
 	t.Helper()
-	left, err := filepath.Glob(filepath.Join(dir, "*.crun"))
+	left, err := filepath.Glob(filepath.Join(dir, "*.run"))
 	if err != nil {
 		t.Fatalf("glob run files: %v", err)
 	}
