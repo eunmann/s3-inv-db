@@ -97,7 +97,7 @@ S3 server; the script starts one in Docker unless `AWS_ENDPOINT_URL_S3`
 is already set. The pipeline benchmarks seed each inventory fixture
 (shape, format, size, chunk count) once per server and side, into a `fixture-*`
 bucket, and every later run of that side reuses it, so rounds don't
-re-upload. The script sets `S3INV_FIXTURE_TAG` to `base-<sha>` or `head`
+re-upload. The script sets `S3INV_FIXTURE_TAG` to the base commit or `head`
 for each side's runs, so head always builds from its own seeder's
 inventory, even when the change under test is to the seeder. The bucket
 name also carries a fingerprint of the seeder's output (a hash of a
