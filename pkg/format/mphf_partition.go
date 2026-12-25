@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -165,6 +166,9 @@ type MPHFBuild struct {
 	// every position in [0, n): equal when positions are one per key.
 	posSum  atomic.Uint64
 	wantSum atomic.Uint64
+
+	// partCRCs are the CRC-32Cs of the partitions' own spill files.
+	partCRCs []uint32
 
 	mphFile, slotsFile *hashedFile
 	created            []string
@@ -517,7 +521,7 @@ func (h *MPHFBuild) readPart(p int, s *partScratch, read []byte) error {
 		return nil
 	}
 	if h.plan.bits > spillBits {
-		return readSpill(&spillFile{path: partPath(h.b.spill.dir, p)}, n, read, decode)
+		return readSpill(&spillFile{path: partPath(h.b.spill.dir, p), crc: h.partCRCs[p]}, n, read, decode)
 	}
 	per := 1 << (spillBits - h.plan.bits)
 	for b := p * per; b < (p+1)*per; b++ {
@@ -618,7 +622,8 @@ func positionMix(x uint64) uint64 {
 // readSpill hands spill file sf's count records to fn: those in its
 // file (opened by path if it is not open) in chunks of buf, whole
 // records, then those still in its buf. It closes and removes the file
-// and drops buf. Records other than count fail.
+// and drops buf. Records other than count, or a file other than written,
+// fail, though fn may have seen some.
 func readSpill(sf *spillFile, count uint64, buf []byte, fn func(recs []byte) error) error {
 	tail := sf.buf
 	sf.buf = nil
@@ -634,7 +639,7 @@ func readSpill(sf *spillFile, count uint64, buf []byte, fn func(recs []byte) err
 		sf.f = f
 	}
 	if sf.f != nil {
-		err := errors.Join(readRecords(sf.f, count-inBuf, buf, fn), sf.closeFile())
+		err := errors.Join(readRecords(sf.f, count-inBuf, sf.crc, buf, fn), sf.closeFile())
 		if err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(sf.path), err)
 		}
@@ -649,13 +654,15 @@ func readSpill(sf *spillFile, count uint64, buf []byte, fn func(recs []byte) err
 	return fn(tail)
 }
 
-func readRecords(f *os.File, count uint64, buf []byte, fn func(recs []byte) error) error {
+func readRecords(f *os.File, count uint64, want uint32, buf []byte, fn func(recs []byte) error) error {
 	var off int64
+	var crc uint32
 	for left := count * spillRecordBytes; left > 0; {
 		chunk := buf[:min(uint64(len(buf)), left)]
 		if _, err := f.ReadAt(chunk, off); err != nil {
 			return fmt.Errorf("%w: read MPHF spill: %w", ErrMPHFLookupFailed, err)
 		}
+		crc = crc32.Update(crc, castagnoli(), chunk)
 		if err := fn(chunk); err != nil {
 			return err
 		}
@@ -664,6 +671,9 @@ func readRecords(f *os.File, count uint64, buf []byte, fn func(recs []byte) erro
 	}
 	if n, _ := f.ReadAt(buf[:1], off); n != 0 {
 		return fmt.Errorf("%w: MPHF spill holds more than its %d keys", ErrMPHFLookupFailed, count)
+	}
+	if crc != want {
+		return fmt.Errorf("%w: MPHF spill checksum differs", ErrMPHFLookupFailed)
 	}
 
 	return nil
@@ -674,6 +684,7 @@ func readRecords(f *os.File, count uint64, buf []byte, fn func(recs []byte) erro
 // of its bucket.
 func (h *MPHFBuild) split() error {
 	splitters := min(maxSplitters, h.maxWorkers)
+	h.partCRCs = make([]uint32, len(h.plan.counts))
 	var next atomic.Int64
 	errs := make([]error, splitters)
 	var wg sync.WaitGroup
@@ -707,8 +718,9 @@ func (h *MPHFBuild) splitBucket(b int, subs []spillFile, read []byte) error {
 	first := b * len(subs)
 	err := readSpill(&h.b.spill.files[b], h.plan.buckets[b], read, func(recs []byte) error {
 		for r := 0; r < len(recs); r += spillRecordBytes {
-			p := int(binary.LittleEndian.Uint64(recs[r:]) >> shift)
-			sf := &subs[p-first]
+			// Within the bucket, though a damaged record's hash may not be.
+			i := int(binary.LittleEndian.Uint64(recs[r:])>>shift) % len(subs)
+			sf, p := &subs[i], first+i
 			if err := sf.room(func() string { return partPath(dir, p) }); err != nil {
 				return err
 			}
@@ -726,6 +738,7 @@ func (h *MPHFBuild) splitBucket(b int, subs []spillFile, read []byte) error {
 		if sf.f != nil {
 			err = errors.Join(err, sf.closeFile())
 		}
+		h.partCRCs[first+i], sf.crc = sf.crc, 0
 	}
 
 	return err

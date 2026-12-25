@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -217,6 +218,7 @@ type spillFile struct {
 	f    *os.File
 	path string
 	buf  []byte
+	crc  uint32 // CRC-32C of the bytes written to the file
 }
 
 // spillPath is the spill file of bucket b, the keys whose hash's top
@@ -271,6 +273,7 @@ func (sf *spillFile) writeOut(path func() string) error {
 		}
 		sf.f, sf.path = f, name
 	}
+	sf.crc = crc32.Update(sf.crc, castagnoli(), sf.buf)
 	if _, err := sf.f.Write(sf.buf); err != nil {
 		return fmt.Errorf("write MPHF spill: %w", err)
 	}
