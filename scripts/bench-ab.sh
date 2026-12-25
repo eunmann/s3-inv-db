@@ -79,7 +79,7 @@ echo "base $base_ref ($base_sha) vs head (working tree $(git rev-parse --short H
 mapfile -t entries < <(grep -vE '^\s*(#|$)' "$suite")
 
 if grep -q '^integration' <<<"$(printf '%s\n' "${entries[@]}")" && [[ -z ${AWS_ENDPOINT_URL_S3:-} ]]; then
-	image=$(sed -n 's/^ *image: &s3-image //p' infra/docker-compose.yml)
+	image=$(sed -n '/^ *image: versity\/versitygw:/{s/^ *image: //p;q}' infra/docker-compose.yml)
 	s3_container="s3inv-bench-$$"
 	docker run -d --name "$s3_container" -p 127.0.0.1::9000 --tmpfs /data "$image" \
 		--port :9000 --access devaccess --secret devsecret posix /data >/dev/null ||
