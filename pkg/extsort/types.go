@@ -69,7 +69,8 @@ func (r *PrefixRow) appendClasses(dst []tiers.ClassStats) []tiers.ClassStats {
 func (r *PrefixRow) copyFrom(src *PrefixRow) {
 	classes := r.Classes[:0]
 	*r = *src
-	r.Classes = append(classes, src.Classes...)
+	r.Classes = classes
+	r.Classes = append(r.Classes, src.Classes...)
 }
 
 // Merge adds other's counts and bytes to r; Prefix and Depth are left
@@ -239,7 +240,7 @@ func load64(s string, i int) uint64 {
 }
 
 // runRecordWindow is the least of a run's stream a refill makes sure is
-// buffered: more than any record of a key S3 allows (1024 bytes) needs,
+// buffered: more than any record of a key S3 allows (maxKeyBytes) needs,
 // and small enough that the bytes decoded were read into the buffer
 // recently.
 const runRecordWindow = 4 << 10
@@ -491,6 +492,13 @@ type Config struct {
 	// the durable one.
 	TransientOutput bool
 }
+
+// ErrKeyTooLong is returned for an inventory row whose key is longer than
+// S3 allows: the build packs lengths and depths for keys up to that.
+var ErrKeyTooLong = errors.New("object key too long")
+
+// maxKeyBytes is the longest key S3 allows.
+const maxKeyBytes = 1024
 
 // ErrInventoryAnomalies is returned when an inventory chunk has rows
 // that can't be read exactly and Config.AllowAnomalies is off.

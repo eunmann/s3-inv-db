@@ -10,15 +10,14 @@ import (
 
 	"github.com/eunmann/s3-inv-db/pkg/extsort/events"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
-	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
 // deepKeyRows are the rows of one object whose key is depth slashes.
 func deepKeyRows(depth int) []*PrefixRow {
-	agg := NewAggregator(depth+1, 0)
-	agg.AddObject(strings.Repeat("/", depth), 1, tiers.Standard)
-	rows := agg.Drain()
-	SortPrefixRows(rows)
+	rows := make([]*PrefixRow, depth+1)
+	for d := range rows {
+		rows[d] = &PrefixRow{Prefix: strings.Repeat("/", d), Depth: uint16(d), Count: 1, TotalBytes: 1}
+	}
 
 	return rows
 }

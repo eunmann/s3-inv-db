@@ -65,14 +65,14 @@ func TestHeapReadingsUnderPressure(t *testing.T) {
 }
 
 // EstimatedMemoryUsage counts each new prefix once, with its key (the
-// parent's index and the segment), and a tier spread for each tier of
-// a node that comes to hold a second, whether from an object or from a
-// segment's node merged into it when the segment is mapped, and the
-// walk's scratch for each node before the first spill allocates it; a
+// parent's index and the segment), and the block of a node that comes to
+// hold a second class, whether from an object or from a segment's node
+// merged into it when the segment is mapped, each larger one it grows
+// to, and the walk's scratch for each node before the first spill allocates it; a
 // Drain starts it over. The node table and the scratch count at their
 // size, which a Drain keeps.
 func TestAggregatorEstimateCountsEachPrefix(t *testing.T) {
-	const node, h, spread = aggregatorNodeBytes, nodeKeyHeader, tierSpreadBytes
+	const node, h, class = aggregatorNodeBytes, nodeKeyHeader, classTotalsBytes
 	agg := NewAggregator(0, 0)
 	table := int64(tableSlotsFor(10_000)) * nodeSlotBytes
 	check := func(step string, want int64) {
@@ -90,12 +90,12 @@ func TestAggregatorEstimateCountsEachPrefix(t *testing.T) {
 	check("table", want)
 
 	agg.AddObject("top2", 1, tiers.GlacierIR)
-	// The root's second tier.
-	want += 2 * spread
-	check("second tier", want)
+	// The root's second class.
+	want += 2 * class
+	check("second class", want)
 	agg.AddObject("top3", 1, tiers.DeepArchive)
-	want += spread
-	check("third tier", want)
+	want += 4 * class
+	check("third class", want)
 
 	agg.StartSegment()
 	agg.AddObject("a/b/z", 1, tiers.GlacierFR)
@@ -105,8 +105,8 @@ func TestAggregatorEstimateCountsEachPrefix(t *testing.T) {
 
 	agg.AddObject("a/a/x", 1, tiers.Standard)
 	// Mapping merges the three into the main tree's: the root takes a
-	// fourth spread, "a/" and "a/b/" two each. Then "a/a/" is new.
-	want += 5*spread + node + (h + 2)
+	// fourth class, "a/" and "a/b/" a block each. Then "a/a/" is new.
+	want += 2*2*class + node + (h + 2)
 	check("mapped segment", want)
 	if got := agg.PrefixCount(); got != 5 {
 		t.Errorf("PrefixCount = %d, want 5", got)
@@ -392,7 +392,7 @@ type estimateObject struct {
 
 // checkEstimateTracksHeap adds objs to a new aggregator, spills them and
 // adds them again, as a worker does spill after spill. It logs per
-// prefix how much the live heap grew, the estimate and the tier spreads'
+// prefix how much the live heap grew, the estimate and the class blocks'
 // share of it, and fails unless the estimate is within 5% of the heap's
 // growth, and the estimate before the first spill is within 5% of the
 // heap the spill leaves but for the scratch that grows with a node's
@@ -431,9 +431,9 @@ func checkEstimateTracksHeap(t *testing.T, name string, objs []estimateObject) {
 	estimate := agg.EstimatedMemoryUsage()
 	prefixes := agg.PrefixCount()
 	per := func(b int64) float64 { return float64(b) / float64(prefixes) }
-	t.Logf("%s: %d objects, %d prefixes: heap %.1f B/prefix, estimate %.1f, of which tier spreads %.1f (%.1f per 100 nodes; %d slots)",
-		name, len(objs), prefixes, per(measured), per(estimate), per(int64(agg.spreadsUsed)*tierSpreadBytes),
-		100*float64(agg.spreadsUsed)/float64(prefixes), len(agg.children.slots))
+	t.Logf("%s: %d objects, %d prefixes: heap %.1f B/prefix, estimate %.1f, of which class blocks %.1f (%.1f entries per 100 nodes; %d slots)",
+		name, len(objs), prefixes, per(measured), per(estimate), per(int64(agg.blocksUsed)*classTotalsBytes),
+		100*float64(agg.blocksUsed)/float64(prefixes), len(agg.children.slots))
 	runtime.KeepAlive(agg)
 	runtime.KeepAlive(objs)
 	if lo, hi := measured*95/100, measured*105/100; estimate < lo || estimate > hi {

@@ -282,8 +282,8 @@ const (
 	bigSpoolDepths    = 32
 )
 
-// maxPrefixDepth is the most slashes an S3 key, at most 1024 bytes, has.
-const maxPrefixDepth = 1024
+// maxPrefixDepth is the most slashes an S3 key has.
+const maxPrefixDepth = maxKeyBytes
 
 // appendFile is a file opened for each Write, which appends to it.
 type appendFile string

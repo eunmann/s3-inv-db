@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/binary"
 	"fmt"
+	"math/bits"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -282,48 +283,42 @@ func TestAggregatorAdversarialOrdersAreExact(t *testing.T) {
 }
 
 // checkAggregatorAccounting recomputes from the nodes what the
-// aggregator has counted: the estimate (every node, its key and its tier
-// spreads, the node table's slots, the spill's scratch). It checks that
-// every tier spread belongs to one node and every live node's totals are
-// its tiers' sums, that the node table holds each live non-root node of
+// aggregator has counted: the estimate (every node, its key and the class
+// blocks, the node table's slots, the spill's scratch). It checks that
+// every block entry belongs to at most one node, that the node table holds each live non-root node of
 // the main tree once, under its key's hash, and that each node's stored
 // key names its parent.
 func checkAggregatorAccounting(t *testing.T, agg *Aggregator) {
 	t.Helper()
 	keyBytes := 0
-	spreadOwner := map[uint32]uint32{}
+	entryOwner := map[uint32]int{}
 	for i := range agg.used {
 		n := agg.node(uint32(i))
-		if n.segLen > 0 {
-			keyBytes += nodeKeyHeader + int(n.segLen)
+		if n.segLen() > 0 {
+			keyBytes += nodeKeyHeader + int(n.segLen())
 		}
-		for ref := n.tiers; ref != 0; ref = agg.spreadAt(ref).next {
-			if owner, ok := spreadOwner[ref]; ok || int(ref) > agg.spreadsUsed {
-				t.Fatalf("node %d has tier spread %d of %d, node %d's too: %v", i, ref, agg.spreadsUsed, owner, ok)
+		if n.class() != severalClasses {
+			if n.count == 0 || n.old > n.count || n.oldBytes > n.bytes {
+				t.Fatalf("node %d has %d objects, %d bytes, of them %d, %d noncurrent", i, n.count, n.bytes, n.old, n.oldBytes)
 			}
-			spreadOwner[ref] = uint32(i)
-		}
-		if agg.parent(uint32(i)) == deadNode {
+
 			continue
 		}
-		var count, size uint64
-		last := -1
-		for _, e := range agg.nodeSpread(n) {
-			if int(e.tier) <= last {
-				t.Fatalf("node %d has tier %d after %d", i, e.tier, last)
+		if bits.OnesCount32(n.old) < 2 {
+			t.Fatalf("node %d has a block for classes %#x", i, n.old)
+		}
+		for k, e := range agg.block(n) {
+			ref := n.count + uint32(k)
+			if owner, ok := entryOwner[ref]; ok || int(ref) >= agg.blocksUsed {
+				t.Fatalf("node %d has block entry %d of %d, node %d's too: %v", i, ref, agg.blocksUsed, owner, ok)
 			}
-			last = int(e.tier)
-			count += e.count
-			size += e.bytes
-		}
-		if count != n.count || size != n.bytes {
-			t.Fatalf("node %d has %d objects, %d bytes; its tiers add up to %d, %d", i, n.count, n.bytes, count, size)
+			entryOwner[ref] = i
+			if e.count == 0 || e.old > e.count || e.oldBytes > e.bytes {
+				t.Fatalf("node %d's class %d holds %+v", i, k, e)
+			}
 		}
 	}
-	if len(spreadOwner) != agg.spreadsUsed {
-		t.Fatalf("%d of %d tier spreads belong to a node", len(spreadOwner), agg.spreadsUsed)
-	}
-	want := int64(agg.used)*aggregatorNodeBytes + int64(keyBytes) + int64(agg.spreadsUsed)*tierSpreadBytes
+	want := int64(agg.used)*aggregatorNodeBytes + int64(keyBytes) + int64(agg.blocksUsed)*classTotalsBytes
 	if agg.bytes != want {
 		t.Fatalf("counted %d node bytes; the nodes have %d", agg.bytes, want)
 	}
@@ -340,7 +335,7 @@ func checkAggregatorAccounting(t *testing.T, agg *Aggregator) {
 			if p := agg.parent(uint32(i)); p < deadNode {
 				inTree[uint32(i)] = true
 				n := agg.node(uint32(i))
-				if got := binary.LittleEndian.Uint32(agg.segs.key(n.seg, n.segLen)); n.segLen > 0 && got != p {
+				if got := binary.LittleEndian.Uint32(agg.segs.key(n.seg, n.segLen())); n.segLen() > 0 && got != p {
 					t.Fatalf("node %d's key names parent %d, its parent is %d", i, got, p)
 				}
 			}

@@ -924,7 +924,7 @@ func (p *Pipeline) streamChunkIntoAggregator(ctx context.Context, fetched fetche
 		// The in-chunk spill check lets a big chunk spill before it
 		// outgrows the cap; reading the heap every row would only add
 		// overhead. Whether the aggregator can address another object
-		// (Full) is two compares, so every row checks it.
+		// (Full) is a few compares, so every row checks it.
 		midChunkFlushInterval = 50_000
 	)
 	var (
@@ -1008,8 +1008,12 @@ func (p *Pipeline) streamChunkIntoAggregator(ctx context.Context, fetched fetche
 }
 
 // rowTier returns the tier row counts in: its class, by size, and whether
-// it is a noncurrent version.
+// it is a noncurrent version. It fails for a class AWS does not document
+// and a key longer than S3 allows.
 func rowTier(row *s3inventory.Row) (tiers.ID, error) {
+	if len(row.Key) > maxKeyBytes {
+		return 0, fmt.Errorf("%w: %d bytes, at most %d", ErrKeyTooLong, len(row.Key), maxKeyBytes)
+	}
 	id, err := tiers.FromS3(row.StorageClass, row.AccessTier)
 	if err != nil {
 		return 0, err //nolint:wrapcheck // the caller names the row
