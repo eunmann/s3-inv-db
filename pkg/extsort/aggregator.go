@@ -70,9 +70,6 @@ type Aggregator struct {
 	// blocksUsed is how many entries of blocks the nodes since the last
 	// spill have taken.
 	blocksUsed int
-	// freeBlocks[k] starts the list of outgrown blocks of k entries, 0
-	// for none: see newBlock.
-	freeBlocks [tiers.NumTiers + 1]uint32
 	// row is encodeNode's scratch.
 	row PrefixRow
 	// root is the main tree's root node, or noNode.
@@ -285,23 +282,22 @@ func (a *Aggregator) addClass(n *aggNode, class tiers.ID, v classTotals) {
 }
 
 // insertClass adds the class of bit to n, with an empty entry at i in
-// its block, which moves to one an entry longer unless n had one class.
+// its block, which moves to one of twice the size when full.
 func (a *Aggregator) insertClass(n *aggNode, bit uint32, i int) {
-	from, at := a.block(n), n.count
+	from := a.block(n)
 	n.old |= bit
-	if len(from) >= minBlockLen {
-		n.count = a.newBlock(len(from) + 1)
+	if k := len(from); k >= minBlockLen && k&(k-1) == 0 {
+		n.count = a.newBlock(min(2*k, int(tiers.NumTiers)))
 	}
 	// Loops, since most blocks are too short to be worth a memmove.
 	to := a.block(n)
 	for k := len(from); k > i; k-- {
 		to[k] = from[k-1]
 	}
-	if len(from) >= minBlockLen {
+	if &to[0] != &from[0] {
 		for k := range i {
 			to[k] = from[k]
 		}
-		a.freeBlock(from, at)
 	}
 	to[i] = classTotals{}
 }
@@ -313,9 +309,9 @@ type classTotals struct {
 	count, old      uint32
 }
 
-// Blocks are cut from slabs of blockSlabLen entries, as many as the node
-// has classes. A block a node outgrows goes to the next node that needs
-// one of its size.
+// Blocks are cut from slabs of blockSlabLen entries: minBlockLen of
+// them, or as many times two as the node's classes need, up to one for
+// every class. A block a node outgrows is not used again before a spill.
 const (
 	blockSlabLen = 4096
 	minBlockLen  = 2
@@ -323,11 +319,6 @@ const (
 
 // newBlock returns the index of the first of size entries, not cleared.
 func (a *Aggregator) newBlock(size int) uint32 {
-	if at := a.freeBlocks[size]; at != 0 {
-		a.freeBlocks[size] = a.blocks[(at-1)/blockSlabLen][(at-1)%blockSlabLen].count
-
-		return at - 1
-	}
 	used := a.blocksUsed
 	if left := blockSlabLen - used%blockSlabLen; left < size {
 		a.blocksUsed += left
@@ -340,13 +331,6 @@ func (a *Aggregator) newBlock(size int) uint32 {
 	a.bytes += int64(a.blocksUsed-used) * classTotalsBytes
 
 	return uint32(at)
-}
-
-// freeBlock puts b, the block at index at, on the list of its size, which
-// each block's first count links by index plus one.
-func (a *Aggregator) freeBlock(b []classTotals, at uint32) {
-	b[0].count = a.freeBlocks[len(b)]
-	a.freeBlocks[len(b)] = at + 1
 }
 
 // block returns the entries of n, a node of several classes.
@@ -886,7 +870,6 @@ func (a *Aggregator) soleRun() (int, bool) {
 func (a *Aggregator) reset() {
 	a.children.reset()
 	a.used, a.dead, a.blocksUsed, a.objects, a.bytes = 0, 0, 0, 0, 0
-	a.freeBlocks = [tiers.NumTiers + 1]uint32{}
 	a.root = noNode
 	a.segs.reset()
 	// The cached path points at nodes the next use recycles.
