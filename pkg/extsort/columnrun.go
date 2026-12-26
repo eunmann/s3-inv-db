@@ -34,7 +34,7 @@ import (
 //	small    shared uvarint, then with bit 7 the suffix's length
 //
 // A row's depth is its prefix's slashes. A block is its header, then the
-// columns; a block without rows ends the file.
+// columns.
 const (
 	columnSame  = 30
 	columnMask  = 31
@@ -45,10 +45,11 @@ const (
 
 	numColumns       = 3
 	columnBlockBytes = 128 << 10
-	// A block's header: a CRC-32C of all that follows, the rows before
-	// the block and in it, and each column's length decoded and stored;
-	// equal lengths mean it is stored as it is.
-	columnHeaderBytes = 4 + 8 + 4 + numColumns*8
+	// A block's header: a CRC-32C, its rows, and each column's length
+	// decoded and stored; equal lengths mean it is stored as it is. The
+	// CRC covers the file's blocks so far, bar their CRCs, so none can go
+	// missing or change places.
+	columnHeaderBytes = 4 + 4 + numColumns*8
 	// MaxColumnBytes is more than any column of a block holds: a block's
 	// target and its last row.
 	maxColumnBytes = columnBlockBytes + 64<<10
@@ -82,8 +83,8 @@ type columnEncoder struct {
 	block columnBlock
 	out   []byte
 	last  rowStats
-	rows  uint64 // before the block
-	n     uint32 // in it
+	crc   uint32
+	n     uint32 // the block's rows
 }
 
 // add implements rowSink.
@@ -154,8 +155,7 @@ func (c *columnEncoder) flush() error {
 	var head [columnHeaderBytes]byte
 	out := c.out[:0]
 	out = append(out, head[:]...)
-	binary.LittleEndian.PutUint64(out[4:], c.rows)
-	binary.LittleEndian.PutUint32(out[12:], c.n)
+	binary.LittleEndian.PutUint32(out[4:], c.n)
 	for i, col := range c.block.cols() {
 		raw, start := *col, len(out)
 		if len(raw) > 0 {
@@ -164,14 +164,13 @@ func (c *columnEncoder) flush() error {
 		if len(out)-start >= len(raw) {
 			out = append(out[:start], raw...)
 		}
-		binary.LittleEndian.PutUint32(out[16+8*i:], uint32(len(raw)))
-		binary.LittleEndian.PutUint32(out[20+8*i:], uint32(len(out)-start))
+		binary.LittleEndian.PutUint32(out[8+8*i:], uint32(len(raw)))
+		binary.LittleEndian.PutUint32(out[12+8*i:], uint32(len(out)-start))
 		*col = raw[:0]
 	}
-	binary.LittleEndian.PutUint32(out, crc32.Checksum(out[4:], scratchCRC))
-	c.out = out
-	c.rows += uint64(c.n)
-	c.n = 0
+	c.crc = crc32.Update(c.crc, scratchCRC, out[4:])
+	binary.LittleEndian.PutUint32(out, c.crc)
+	c.out, c.n = out, 0
 	if _, err := c.w.Write(out); err != nil {
 		return fmt.Errorf("write run block: %w", err)
 	}
@@ -179,12 +178,10 @@ func (c *columnEncoder) flush() error {
 	return nil
 }
 
-// close writes the last block and the one that ends the file.
+// close writes the last block.
 func (c *columnEncoder) close() error {
-	if c.n > 0 {
-		if err := c.flush(); err != nil {
-			return err
-		}
+	if c.n == 0 {
+		return nil
 	}
 
 	return c.flush()
@@ -200,26 +197,23 @@ type columnDecoder struct {
 	small recordCursor
 	stats recordCursor
 	text  int
+	crc   uint32
 	left  uint32 // rows left in the block
-	rows  uint64 // before the end of the block
 	last  rowStats
 	prev  string
 	ends  []int // the lengths of prev's ancestors and itself, by depth less one
 	arena prefixArena
 }
 
-// load reads the next block: io.EOF at the one that ends the file.
+// load reads the next block: io.EOF after the file's last.
 func (d *columnDecoder) load() error {
-	if d.small.off != len(d.small.b) || d.stats.off != len(d.stats.b) || d.text != len(d.block.text) {
-		return fmt.Errorf("%w: a block holds more than its rows", errRunRecordCorrupt)
-	}
-	if err := readRunBytes(d.r, d.head[:]); err != nil {
-		return err
+	if n, err := io.ReadFull(d.r, d.head[:]); err != nil {
+		return cutShort(n, err)
 	}
 	h := d.head[:]
 	var stored int
 	for i := range numColumns {
-		raw, n := binary.LittleEndian.Uint32(h[16+8*i:]), binary.LittleEndian.Uint32(h[20+8*i:])
+		raw, n := binary.LittleEndian.Uint32(h[8+8*i:]), binary.LittleEndian.Uint32(h[12+8*i:])
 		if raw > maxColumnBytes || n > raw {
 			return fmt.Errorf("%w: a column of %d bytes in %d", errRunRecordCorrupt, raw, n)
 		}
@@ -229,17 +223,15 @@ func (d *columnDecoder) load() error {
 		d.in = make([]byte, stored+stored/8)
 	}
 	in := d.in[:stored]
-	if err := readRunBytes(d.r, in); err != nil {
-		return err
+	if _, err := io.ReadFull(d.r, in); err != nil {
+		return cutShort(len(h), err)
 	}
-	if crc32.Update(crc32.Checksum(h[4:], scratchCRC), scratchCRC, in) != binary.LittleEndian.Uint32(h) {
+	d.crc = crc32.Update(crc32.Update(d.crc, scratchCRC, h[4:]), scratchCRC, in)
+	if d.crc != binary.LittleEndian.Uint32(h) {
 		return fmt.Errorf("%w: a block's checksum differs", errRunRecordCorrupt)
 	}
-	if before := binary.LittleEndian.Uint64(h[4:]); before != d.rows {
-		return fmt.Errorf("%w: a block after %d rows says %d", errRunRecordCorrupt, d.rows, before)
-	}
 	for i, col := range d.block.cols() {
-		raw, n := int(binary.LittleEndian.Uint32(h[16+8*i:])), int(binary.LittleEndian.Uint32(h[20+8*i:]))
+		raw, n := int(binary.LittleEndian.Uint32(h[8+8*i:])), int(binary.LittleEndian.Uint32(h[12+8*i:]))
 		if raw == n {
 			*col = append((*col)[:0], in[:n]...)
 		} else {
@@ -254,38 +246,23 @@ func (d *columnDecoder) load() error {
 		}
 		in = in[n:]
 	}
-	d.left = binary.LittleEndian.Uint32(h[12:])
-	d.rows += uint64(d.left)
+	d.left = binary.LittleEndian.Uint32(h[4:])
 	d.small, d.stats, d.text = recordCursor{b: d.block.small}, recordCursor{b: d.block.stats}, 0
-	if d.left == 0 {
-		return d.end()
-	}
 
 	return nil
 }
 
-// end checks that nothing follows the last block: io.EOF if so.
-func (d *columnDecoder) end() error {
-	if n, err := io.ReadFull(d.r, d.head[:1]); n > 0 {
-		return fmt.Errorf("%w: run goes on after its last block", errRunRecordCorrupt)
-	} else if !errors.Is(err, io.EOF) {
-		return fmt.Errorf("read to the end of the run: %w", err)
-	}
-
-	return io.EOF
-}
-
-// readRunBytes fills b from r, a run file: errRunRecordCorrupt, never
-// io.EOF, if it ends first.
-func readRunBytes(r io.Reader, b []byte) error {
-	switch _, err := io.ReadFull(r, b); {
+// cutShort is the error of a run file's read that failed with err, n
+// bytes into a block or the header: io.EOF only if n is zero.
+func cutShort(n int, err error) error {
+	switch {
+	case n == 0 && errors.Is(err, io.EOF):
+		return io.EOF
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return fmt.Errorf("%w: run cut short", errRunRecordCorrupt)
-	case err != nil:
-		return fmt.Errorf("read run: %w", err)
 	}
 
-	return nil
+	return fmt.Errorf("read run: %w", err)
 }
 
 // next reads the next row into row and returns how many bytes of the

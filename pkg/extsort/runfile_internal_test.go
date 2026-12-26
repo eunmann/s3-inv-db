@@ -148,7 +148,7 @@ func TestRunFileDamage(t *testing.T) {
 	rng := rand.New(rand.NewPCG(321, 1))
 	rows := randomSortedRows(rng, 60)
 	dir := t.TempDir()
-	// Two blocks and the one that ends the file.
+	// Two blocks.
 	runFile := func(name string, rows []PrefixRow) ([]byte, []int) {
 		path := filepath.Join(dir, name)
 		w, err := NewCompressedRunWriter(path)
@@ -213,16 +213,16 @@ func TestRunFileDamage(t *testing.T) {
 		fewer, _ := runFile("fewer.crun", rows[:n])
 		check("cut to rows", n, append(bytes.Clone(whole[:compressedRunFileHeader]), fewer[compressedRunFileHeader:]...))
 	}
-	first, second, last := whole[ends[0]:ends[1]], whole[ends[1]:ends[2]], whole[ends[2]:]
+	first, second := whole[ends[0]:ends[1]], whole[ends[1]:]
 	head := whole[:compressedRunFileHeader]
 	for i, blocks := range [][][]byte{
-		{head, second, last},               // a block lost
-		{head, first, last},                // the other
-		{head, first, first, second, last}, // one twice
-		{head, second, first, last},        // out of order
-		{whole, last},                      // ended twice
-		{whole, first, second, last},       // a run after it
-		{whole, {0}},                       // a byte after it
+		{head, second},               // a block lost
+		{head, first},                // the other
+		{head, first, first, second}, // one twice
+		{head, first, first},         // one for the other
+		{head, second, first},        // out of order
+		{whole, first, second},       // a run after it
+		{whole, {0}},                 // a byte after it
 	} {
 		check("blocks rearranged", i, slices.Concat(blocks...))
 	}

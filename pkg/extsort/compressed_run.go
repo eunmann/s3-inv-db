@@ -174,8 +174,8 @@ func OpenCompressedRunFile(path string) (*CompressedRunReader, error) {
 		return nil, fmt.Errorf("open compressed run file: %w", err)
 	}
 	var header [compressedRunFileHeader]byte
-	if err := readRunBytes(f, header[:]); err != nil {
-		return nil, errors.Join(err, f.Close())
+	if _, err := io.ReadFull(f, header[:]); err != nil {
+		return nil, errors.Join(cutShort(len(header), err), f.Close())
 	}
 	switch magic, version := binary.LittleEndian.Uint32(header[0:]), binary.LittleEndian.Uint32(header[4:]); {
 	case magic != runFileMagic:
@@ -214,13 +214,11 @@ func (r *CompressedRunReader) readNext(into *PrefixRow) (int, error) {
 	shared, err := r.records.next(into)
 	switch {
 	case errors.Is(err, io.EOF) && r.read != r.count:
-		return 0, fmt.Errorf("%w: run ends after %d of %d records", errRunRecordCorrupt, r.read, r.count)
+		return 0, fmt.Errorf("%w: run holds %d records, its header says %d", errRunRecordCorrupt, r.read, r.count)
 	case err != nil:
 		r.ended = errors.Is(err, io.EOF)
 
 		return 0, err
-	case r.read == r.count:
-		return 0, fmt.Errorf("%w: run goes on after its %d records", errRunRecordCorrupt, r.count)
 	}
 	r.read++
 
@@ -291,7 +289,7 @@ func acquireColumnEncoder(w io.Writer) (*columnEncoder, error) {
 }
 
 func releaseColumnEncoder(c *columnEncoder) {
-	c.w, c.last, c.rows, c.n = nil, rowStats{}, 0, 0
+	c.w, c.last, c.crc, c.n = nil, rowStats{}, 0, 0
 	for _, col := range c.block.cols() {
 		*col = (*col)[:0]
 	}

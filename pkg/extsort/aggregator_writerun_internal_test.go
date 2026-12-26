@@ -250,7 +250,7 @@ func TestAggregatorWriteRunAllocatesNothing(t *testing.T) {
 			t.Fatalf("WriteRun: %v", err)
 		}
 	}
-	for w.blocks.rows == 0 { // the first block grows the writer's buffers
+	for w.blocks.crc == 0 { // the first block grows the writer's buffers
 		cycle()
 	}
 	if allocs := testing.AllocsPerRun(10, cycle); allocs != 0 {
