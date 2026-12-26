@@ -44,7 +44,7 @@ func TestCompressedRunFile(t *testing.T) {
 		rows[0].AddTier(tiers.GlacierFR, 3, 300)
 
 		// Write compressed
-		writer, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{})
+		writer, err := extsort.NewCompressedRunWriter(path)
 		if err != nil {
 			t.Fatalf("create writer: %v", err)
 		}
@@ -58,7 +58,7 @@ func TestCompressedRunFile(t *testing.T) {
 		}
 
 		// Read compressed
-		reader, err := extsort.OpenCompressedRunFile(path, 0)
+		reader, err := extsort.OpenCompressedRunFile(path)
 		if err != nil {
 			t.Fatalf("open reader: %v", err)
 		}
@@ -111,7 +111,7 @@ func TestCompressedRunFile(t *testing.T) {
 			{Prefix: "m/", Depth: 1, Count: 3, TotalBytes: 300},
 		}
 
-		writer, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{})
+		writer, err := extsort.NewCompressedRunWriter(path)
 		if err != nil {
 			t.Fatalf("create writer: %v", err)
 		}
@@ -123,7 +123,7 @@ func TestCompressedRunFile(t *testing.T) {
 		}
 
 		// Read back and verify sorted order
-		reader, err := extsort.OpenCompressedRunFile(path, 0)
+		reader, err := extsort.OpenCompressedRunFile(path)
 		if err != nil {
 			t.Fatalf("open reader: %v", err)
 		}
@@ -148,7 +148,7 @@ func TestCompressedRunFile(t *testing.T) {
 		const numRows = 10000
 
 		// Write many rows
-		writer, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{})
+		writer, err := extsort.NewCompressedRunWriter(path)
 		if err != nil {
 			t.Fatalf("create writer: %v", err)
 		}
@@ -168,7 +168,7 @@ func TestCompressedRunFile(t *testing.T) {
 		}
 
 		// Verify count
-		reader, err := extsort.OpenCompressedRunFile(path, 0)
+		reader, err := extsort.OpenCompressedRunFile(path)
 		if err != nil {
 			t.Fatalf("open reader: %v", err)
 		}
@@ -193,63 +193,18 @@ func TestCompressedRunFile(t *testing.T) {
 		}
 	})
 
-	t.Run("compression levels", func(t *testing.T) {
-		tmpDir := t.TempDir()
-
-		levels := []extsort.CompressionLevel{
-			extsort.CompressionFastest,
-			extsort.CompressionDefault,
-			extsort.CompressionBetter,
-		}
-
-		for _, level := range levels {
-			path := filepath.Join(tmpDir, fmt.Sprintf("level%d.crun", level))
-
-			writer, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{
-				CompressionLevel: level,
-			})
-			if err != nil {
-				t.Fatalf("level %d: create writer: %v", level, err)
-			}
-			for i := range 100 {
-				row := &extsort.PrefixRow{
-					Prefix:     fmt.Sprintf("data/%d/", i),
-					Depth:      2,
-					Count:      uint64(i),
-					TotalBytes: uint64(i * 100),
-				}
-				if err := writer.Write(row); err != nil {
-					t.Fatalf("level %d: write: %v", level, err)
-				}
-			}
-			if err := writer.Close(); err != nil {
-				t.Fatalf("level %d: close: %v", level, err)
-			}
-
-			// Verify readable
-			reader, err := extsort.OpenCompressedRunFile(path, 0)
-			if err != nil {
-				t.Fatalf("level %d: open: %v", level, err)
-			}
-			if reader.Count() != 100 {
-				t.Errorf("level %d: expected count 100, got %d", level, reader.Count())
-			}
-			reader.Close()
-		}
-	})
-
 	t.Run("remove file", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		path := filepath.Join(tmpDir, "test.crun")
 
-		writer, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{})
+		writer, err := extsort.NewCompressedRunWriter(path)
 		if err != nil {
 			t.Fatalf("create writer: %v", err)
 		}
 		writer.Write(&extsort.PrefixRow{Prefix: "test/"})
 		writer.Close()
 
-		reader, err := extsort.OpenCompressedRunFile(path, 0)
+		reader, err := extsort.OpenCompressedRunFile(path)
 		if err != nil {
 			t.Fatalf("open reader: %v", err)
 		}
@@ -286,7 +241,7 @@ func TestCompressedRunSize(t *testing.T) {
 		rawSize += int64(4 + len(rows[i].Prefix) + 2 + 8 + 8)
 	}
 
-	writer, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{})
+	writer, err := extsort.NewCompressedRunWriter(path)
 	if err != nil {
 		t.Fatalf("create compressed writer: %v", err)
 	}
@@ -315,7 +270,7 @@ func TestCompressedRunEmptyFile(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "empty.crun")
 
-	writer, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{})
+	writer, err := extsort.NewCompressedRunWriter(path)
 	if err != nil {
 		t.Fatalf("create writer: %v", err)
 	}
@@ -323,7 +278,7 @@ func TestCompressedRunEmptyFile(t *testing.T) {
 		t.Fatalf("close writer: %v", err)
 	}
 
-	reader, err := extsort.OpenCompressedRunFile(path, 0)
+	reader, err := extsort.OpenCompressedRunFile(path)
 	if err != nil {
 		t.Fatalf("open reader: %v", err)
 	}

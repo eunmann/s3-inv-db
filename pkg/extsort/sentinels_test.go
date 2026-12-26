@@ -22,7 +22,7 @@ func TestRunFileReader_RejectsBadMagic(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	_, err := extsort.OpenCompressedRunFile(path, 4096)
+	_, err := extsort.OpenCompressedRunFile(path)
 	if !errors.Is(err, extsort.ErrInvalidMagic) {
 		t.Fatalf("err = %v, want ErrInvalidMagic", err)
 	}

@@ -68,6 +68,7 @@ stack has grouping content from the first boot.
 | `many_classes` | 15 | 2 | A few objects per directory, in any storage class |
 | `deep_pyramid` | 256 (leaf) | 10 | Narrow-top / wide-bottom shape with long descriptive segments — the regime where the prefix dictionary pays off |
 | `unique_dirs` | 1000 users | 3 | `uploads/<user>/<uuid>/<file>`: a directory per object, about one prefix per object |
+| `hash_dirs` | 256 | 4 | `blobs/sha256/<ab>/<sha256>/data`: a directory per object, its name a hash |
 
 ## Mixed-size mixes
 

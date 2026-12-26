@@ -1079,15 +1079,7 @@ func (p *Pipeline) flushAggregator(ctx context.Context, agg *Aggregator, workerI
 	p.runFilesMu.Unlock()
 	runPath := filepath.Join(p.tempDir, fmt.Sprintf("run_%04d.crun", runIdx))
 
-	// Run file buffer: a fixed 4 MiB is well above the syscall sweet
-	// spot for sequential writes and bounded per-worker, so no need to
-	// derive it from a fractional memory partition.
-	const bufferSize = DefaultRunBufferSize
-
-	writer, err := NewCompressedRunWriter(runPath, CompressedRunWriterOptions{
-		BufferSize:       int(bufferSize),
-		CompressionLevel: CompressionFastest, // Optimize for write speed during ingest
-	})
+	writer, err := NewCompressedRunWriter(runPath)
 	if err != nil {
 		return fmt.Errorf("create run file: %w", err)
 	}
@@ -1133,7 +1125,6 @@ func (p *Pipeline) flushAggregator(ctx context.Context, agg *Aggregator, workerI
 		Str("prefixes", humanfmt.Count(int64(rows))).
 		Int("prefixes_count", rows).
 		Str("aggregator_memory", humanfmt.Bytes(aggMemory)).
-		Str("buffer_size", humanfmt.Bytes(bufferSize)).
 		Str("duration", humanfmt.Duration(flushDuration)).
 		Dur("duration_ms", flushDuration).
 		Msg("run file written")
@@ -1178,14 +1169,14 @@ type mergeBuildResult struct {
 // of p.runFiles and p.memRuns, plus a cleanup closure. A lone run,
 // in memory or on disk, is wrapped directly. Otherwise the parallel
 // merger merges both kinds and writes no final merged file.
-func (p *Pipeline) runMergePhase(ctx context.Context, log *zerolog.Logger, numRunFiles, numWorkers, maxFanIn int, perReaderBuffer int64) (RowIterator, func() error, MergeStatistics, error) {
+func (p *Pipeline) runMergePhase(ctx context.Context, log *zerolog.Logger, numRunFiles, numWorkers, maxFanIn int) (RowIterator, func() error, MergeStatistics, error) {
 	if numRunFiles == 0 && len(p.memRuns) == 1 {
 		run := p.memRuns[0]
 
 		return &singleRunIterator{reader: run}, run.Close, MergeStatistics{}, nil
 	}
 	if numRunFiles == 1 && len(p.memRuns) == 0 {
-		reader, err := OpenCompressedRunFile(p.runFiles[0], int(perReaderBuffer))
+		reader, err := OpenCompressedRunFile(p.runFiles[0])
 		if err != nil {
 			return nil, nil, MergeStatistics{}, fmt.Errorf("open single run: %w", err)
 		}
@@ -1201,12 +1192,10 @@ func (p *Pipeline) runMergePhase(ctx context.Context, log *zerolog.Logger, numRu
 		}, MergeStatistics{}, nil
 	}
 	parallelMerger := NewParallelMerger(ParallelMergeConfig{
-		NumWorkers:       numWorkers,
-		MaxFanIn:         maxFanIn,
-		BufferSize:       int(perReaderBuffer),
-		TempDir:          p.tempDir,
-		CompressionLevel: CompressionFastest,
-		memoryRuns:       len(p.memRuns),
+		NumWorkers: numWorkers,
+		MaxFanIn:   maxFanIn,
+		TempDir:    p.tempDir,
+		memoryRuns: len(p.memRuns),
 		OnRoundComplete: func(round, remaining int) {
 			p.reportProgress("merging", int64(numRunFiles-remaining), int64(numRunFiles))
 			p.publish(events.Event{
@@ -1265,12 +1254,7 @@ func (p *Pipeline) runMergeBuildPhase(ctx context.Context, outDir string) (merge
 		return mergeBuildResult{}, nil
 	}
 
-	// Per-reader buffer for the k-way merge. Bounded constant rather
-	// than a fraction of a budget — each reader's working set is
-	// dominated by its inflight prefix-row decode, not this buffer.
 	numRunFiles := len(p.runFiles)
-	const perReaderBuffer int64 = mergeReaderBufferSize
-
 	merge := p.config.Merge.withDefaults()
 	numWorkers, maxFanIn := merge.NumWorkers, merge.MaxFanIn
 
@@ -1278,10 +1262,9 @@ func (p *Pipeline) runMergeBuildPhase(ctx context.Context, outDir string) (merge
 		Int("run_files_count", numRunFiles).
 		Int("memory_runs_count", len(p.memRuns)).
 		Int("max_fan_in", maxFanIn).
-		Int64("per_reader_buffer_kb", perReaderBuffer/1024).
 		Msg("merge phase starting")
 
-	mergeIter, cleanupIntermediates, mergeStats, err := p.runMergePhase(ctx, log, numRunFiles, numWorkers, maxFanIn, perReaderBuffer)
+	mergeIter, cleanupIntermediates, mergeStats, err := p.runMergePhase(ctx, log, numRunFiles, numWorkers, maxFanIn)
 	if err != nil {
 		return mergeBuildResult{}, err
 	}

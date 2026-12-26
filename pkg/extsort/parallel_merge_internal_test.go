@@ -19,7 +19,7 @@ func createTestRunFile(t *testing.T, dir, name string, prefixes []string, countO
 	t.Helper()
 	path := filepath.Join(dir, name)
 
-	writer, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{})
+	writer, err := NewCompressedRunWriter(path)
 	if err != nil {
 		t.Fatalf("create run file %s: %v", name, err)
 	}
@@ -326,14 +326,14 @@ func TestParallelMerger_TierDataPreserved(t *testing.T) {
 	path1 := filepath.Join(tmpDir, "run1.crun")
 	path2 := filepath.Join(tmpDir, "run2.crun")
 
-	w1, _ := NewCompressedRunWriter(path1, CompressedRunWriterOptions{})
+	w1, _ := NewCompressedRunWriter(path1)
 	row1 := &PrefixRow{Prefix: "data/"}
 	row1.AddTier(tiers.Standard, 5, 500)
 	row1.AddTier(tiers.GlacierFR, 5, 500)
 	w1.Write(row1)
 	w1.Close()
 
-	w2, _ := NewCompressedRunWriter(path2, CompressedRunWriterOptions{})
+	w2, _ := NewCompressedRunWriter(path2)
 	row2 := &PrefixRow{Prefix: "data/"}
 	row2.AddTier(tiers.Standard, 15, 1500)
 	row2.AddTier(tiers.GlacierIR, 5, 500)
@@ -385,9 +385,6 @@ func TestParallelMerger_DefaultsFromConfig(t *testing.T) {
 			cfg := NewParallelMerger(c.in).config
 			if got := (MergeConfig{NumWorkers: cfg.NumWorkers, MaxFanIn: cfg.MaxFanIn}); got != c.want {
 				t.Errorf("merger config %+v, want %+v", got, c.want)
-			}
-			if cfg.BufferSize != mergeReaderBufferSize {
-				t.Errorf("buffer size %d, want %d", cfg.BufferSize, mergeReaderBufferSize)
 			}
 		})
 	}

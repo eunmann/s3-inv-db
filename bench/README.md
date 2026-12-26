@@ -187,7 +187,7 @@ Ingestion (`bench/suite/ingest.txt`):
 
 - `internal/loader` `BenchmarkPipeline` at 1M objects (realistic,
   deep-pyramid and realistic_sorted shapes, realistic from Parquet, and
-  the old-version and many-class entries; see the fixtures below):
+  the hash_dirs, old-version and many-class entries; see the fixtures below):
   the real `Pipeline.Run` end to end through the local S3 server.
   Seconds per op; also reports `input_B` (the data files a build
   downloads), `peak_heap_B`, `disk_B` (the index), `runs` (sorted runs
@@ -217,7 +217,7 @@ Ingestion (`bench/suite/ingest.txt`):
 - `pkg/format` `BenchmarkMPHFBuild` at 1M prefixes: the MPHF finalize
   step on its own, with `peak_heap_B`.
 - `pkg/extsort` `BenchmarkFinalMerge`: 48 or 128 spilled runs merged
-  under a 256 MiB or 1 GiB `GOMEMLIMIT`, heavy, light and no key overlap;
+  under a 128 MiB or 1 GiB `GOMEMLIMIT`, heavy, light and no key overlap;
   reports `peak_heap_B`, `rounds` and `round_bytes` (fan-in sizing).
 - `pkg/tiers` `BenchmarkFromS3`: storage class and access tier to tier
   ID, once per row, for canonical, Intelligent-Tiering and lowercase
@@ -244,7 +244,9 @@ over two storage classes and over every one, so most prefixes hold
 several.
 Unique_dirs (`uploads/<user>/<uuid>/<file>`, a directory per object)
 is in the gate only with `versions=all`; it sizes scratch and index
-disk for prefix-heavy inventories (docs/operations.md). An A/B across a
+disk for prefix-heavy inventories (docs/operations.md). Hash_dirs
+(`blobs/sha256/<ab>/<sha256>/data`) names each object's directory by a
+hash, which scratch compression can shrink least. An A/B across a
 seeder change builds different fixtures on each side, so its pipeline numbers are a
 new baseline, not a regression signal.
 

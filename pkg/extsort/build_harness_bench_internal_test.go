@@ -47,7 +47,6 @@ const (
 	// ShouldWorkerFlush reads MemStats; cadence it to avoid timing skew.
 	harnessFlushCheckInterval = 10_000
 	harnessSingleWorker       = 1
-	harnessRunBufferSize      = DefaultRunBufferSize
 )
 
 func runShapeHarness(b *testing.B, cfg benchutil.GeneratorConfig) {
@@ -171,10 +170,7 @@ func buildIndexBounded(cfg benchutil.GeneratorConfig, outDir, tempDir string) (*
 
 func flushAggregatorToRun(agg *Aggregator, tempDir string, runIdx int) (string, error) {
 	path := filepath.Join(tempDir, fmt.Sprintf("harness_run_%04d.crun", runIdx))
-	writer, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{
-		BufferSize:       harnessRunBufferSize,
-		CompressionLevel: CompressionFastest,
-	})
+	writer, err := NewCompressedRunWriter(path)
 	if err != nil {
 		return "", fmt.Errorf("create run file: %w", err)
 	}
@@ -213,7 +209,7 @@ func buildFromRuns(outDir, tempDir string, runFiles []string, finalRows []*Prefi
 			}
 			merged = append(merged, tail)
 		}
-		iter, ierr := NewMergeIterator(merged, harnessRunBufferSize)
+		iter, ierr := NewMergeIterator(merged)
 		if ierr != nil {
 			return 0, fmt.Errorf("open merge iterator: %w", ierr)
 		}
@@ -240,10 +236,7 @@ func buildFromRuns(outDir, tempDir string, runFiles []string, finalRows []*Prefi
 
 func writeFinalRun(tempDir string, rows []*PrefixRow, runIdx int) (string, error) {
 	path := filepath.Join(tempDir, fmt.Sprintf("harness_run_%04d.crun", runIdx))
-	writer, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{
-		BufferSize:       harnessRunBufferSize,
-		CompressionLevel: CompressionFastest,
-	})
+	writer, err := NewCompressedRunWriter(path)
 	if err != nil {
 		return "", fmt.Errorf("create final run file: %w", err)
 	}

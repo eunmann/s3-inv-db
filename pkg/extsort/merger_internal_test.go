@@ -28,7 +28,7 @@ var mergeTestStems = []string{"", "", "bucket/", "bucket/logs/2024/", "xxxxxxxxx
 // alone, as in a real run, and its stats on seed: one tier to every
 // class, current and noncurrent.
 func mergeTestRow(prefix string, seed uint64) PrefixRow {
-	row := PrefixRow{Prefix: prefix, Depth: uint16(len(prefix) % 9)}
+	row := PrefixRow{Prefix: prefix, Depth: uint16(strings.Count(prefix, "/"))}
 	n := uint64(1)
 	switch seed % 7 {
 	case 3:
@@ -202,7 +202,7 @@ func memSources(runs [][]PrefixRow) []runSource {
 // depend on it sharing all.
 func writeTestRunFile(t *testing.T, path string, rows []PrefixRow, rng *rand.Rand) {
 	t.Helper()
-	w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{BufferSize: 4096, CompressionLevel: CompressionFastest})
+	w, err := NewCompressedRunWriter(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func mixedSources(t *testing.T, dir string, runs [][]PrefixRow, filesFirst bool,
 		}
 		path := filepath.Join(dir, fmt.Sprintf("run_%04d.crun", i))
 		writeTestRunFile(t, path, run, rng)
-		r, err := OpenCompressedRunFile(path, 4096)
+		r, err := OpenCompressedRunFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}

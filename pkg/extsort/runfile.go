@@ -8,15 +8,6 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// DefaultRunBufferSize is the default I/O buffer for run-file reader
-// and writer instances when the caller passes 0. Big enough to
-// amortise syscall overhead on sequential append/scan, small enough
-// that holding several per worker stays well under any memory cap.
-//
-// Exported so benches and integration tests can reuse the same default
-// without duplicating the literal across files.
-const DefaultRunBufferSize = 4 * 1024 * 1024
-
 // Sentinel errors for the extsort package. Wrap with %w when adding
 // context via fmt.Errorf so callers can match with errors.Is.
 var (
@@ -24,11 +15,6 @@ var (
 	ErrInvalidMagic = errors.New("invalid magic")
 	// ErrUnsupportedVersion indicates an unsupported run file format version.
 	ErrUnsupportedVersion = errors.New("unsupported run file version")
-	// ErrNotCompressed indicates the file is not compressed when a
-	// compressed reader is required.
-	ErrNotCompressed = errors.New("file is not compressed")
-	// ErrUnsupportedCompression indicates an unsupported compression type.
-	ErrUnsupportedCompression = errors.New("unsupported compression type")
 	// ErrNoInputPaths indicates a merge call received no input paths.
 	ErrNoInputPaths = errors.New("no input paths provided")
 )

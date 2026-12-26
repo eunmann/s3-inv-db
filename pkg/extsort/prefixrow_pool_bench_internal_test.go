@@ -1,16 +1,13 @@
 package extsort
 
 import (
-	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"testing"
 )
 
-// serializeRunBody returns a binary blob shaped like the body of a run
-// file: n records in sorted order, as runRecordDecoder reads them.
+// serializeRunBody returns n run records in sorted order.
 func serializeRunBody(n int) []byte {
 	rows := make([]PrefixRow, n)
 	for i := range rows {
@@ -31,7 +28,7 @@ func serializeRunBody(n int) []byte {
 	return out
 }
 
-// BenchmarkReadPrefixRowReused decodes run-file records into a
+// BenchmarkReadPrefixRowReused decodes a memory run's records into a
 // caller-owned PrefixRow.
 func BenchmarkReadPrefixRowReused(b *testing.B) {
 	const N = 10_000
@@ -39,10 +36,10 @@ func BenchmarkReadPrefixRowReused(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		d := runRecordDecoder{in: readWindow{r: bufio.NewReaderSize(bytes.NewReader(body), mergeReaderBufferSize)}}
+		run := &memRun{chunks: [][]byte{body}, count: N}
 		row := &PrefixRow{}
 		for {
-			_, err := d.next(row)
+			_, err := run.readNext(row)
 			if errors.Is(err, io.EOF) {
 				break
 			}

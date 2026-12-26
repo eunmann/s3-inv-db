@@ -91,7 +91,7 @@ func TestMerger(t *testing.T) {
 
 		// Create run file 1
 		path1 := filepath.Join(tmpDir, "run1.crun")
-		w1, _ := extsort.NewCompressedRunWriter(path1, extsort.CompressedRunWriterOptions{})
+		w1, _ := extsort.NewCompressedRunWriter(path1)
 		w1.Write(&extsort.PrefixRow{Prefix: "", Depth: 0, Count: 5, TotalBytes: 500})
 		w1.Write(&extsort.PrefixRow{Prefix: "alpha/", Depth: 1, Count: 2, TotalBytes: 200})
 		w1.Write(&extsort.PrefixRow{Prefix: "gamma/", Depth: 1, Count: 3, TotalBytes: 300})
@@ -99,14 +99,14 @@ func TestMerger(t *testing.T) {
 
 		// Create run file 2
 		path2 := filepath.Join(tmpDir, "run2.crun")
-		w2, _ := extsort.NewCompressedRunWriter(path2, extsort.CompressedRunWriterOptions{})
+		w2, _ := extsort.NewCompressedRunWriter(path2)
 		w2.Write(&extsort.PrefixRow{Prefix: "", Depth: 0, Count: 7, TotalBytes: 700})
 		w2.Write(&extsort.PrefixRow{Prefix: "beta/", Depth: 1, Count: 4, TotalBytes: 400})
 		w2.Write(&extsort.PrefixRow{Prefix: "gamma/", Depth: 1, Count: 5, TotalBytes: 500})
 		w2.Close()
 
 		// Merge
-		merger, err := extsort.NewMergeIterator([]string{path1, path2}, 0)
+		merger, err := extsort.NewMergeIterator([]string{path1, path2})
 		if err != nil {
 			t.Fatalf("create merger: %v", err)
 		}
@@ -244,7 +244,7 @@ func TestEndToEndWithAggregator(t *testing.T) {
 		// Flush to run file 1
 		rows1 := agg.Drain()
 		path1 := filepath.Join(tmpDir, "run1.crun")
-		w1, _ := extsort.NewCompressedRunWriter(path1, extsort.CompressedRunWriterOptions{})
+		w1, _ := extsort.NewCompressedRunWriter(path1)
 		w1.WriteSorted(rows1)
 		w1.Close()
 
@@ -255,12 +255,12 @@ func TestEndToEndWithAggregator(t *testing.T) {
 		// Flush to run file 2
 		rows2 := agg.Drain()
 		path2 := filepath.Join(tmpDir, "run2.crun")
-		w2, _ := extsort.NewCompressedRunWriter(path2, extsort.CompressedRunWriterOptions{})
+		w2, _ := extsort.NewCompressedRunWriter(path2)
 		w2.WriteSorted(rows2)
 		w2.Close()
 
 		// Merge run files
-		merger, err := extsort.NewMergeIterator([]string{path1, path2}, 0)
+		merger, err := extsort.NewMergeIterator([]string{path1, path2})
 		if err != nil {
 			t.Fatalf("create merger: %v", err)
 		}
