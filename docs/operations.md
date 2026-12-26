@@ -140,10 +140,10 @@ with a 400 MiB `GOMEMLIMIT` so that runs spill:
 
 | Shape | Prefixes | Inventory | Index | Peak | Peak per prefix | Peak ÷ inventory |
 |---|---|---|---|---|---|---|
-| `realistic` | 2.37M | 53.9 MB | 67.0 MB | 77.6 MB | 33 B | 1.4× |
+| `realistic` | 2.37M | 53.9 MB | 67.0 MB | 78.0 MB | 33 B | 1.4× |
 | `deep_pyramid` | 6.54M | 75.5 MB | 184.3 MB | 230.6 MB | 35 B | 3.1× |
-| `unique_dirs` (a UUID per object) | 1.00M | 65.1 MB | 64.0 MB | 76.6 MB | 77 B | 1.2× |
-| `hash_dirs` (a SHA-256 per object) | 1.00M | 76.0 MB | 95.9 MB | 129.9 MB | 130 B | 1.7× |
+| `unique_dirs` (a UUID per object) | 1.00M | 65.1 MB | 64.0 MB | 77.7 MB | 78 B | 1.2× |
+| `hash_dirs` (a SHA-256 per object) | 1.00M | 76.0 MB | 95.9 MB | 130.9 MB | 131 B | 1.7× |
 
 At 10M objects `realistic` (20.6M prefixes) peaked at 722 MB, 35 B per
 prefix and 1.3× its inventory.
