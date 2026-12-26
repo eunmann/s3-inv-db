@@ -83,6 +83,9 @@ func TestComparePartial_GrowthAndShrinkageAreMarked(t *testing.T) {
 			t.Errorf("%s size delta %q: class %q, want %s", seg, squash(size.Text()), size.AttrOr("class", ""), class)
 		}
 	}
+	if !rows["grew"].Find("td").Eq(2).Find("span").First().HasClass("big") {
+		t.Error("the largest size change doesn't stand out")
+	}
 	if hero := doc.Find(".hero .t"); hero.Find(".up").Length() != 2 || !strings.HasPrefix(squash(visibleText(hero)), "+$0.05 (+67%)") {
 		t.Errorf("totals %q, want the root's cost and size up", squash(visibleText(hero)))
 	}
