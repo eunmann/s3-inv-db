@@ -34,6 +34,8 @@ var (
 	// ErrRowsMissing indicates a row group whose pages end before the rows
 	// its footer counts.
 	ErrRowsMissing = errors.New("parquet row group is short of rows")
+	// ErrEncrypted indicates a parquet file whose footer is encrypted.
+	ErrEncrypted = errors.New("parquet file is encrypted")
 	// ErrMalformedPage indicates a page whose values disagree with its
 	// definition levels or dictionary.
 	ErrMalformedPage = errors.New("malformed parquet page")
@@ -82,14 +84,32 @@ const parquetBatchRows = 1024
 // read; parquet-go's default of 4 KiB makes a read per page header.
 const parquetReadBufferSize = 1 << 20
 
-// parquetFileOptions open an inventory for one sequential pass over a
-// few columns, which reads neither the page index nor bloom filters.
-func parquetFileOptions() []parquet.FileOption {
-	return []parquet.FileOption{
+// openParquetFile reads r's footer, for one sequential pass over a few
+// columns: that reads neither the page index, nor bloom filters, nor the
+// magic bytes at the file's start, which would be a GET of their own.
+// The magic at its end is checked.
+func openParquetFile(r io.ReaderAt, size int64) (*parquet.File, error) {
+	// Without the leading magic, parquet-go panics on an encrypted footer
+	// it has no keys for.
+	var magic [4]byte
+	if at := size - int64(len(magic)); at >= 0 {
+		if _, err := r.ReadAt(magic[:], at); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("read parquet magic: %w", err)
+		}
+	}
+	if string(magic[:]) == "PARE" {
+		return nil, ErrEncrypted
+	}
+	file, err := parquet.OpenFile(r, size,
+		parquet.SkipMagicBytes(true),
 		parquet.SkipPageIndex(true),
 		parquet.SkipBloomFilters(true),
-		parquet.ReadBufferSize(parquetReadBufferSize),
+		parquet.ReadBufferSize(parquetReadBufferSize))
+	if err != nil {
+		return nil, fmt.Errorf("open parquet file: %w", err)
 	}
+
+	return file, nil
 }
 
 // ParquetReaderConfig names the leaf columns the Parquet reader reads.
@@ -145,9 +165,9 @@ func NewParquetReader(r io.ReaderAt, size int64, cfg ParquetReaderConfig) (*Parq
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	file, err := parquet.OpenFile(r, size, parquetFileOptions()...)
+	file, err := openParquetFile(r, size)
 	if err != nil {
-		return nil, fmt.Errorf("open parquet file: %w", err)
+		return nil, err
 	}
 
 	return newParquetReader(file, nil, cfg)
@@ -157,9 +177,9 @@ func NewParquetReader(r io.ReaderAt, size int64, cfg ParquetReaderConfig) (*Parq
 // This auto-detects the schema from the Parquet file and is more efficient than
 // NewParquetReaderFromStream when you already have a ReaderAt (e.g., from temp file).
 func NewParquetReaderFromReaderAt(r io.ReaderAt, size int64) (*ParquetReader, error) {
-	file, err := parquet.OpenFile(r, size, parquetFileOptions()...)
+	file, err := openParquetFile(r, size)
 	if err != nil {
-		return nil, fmt.Errorf("open parquet file: %w", err)
+		return nil, err
 	}
 
 	cfg, err := detectParquetSchema(file.Schema())
@@ -206,12 +226,12 @@ func NewParquetReaderFromStream(r io.ReadCloser, size int64, tempDir string) (*P
 		return nil, fmt.Errorf("seek temp file: %w", err)
 	}
 
-	file, err := parquet.OpenFile(tempFile, written, parquetFileOptions()...)
+	file, err := openParquetFile(tempFile, written)
 	if err != nil {
 		tempFile.Close()
 		os.Remove(tempFile.Name())
 
-		return nil, fmt.Errorf("open parquet file: %w", err)
+		return nil, err
 	}
 
 	cfg, err := detectParquetSchema(file.Schema())
@@ -344,6 +364,33 @@ func newParquetReader(file *parquet.File, tempFile *os.File, cfg ParquetReaderCo
 	}
 
 	return r, nil
+}
+
+// ByteRange is a range of a file's bytes, [Start, End).
+type ByteRange struct {
+	Start, End int64
+}
+
+// ColumnChunks returns the bytes Next reads, by row group. It reads each
+// range front to back, a row group's side by side.
+func (r *ParquetReader) ColumnChunks() [][]ByteRange {
+	groups := r.file.Metadata().RowGroups
+	chunks := make([][]ByteRange, len(groups))
+	for i := range groups {
+		for _, c := range r.cols {
+			if c.leafIndex() < 0 {
+				continue
+			}
+			m := &groups[i].Columns[c.leafIndex()].MetaData
+			start := m.DataPageOffset
+			if m.DictionaryPageOffset != 0 {
+				start = m.DictionaryPageOffset
+			}
+			chunks[i] = append(chunks[i], ByteRange{Start: start, End: start + m.TotalCompressedSize})
+		}
+	}
+
+	return chunks
 }
 
 // Next returns the next inventory row.
