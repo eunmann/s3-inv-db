@@ -417,9 +417,7 @@ type compiledTier struct {
 	ok    bool
 }
 
-// Compile resolves pt for every tier ID. A breakdown's tier names are
-// the tiers package's canonical names for their IDs (an index's tier
-// manifest is written from it), so pricing by ID equals pricing by name.
+// Compile resolves pt for every tier ID.
 func Compile(pt PriceTable) *Compiled {
 	c := &Compiled{monitoringPer1000: pt.MonitoringPer1000Objects, standardPerGB: pt.StandardPricePerGB}
 	for _, info := range tiers.AllTiers() {

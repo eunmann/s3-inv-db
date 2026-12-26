@@ -15,17 +15,23 @@ import (
 )
 
 type queryOutput struct {
-	Prefix        string                 `json:"prefix"`
-	ObjectCount   uint64                 `json:"object_count"`
-	TotalBytes    uint64                 `json:"total_bytes"`
-	TierBreakdown []format.TierBreakdown `json:"tier_breakdown,omitempty"`
-	CostEstimate  *queryCostEstimate     `json:"cost_estimate,omitempty"`
+	Prefix        string             `json:"prefix"`
+	ObjectCount   uint64             `json:"object_count"`
+	TotalBytes    uint64             `json:"total_bytes"`
+	TierBreakdown []queryTier        `json:"tier_breakdown,omitempty"`
+	CostEstimate  *queryCostEstimate `json:"cost_estimate,omitempty"`
 	// NoStorageClass: the inventory has no StorageClass column, so there
 	// are no tiers or costs to show.
 	NoStorageClass bool `json:"no_storage_class,omitempty"`
 	// Noncurrent is the noncurrent versions among the objects, priced with
 	// --estimate-cost; nil when the inventory doesn't say which they are.
 	Noncurrent *amount `json:"noncurrent,omitempty"`
+}
+
+type queryTier struct {
+	format.TierBreakdown
+
+	TierName string
 }
 
 type queryCostEstimate struct {
@@ -97,7 +103,9 @@ func runQuery(args []string) error {
 	if (*showTiers || *estimateCost) && idx.HasTierData() {
 		breakdown := idx.TierBreakdown(pos)
 		if *showTiers {
-			result.TierBreakdown = breakdown
+			for _, tb := range breakdown {
+				result.TierBreakdown = append(result.TierBreakdown, queryTier{TierBreakdown: tb, TierName: tb.TierID.Name()})
+			}
 		}
 		if *estimateCost && len(breakdown) > 0 {
 			pt, err := LoadPriceTable(finalPriceTable)
@@ -161,7 +169,7 @@ func printQueryText(r queryOutput, showTiers, estimateCost, hasClasses bool) {
 	if showTiers && len(r.TierBreakdown) > 0 {
 		fmt.Fprintln(os.Stdout, "\nTier breakdown:")
 		for _, tb := range r.TierBreakdown {
-			fmt.Fprintf(os.Stdout, "  %s: %d objects, %d bytes\n", tb.TierID.Name(), tb.ObjectCount, tb.Bytes)
+			fmt.Fprintf(os.Stdout, "  %s: %d objects, %d bytes\n", tb.TierName, tb.ObjectCount, tb.Bytes)
 		}
 	}
 

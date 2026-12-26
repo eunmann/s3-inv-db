@@ -13,6 +13,7 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/extsort"
 	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
+	"github.com/google/go-cmp/cmp"
 )
 
 const gib = 1 << 30
@@ -178,5 +179,21 @@ func TestSpaceAndChanges_Errors(t *testing.T) {
 		if err := cli.Run(tc.args); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", name, err, tc.want)
 		}
+	}
+}
+
+// Each storage class in the query's JSON carries its name.
+func TestQueryJSON_NamesClasses(t *testing.T) {
+	dir := buildVersionedIndex(t,
+		cliObject{"a/x", 5, tiers.Standard},
+		cliObject{"a/y", 7, tiers.GlacierFR},
+		cliObject{"a/y", 2, tiers.Noncurrent(tiers.GlacierFR)})
+	got := field(t, runJSON(t, "query", "--index", dir, "--prefix", "a/", "--show-tiers"), "tier_breakdown")
+	want := []any{
+		map[string]any{"TierName": "STANDARD", "TierID": 0.0, "ObjectCount": 1.0, "Bytes": 5.0, "NoncurrentCount": 0.0, "NoncurrentBytes": 0.0},
+		map[string]any{"TierName": "GLACIER", "TierID": 4.0, "ObjectCount": 2.0, "Bytes": 9.0, "NoncurrentCount": 1.0, "NoncurrentBytes": 2.0},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("tier_breakdown (-want +got):\n%s", diff)
 	}
 }
