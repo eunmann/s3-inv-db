@@ -551,9 +551,25 @@ func TestPipelineRun_FailsOnAnomalousRows(t *testing.T) {
 // truncated or replaced file) fails the build.
 func TestPipelineRun_FailsOnChunkSizeMismatch(t *testing.T) {
 	fc := s3test.FetchClient(t)
-	manifest := uploadCSVInventory(t, fc, "Bucket, Key, Size", [][]string{{"src", "a/ok.txt", "100"}})
+	for name, manifest := range map[string]string{
+		"csv":     uploadCSVInventory(t, fc, "Bucket, Key, Size", [][]string{{"src", "a/ok.txt", "100"}}),
+		"parquet": uploadParquetInventory(t, fc.Raw(), s3test.Bucket(t, fc.Raw()), []int{50}).manifest,
+	} {
+		t.Run(name, func(t *testing.T) {
+			addToManifestSize(t, fc.Raw(), manifest)
+			_, err := extsort.NewPipeline(extsort.DefaultConfig(), fc).Run(t.Context(), manifest, filepath.Join(t.TempDir(), "index"))
+			if !errors.Is(err, extsort.ErrChunkSizeMismatch) {
+				t.Fatalf("Run error = %v, want ErrChunkSizeMismatch", err)
+			}
+		})
+	}
+}
+
+// addToManifestSize adds a byte to the first file's size in a manifest.
+func addToManifestSize(t *testing.T, raw *s3.Client, manifest string) {
+	t.Helper()
 	bucket, key := splitS3URI(t, manifest)
-	out, err := fc.Raw().GetObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	out, err := raw.GetObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,16 +584,7 @@ func TestPipelineRun_FailsOnChunkSizeMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fc.Raw().PutObject(t.Context(), &s3.PutObjectInput{
-		Bucket: aws.String(bucket), Key: aws.String(key), Body: bytes.NewReader(body),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	_, err = extsort.NewPipeline(extsort.DefaultConfig(), fc).Run(t.Context(), manifest, filepath.Join(t.TempDir(), "index"))
-	if !errors.Is(err, extsort.ErrChunkSizeMismatch) {
-		t.Fatalf("Run error = %v, want ErrChunkSizeMismatch", err)
-	}
+	putBody(t, raw, bucket, key, body)
 }
 
 // splitS3URI splits "s3://bucket/key" into bucket and key.
@@ -801,52 +808,6 @@ func TestPipelineRun_ResidualsInMemoryMatchSpilled(t *testing.T) {
 	}
 }
 
-// Parquet chunks, which need random access, still download to
-// scratch, and a build cancelled while they download ahead of the
-// workers leaves none there: a fetcher holding one when the build stops
-// removes it. The build is cancelled only once a download is seen, so
-// one that never appears fails the test.
-func TestPipelineRun_CancelledIngestLeavesNoChunks(t *testing.T) {
-	raw := s3test.RawClient(t)
-	bucket := s3test.Bucket(t, raw)
-	info, err := seeder.UploadMultiChunkInventory(t.Context(), raw, seeder.Config{
-		Target:  seeder.TargetS3,
-		Objects: 20_000,
-		Preset:  "small",
-		Seed:    11,
-		Logger:  zerolog.Nop(),
-		Format:  seeder.FormatParquet,
-	}, seeder.S3Config{Bucket: bucket, Prefix: "inv/", SrcBucket: "src"}, 1, 11, time.Now().UTC().Truncate(time.Minute), 4*runtime.NumCPU())
-	if err != nil {
-		t.Fatalf("UploadMultiChunkInventory: %v", err)
-	}
-
-	scratch := t.TempDir()
-	cfg := extsort.DefaultConfig()
-	cfg.TempDir = scratch
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go func() {
-		// Cancel once downloads are under way.
-		for ctx.Err() == nil {
-			if matches, _ := filepath.Glob(filepath.Join(scratch, "s3download-*.tmp")); len(matches) > 0 {
-				time.Sleep(20 * time.Millisecond)
-				cancel()
-
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}()
-	fc := s3test.SlowFetchClient(t, 5*time.Millisecond, 512<<10)
-	if _, err := extsort.NewPipeline(cfg, fc).Run(ctx, info.Path, filepath.Join(t.TempDir(), "index")); err == nil {
-		t.Fatal("Run succeeded although it was cancelled mid-ingest")
-	}
-	if left, _ := filepath.Glob(filepath.Join(scratch, "s3download-*.tmp")); len(left) != 0 {
-		t.Errorf("%d downloaded chunks left in scratch after the cancelled build", len(left))
-	}
-}
-
 // TestPipelineRun_CancelWaitsForDownloads cancels a build while a CSV
 // chunk's GET is stalled and checks Run returns only after every GET
 // has unwound, never while one may still be running.
@@ -864,9 +825,7 @@ func TestPipelineRun_CancelWaitsForDownloads(t *testing.T) {
 		t.Fatalf("UploadMultiChunkInventory: %v", err)
 	}
 
-	scratch := t.TempDir()
 	cfg := extsort.DefaultConfig()
-	cfg.TempDir = scratch
 	fc, gate := s3test.GatedFetchClient(t, "/data/")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -892,8 +851,5 @@ func TestPipelineRun_CancelWaitsForDownloads(t *testing.T) {
 	gate.Open()
 	if runErr := <-done; runErr == nil {
 		t.Fatal("Run succeeded although it was cancelled mid-ingest")
-	}
-	if left, _ := filepath.Glob(filepath.Join(scratch, "s3download-*.tmp")); len(left) != 0 {
-		t.Errorf("%d downloaded chunks left in scratch after the cancelled build", len(left))
 	}
 }

@@ -18,15 +18,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/eunmann/s3-inv-db/internal/s3test"
 	"github.com/eunmann/s3-inv-db/pkg/extsort"
-	"github.com/eunmann/s3-inv-db/pkg/indexread"
-	"github.com/eunmann/s3-inv-db/pkg/s3fetch"
 	"github.com/eunmann/s3-inv-db/pkg/s3inventory"
 )
 
@@ -131,17 +128,22 @@ func putMultipartObject(t *testing.T, raw *s3.Client, bucket, key string, body [
 type prefixTotals struct{ objects, bytes uint64 }
 
 // downloadedTotals counts every prefix's objects and bytes from the
-// chunks as the file path reads them: downloaded whole, then parsed.
-func downloadedTotals(t *testing.T, fc *s3fetch.Client, bucket string, chunks []csvChunk) map[string]prefixTotals {
+// chunks downloaded whole, then parsed.
+func downloadedTotals(t *testing.T, raw *s3.Client, bucket string, chunks []csvChunk) map[string]prefixTotals {
 	t.Helper()
 	want := map[string]prefixTotals{}
 	cols := s3inventory.CSVReaderConfig{NumCols: 3, KeyCol: s3inventory.ColumnAt(1), SizeCol: s3inventory.ColumnAt(2)}
 	for _, chunk := range chunks {
-		obj, _, err := fc.DownloadObject(t.Context(), bucket, chunk.key)
+		out, err := raw.GetObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(chunk.key)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := s3inventory.NewCSVReaderFromStream(obj, cols)
+		data, err := io.ReadAll(out.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = out.Body.Close()
+		r, err := s3inventory.NewCSVReaderFromStream(io.NopCloser(bytes.NewReader(data)), cols)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +163,6 @@ func downloadedTotals(t *testing.T, fc *s3fetch.Client, bucket string, chunks []
 			}
 		}
 		_ = r.Close()
-		_ = obj.Close()
 	}
 
 	return want
@@ -169,8 +170,7 @@ func downloadedTotals(t *testing.T, fc *s3fetch.Client, bucket string, chunks []
 
 // A CSV inventory streams into exactly the index the downloaded files
 // give: gzip and plain chunks, single-part and multipart, with every
-// GET's body dropped once mid-way and resumed. Its chunks never touch
-// scratch.
+// GET's body dropped once mid-way and resumed.
 func TestPipelineRun_CSVStreamsExactly(t *testing.T) {
 	raw := s3test.RawClient(t)
 	bucket := s3test.Bucket(t, raw)
@@ -181,7 +181,7 @@ func TestPipelineRun_CSVStreamsExactly(t *testing.T) {
 		{key: "inv/data/c.csv.gz", rows: 1, gzipped: true},
 	}
 	manifest := uploadStreamInventory(t, raw, bucket, chunks)
-	want := downloadedTotals(t, s3test.FetchClient(t), bucket, chunks)
+	want := downloadedTotals(t, raw, bucket, chunks)
 
 	var mu sync.Mutex
 	seen := map[string]bool{}
@@ -203,52 +203,14 @@ func TestPipelineRun_CSVStreamsExactly(t *testing.T) {
 		return s3test.FailAfter(body, 1000, errDropped)
 	})
 
-	scratch := t.TempDir()
-	var downloads atomic.Int64
-	stop := make(chan struct{})
-	var sampler sync.WaitGroup
-	sampler.Go(func() {
-		for {
-			if matches, _ := filepath.Glob(filepath.Join(scratch, "s3download-*.tmp")); len(matches) > 0 {
-				downloads.Add(int64(len(matches)))
-			}
-			select {
-			case <-stop:
-				return
-			case <-time.After(time.Millisecond):
-			}
-		}
-	})
-	cfg := extsort.DefaultConfig()
-	cfg.TempDir = scratch
 	outDir := filepath.Join(t.TempDir(), "index")
-	_, runErr := extsort.NewPipeline(cfg, fc).Run(t.Context(), manifest, outDir)
-	close(stop)
-	sampler.Wait()
-	if runErr != nil {
-		t.Fatalf("Run: %v", runErr)
+	if _, err := extsort.NewPipeline(extsort.DefaultConfig(), fc).Run(t.Context(), manifest, outDir); err != nil {
+		t.Fatalf("Run: %v", err)
 	}
 	if n := drops.Load(); n < int64(len(chunks)+1) {
 		t.Errorf("%d GETs dropped, want one per chunk and per part of the multipart one", n)
 	}
-	if n := downloads.Load(); n != 0 {
-		t.Errorf("a CSV chunk was downloaded to scratch (%d samples)", n)
-	}
-
-	idx, err := indexread.Open(outDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer idx.Close()
-	if got := idx.Count(); got != uint64(len(want)) {
-		t.Errorf("index has %d prefixes, want %d", got, len(want))
-	}
-	for prefix, w := range want {
-		st, ok := idx.StatsForPrefix(prefix)
-		if !ok || st.ObjectCount != w.objects || st.TotalBytes != w.bytes {
-			t.Errorf("prefix %q = %+v (%v), want %d objects / %d bytes", prefix, st, ok, w.objects, w.bytes)
-		}
-	}
+	checkTotals(t, outDir, want)
 }
 
 // A chunk whose body ends early on every GET fails the build: a plain
