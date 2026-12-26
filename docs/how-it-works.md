@@ -71,8 +71,8 @@ flowchart LR
 
 Scratch lives in a hidden `.<out>.scratch-*` directory beside the
 output, never in `/tmp` (which may be RAM). It holds the
-run files (deleted as merged, the last ones before the index
-finalizes), the
+run files (deleted as merged, the
+last ones before the index finalizes), the
 level spool (~8 B per prefix, ~15 B with noncurrent versions) and the
 hash builder's spill files (21 B per prefix, each deleted once its
 partition is built). All three carry CRC-32C checksums and row counts:
