@@ -213,8 +213,8 @@ func (d *columnDecoder) load() error {
 	if d.small.off != len(d.small.b) || d.stats.off != len(d.stats.b) || d.text != len(d.block.text) {
 		return fmt.Errorf("%w: a block holds more than its rows", errRunRecordCorrupt)
 	}
-	if _, err := io.ReadFull(d.r, d.head[:]); err != nil {
-		return fmt.Errorf("%w: run cut short: %w", errRunRecordCorrupt, noEOF(err))
+	if err := readRunBytes(d.r, d.head[:]); err != nil {
+		return err
 	}
 	h := d.head[:]
 	var stored int
@@ -229,8 +229,8 @@ func (d *columnDecoder) load() error {
 		d.in = make([]byte, stored+stored/8)
 	}
 	in := d.in[:stored]
-	if _, err := io.ReadFull(d.r, in); err != nil {
-		return fmt.Errorf("%w: run cut short: %w", errRunRecordCorrupt, noEOF(err))
+	if err := readRunBytes(d.r, in); err != nil {
+		return err
 	}
 	if crc32.Update(crc32.Checksum(h[4:], scratchCRC), scratchCRC, in) != binary.LittleEndian.Uint32(h) {
 		return fmt.Errorf("%w: a block's checksum differs", errRunRecordCorrupt)
@@ -244,8 +244,11 @@ func (d *columnDecoder) load() error {
 			*col = append((*col)[:0], in[:n]...)
 		} else {
 			out, err := d.comp.DecodeAll(in[:n], (*col)[:0])
-			if err != nil || len(out) != raw {
-				return fmt.Errorf("%w: a column of %d bytes, not %d: %w", errRunRecordCorrupt, len(out), raw, err)
+			if err != nil {
+				return fmt.Errorf("%w: decompress a column: %w", errRunRecordCorrupt, err)
+			}
+			if len(out) != raw {
+				return fmt.Errorf("%w: a column of %d bytes, not %d", errRunRecordCorrupt, len(out), raw)
 			}
 			*col = out
 		}
@@ -272,13 +275,17 @@ func (d *columnDecoder) end() error {
 	return io.EOF
 }
 
-// noEOF is err, but an end of file it must not look like a run's.
-func noEOF(err error) error {
-	if errors.Is(err, io.EOF) {
-		return io.ErrUnexpectedEOF
+// readRunBytes fills b from r, a run file: errRunRecordCorrupt, never
+// io.EOF, if it ends first.
+func readRunBytes(r io.Reader, b []byte) error {
+	switch _, err := io.ReadFull(r, b); {
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return fmt.Errorf("%w: run cut short", errRunRecordCorrupt)
+	case err != nil:
+		return fmt.Errorf("read run: %w", err)
 	}
 
-	return err
+	return nil
 }
 
 // next reads the next row into row and returns how many bytes of the

@@ -186,8 +186,9 @@ func TestRunFileDamage(t *testing.T) {
 	}
 	check := func(what string, i int, data []byte) {
 		t.Helper()
-		if got, err := drainRunFile(t, path, data); errors.Is(err, io.EOF) {
-			t.Errorf("%s %d: read %d rows of %d to a clean end", what, i, len(got), len(rows))
+		got, err := drainRunFile(t, path, data)
+		if !errors.Is(err, errRunRecordCorrupt) && !errors.Is(err, ErrInvalidMagic) && !errors.Is(err, ErrUnsupportedVersion) {
+			t.Errorf("%s %d: %d rows of %d, then %v", what, i, len(got), len(rows), err)
 		}
 	}
 

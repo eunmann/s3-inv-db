@@ -174,8 +174,8 @@ func OpenCompressedRunFile(path string) (*CompressedRunReader, error) {
 		return nil, fmt.Errorf("open compressed run file: %w", err)
 	}
 	var header [compressedRunFileHeader]byte
-	if _, err := io.ReadFull(f, header[:]); err != nil {
-		return nil, errors.Join(fmt.Errorf("read header: %w", noEOF(err)), f.Close())
+	if err := readRunBytes(f, header[:]); err != nil {
+		return nil, errors.Join(err, f.Close())
 	}
 	switch magic, version := binary.LittleEndian.Uint32(header[0:]), binary.LittleEndian.Uint32(header[4:]); {
 	case magic != runFileMagic:
