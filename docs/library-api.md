@@ -55,7 +55,8 @@ fmt.Printf("%d objects, %d bytes\n", stats.ObjectCount, stats.TotalBytes)
   the smallest share listed and the depth, not the index's size.
 - **Search**: `MatchPrefix` (the children an unknown prefix may be the
   start of, by binary search).
-- **Per-tier**: `HasTierData`, `TierBreakdown`, `TierBreakdownMap`.
+- **Per-tier**: `HasTierData`, `TierBreakdown`, `TierBreakdownMap`. A tier's
+  name is its `TierID.Name()`.
 - **Coverage**: `Source` (the bucket, the scan date, the columns the
   inventory had) and `Noncurrent` (the noncurrent versions under a
   prefix; false when the inventory doesn't say which they are).
