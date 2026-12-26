@@ -160,18 +160,24 @@ type ChildrenView struct {
 }
 
 // ChildRow is one child prefix or, when Direct, the objects directly at
-// the level.
+// the level. Its cells are plain fields: a template looks up a promoted
+// field or a method slowly, and a page has up to 500 rows.
 type ChildRow struct {
-	ChildLink
-	RunFigures
-
-	Change *RunChange
-	ShareH string
+	Figures             RunFigures
+	Name                template.HTML
+	Href                string
+	Size, Cost, Objects template.HTML
+	Change              *RunChange
+	ShareH              string
 	// Tag is "new" or "gone" for a child only one run has.
 	Tag    string
 	Direct bool
 	// Gone: only the run compared with has it.
 	Gone bool
+}
+
+func newChildRow(f RunFigures) ChildRow {
+	return ChildRow{Figures: f, Size: f.SizeH().HTML(), Cost: f.CostH().HTML(), Objects: f.ObjectsH().HTML()}
 }
 
 // browseTarget is what a Browse request asks for: the loaded inventory,

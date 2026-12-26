@@ -222,6 +222,16 @@ type CompareMetric struct {
 	Change string
 }
 
+// HTML is the metric's cell.
+func (m *CompareMetric) HTML() template.HTML {
+	out := m.Delta.HTML()
+	if m.Change != "" {
+		out += template.HTML(` <span class="s m">(` + template.HTMLEscapeString(m.Change) + `)</span>`) //nolint:gosec // escaped
+	}
+
+	return out + "\n<div class=\"s m\">" + m.Before.HTML() + ` <span aria-hidden="true">→</span><span class="sr-only">to</span> ` + m.After.HTML() + `</div>`
+}
+
 // CompareSelfView is the prefix-level summary card.
 type CompareSelfView struct {
 	Size, Objects, Cost CompareMetric
@@ -234,7 +244,9 @@ type CompareChildView struct {
 	Status              string
 	Href                string // drill-down link's URL, for rows with children
 	Size, Objects, Cost CompareMetric
-	Direct              bool
+	// The cells, plain fields as a ChildRow's are.
+	SizeH, ObjectsH, CostH template.HTML
+	Direct                 bool
 }
 
 // ComparePage renders the comparison page. Same URL serves the full page
@@ -442,6 +454,10 @@ func (h *Handlers) computeCompareLevel(ctx context.Context, opts compareViewOpti
 	}
 	view.BrowseURL = h.base.BrowseLink(templates.BrowseView{Inventory: opts.to.ConfigID(), Run: to.Run, Since: from.Run}, opts.prefix)
 	view.markBig()
+	for i := range view.Children {
+		c := &view.Children[i]
+		c.SizeH, c.ObjectsH, c.CostH = c.Size.HTML(), c.Objects.HTML(), c.Cost.HTML()
+	}
 
 	return &view, nil
 }
