@@ -70,6 +70,15 @@ jobs:
               echo "skip=true" >>"$GITHUB_OUTPUT"
               exit 0
             fi
+            # An entry added since the base has nothing to compare with yet.
+            file=bench/suite/scale.txt
+            git show "$base:$file" >"$RUNNER_TEMP/base-suite"
+            new=$(grep -vxFf "$RUNNER_TEMP/base-suite" "$file" | grep -v '^#' || true)
+            if [ -n "$new" ]; then
+              printf 'Not compared, newer than the base:\n```\n%s\n```\n' "$new" | tee -a "$GITHUB_STEP_SUMMARY"
+              grep -xFf "$RUNNER_TEMP/base-suite" "$file" >"$RUNNER_TEMP/suite"
+              cp "$RUNNER_TEMP/suite" "$file"
+            fi
           else
             suite=$INPUT_SUITE rounds=$INPUT_ROUNDS
             case "$suite" in ingest | query | scale) ;; *) fail "suite must be ingest, query or scale" ;; esac
