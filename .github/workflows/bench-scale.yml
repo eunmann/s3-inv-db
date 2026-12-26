@@ -75,7 +75,7 @@ jobs:
             git show "$base:$file" >"$RUNNER_TEMP/base-suite"
             new=$(grep -vxFf "$RUNNER_TEMP/base-suite" "$file" | grep -v '^#' || true)
             if [ -n "$new" ]; then
-              printf 'Not compared, newer than the base:\n```\n%s\n```\n' "$new" | tee -a "$GITHUB_STEP_SUMMARY"
+              printf 'Not compared, newer than the base:\n<pre>\n%s\n</pre>\n' "$new" | tee -a "$GITHUB_STEP_SUMMARY"
               grep -xFf "$RUNNER_TEMP/base-suite" "$file" >"$RUNNER_TEMP/suite" || true
               if ! grep -qvE '^\s*(#|$)' "$RUNNER_TEMP/suite"; then
                 echo "No entry is as old as the base; nothing to compare."
