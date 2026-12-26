@@ -25,7 +25,7 @@ services:
   s3:
     profiles: [dev, seed]
     # Written out here and in s3-test: Dependabot cannot update an anchored image.
-    image: versity/versitygw:v1.10.0
+    image: versity/versitygw:v1.12.0
     command: &s3-command ["--port", ":9000", "--access", "devaccess", "--secret", "devsecret", "posix", "/data"]
     ports:
       - "${S3INV_S3_PORT:-9000}:9000"
@@ -150,7 +150,7 @@ services:
   s3-test:
     profiles: [test]
     cpuset: "${S3INV_TEST_CPUSET:-}"
-    image: versity/versitygw:v1.10.0
+    image: versity/versitygw:v1.12.0
     command: *s3-command
     tmpfs:
       - /data
