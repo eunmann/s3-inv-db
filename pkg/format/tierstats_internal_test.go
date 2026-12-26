@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"unsafe"
 
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
@@ -238,7 +239,7 @@ func TestTierStatsOnlyNoncurrent(t *testing.T) {
 
 func checkBreakdowns(t *testing.T, present []tiers.ID, rows []tierTestRow, tr *TierStatsReader) {
 	t.Helper()
-	sentinel := TierBreakdown{TierName: "sentinel", Bytes: 1, ObjectCount: 1}
+	sentinel := TierBreakdown{TierID: tiers.NumTiers, Bytes: 1, ObjectCount: 1}
 	var buf []TierBreakdown
 	var classes []tiers.ID
 	for _, id := range present {
@@ -258,7 +259,7 @@ func checkBreakdowns(t *testing.T, present []tiers.ID, rows []tierTestRow, tr *T
 			old := tiers.Noncurrent(id)
 			row := &rows[pos]
 			want := TierBreakdown{
-				TierID: id, TierName: tiers.AllTiers()[id].Name,
+				TierID:      id,
 				ObjectCount: row.counts[id] + row.counts[old], Bytes: row.bytes[id] + row.bytes[old],
 				NoncurrentCount: row.counts[old], NoncurrentBytes: row.bytes[old],
 			}
@@ -826,5 +827,13 @@ func TestOpenTierStatsRejectsBadManifest(t *testing.T) {
 		if got, err := tierClasses(slots); !errors.Is(err, errTierStatsLayout) {
 			t.Errorf("%s: %+v, %v; want errTierStatsLayout", name, got, err)
 		}
+	}
+}
+
+// Every prefix a page reads allocates its breakdown, so a wider
+// TierBreakdown makes every browse allocate more.
+func TestTierBreakdown_Size(t *testing.T) {
+	if got := unsafe.Sizeof(TierBreakdown{}); got != 40 {
+		t.Errorf("TierBreakdown is %d bytes, want 40", got)
 	}
 }

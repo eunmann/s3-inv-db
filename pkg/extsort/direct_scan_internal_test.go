@@ -99,7 +99,7 @@ func scan(rows []scanRow) map[string]*scanTotals {
 		w.stats.TotalBytes += r.size
 		id := tiers.Resolve(r.tier, r.size)
 		c := &w.classes[id]
-		c.TierID, c.TierName = id, tiers.AllTiers()[id].Name
+		c.TierID = id
 		c.ObjectCount++
 		c.Bytes += r.size
 		if r.old {

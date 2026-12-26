@@ -20,7 +20,7 @@ func assembleTierStats(breakdown []format.TierBreakdown) []client.TierStats {
 	out := make([]client.TierStats, len(breakdown))
 	for i, tb := range breakdown {
 		out[i] = client.TierStats{
-			TierName:         tb.TierName,
+			TierName:         tb.TierID.Name(),
 			ObjectCount:      tb.ObjectCount,
 			ObjectCountHuman: humanfmt.CountUint64(tb.ObjectCount),
 			Bytes:            tb.Bytes,

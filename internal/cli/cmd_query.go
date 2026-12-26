@@ -161,7 +161,7 @@ func printQueryText(r queryOutput, showTiers, estimateCost, hasClasses bool) {
 	if showTiers && len(r.TierBreakdown) > 0 {
 		fmt.Fprintln(os.Stdout, "\nTier breakdown:")
 		for _, tb := range r.TierBreakdown {
-			fmt.Fprintf(os.Stdout, "  %s: %d objects, %d bytes\n", tb.TierName, tb.ObjectCount, tb.Bytes)
+			fmt.Fprintf(os.Stdout, "  %s: %d objects, %d bytes\n", tb.TierID.Name(), tb.ObjectCount, tb.Bytes)
 		}
 	}
 

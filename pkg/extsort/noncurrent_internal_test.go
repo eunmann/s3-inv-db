@@ -194,8 +194,8 @@ func checkNoncurrentIndex(t *testing.T, dir string, classes bool) {
 		t.Fatal(err)
 	}
 	defer tr.Close()
-	std := format.TierBreakdown{TierID: tiers.Standard, TierName: "STANDARD"}
-	ia := format.TierBreakdown{TierID: tiers.StandardIA, TierName: "STANDARD_IA"}
+	std := format.TierBreakdown{TierID: tiers.Standard}
+	ia := format.TierBreakdown{TierID: tiers.StandardIA}
 	with := func(b format.TierBreakdown, count, size, oldCount, oldSize uint64) format.TierBreakdown {
 		b.ObjectCount, b.Bytes, b.NoncurrentCount, b.NoncurrentBytes = count, size, oldCount, oldSize
 

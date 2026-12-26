@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/pkg/pricing"
+	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
 // A stored class this version doesn't know keeps its bytes, unpriced,
@@ -13,7 +14,7 @@ func TestDecodeTotals_UnknownClass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Tiers) != 1 || got.Tiers[0].TierName != "NEW_CLASS" || got.Tiers[0].Bytes != 5 {
+	if len(got.Tiers) != 1 || got.Tiers[0].TierID != tiers.NumTiers || got.Tiers[0].Bytes != 5 {
 		t.Errorf("tiers = %+v", got.Tiers)
 	}
 	if pricing.Compile(pricing.DefaultUSEast1Prices()).Priced(got.Tiers) {

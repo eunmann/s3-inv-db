@@ -72,7 +72,7 @@ func encodeTotals(t *RunTotals) (string, error) {
 	}
 	for _, b := range t.Tiers {
 		s.Tiers = append(s.Tiers, storedTier{
-			Name: b.TierName, Objects: b.ObjectCount, Bytes: b.Bytes,
+			Name: b.TierID.Name(), Objects: b.ObjectCount, Bytes: b.Bytes,
 			NoncurrentObjects: b.NoncurrentCount, NoncurrentBytes: b.NoncurrentBytes,
 		})
 	}
@@ -104,7 +104,7 @@ func decodeTotals(data string) (*RunTotals, error) {
 			id = all[i].ID
 		}
 		t.Tiers = append(t.Tiers, format.TierBreakdown{
-			TierID: id, TierName: b.Name, ObjectCount: b.Objects, Bytes: b.Bytes,
+			TierID: id, ObjectCount: b.Objects, Bytes: b.Bytes,
 			NoncurrentCount: b.NoncurrentObjects, NoncurrentBytes: b.NoncurrentBytes,
 		})
 	}

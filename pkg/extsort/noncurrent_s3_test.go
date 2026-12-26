@@ -81,7 +81,7 @@ func scanVersions(t *testing.T, rows []versionedRow) map[string]map[tiers.ID]for
 				want[prefix] = map[tiers.ID]format.TierBreakdown{}
 			}
 			b := want[prefix][id]
-			b.TierID, b.TierName = id, tiers.AllTiers()[id].Name
+			b.TierID = id
 			b.ObjectCount++
 			b.Bytes += size
 			if !r.IsLatest {

@@ -18,6 +18,7 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/humanfmt"
 	"github.com/eunmann/s3-inv-db/pkg/indexread"
 	"github.com/eunmann/s3-inv-db/pkg/pricing"
+	"github.com/eunmann/s3-inv-db/pkg/tiers"
 	"github.com/rs/zerolog"
 )
 
@@ -533,7 +534,7 @@ func (h *Handlers) coverageText(idx *indexread.Index, pos uint64, classes []form
 	if name := h.priceTable.Name; name != "" {
 		out = append(out, "Prices: "+name+".")
 	}
-	if known && !src.AccessTier && slices.ContainsFunc(classes, func(c format.TierBreakdown) bool { return strings.HasPrefix(c.TierName, "INTELLIGENT_TIERING") }) {
+	if known && !src.AccessTier && slices.ContainsFunc(classes, func(c format.TierBreakdown) bool { return strings.HasPrefix(c.TierID.Name(), "INTELLIGENT_TIERING") }) {
 		out = append(out, "Intelligent-Tiering is all priced as Frequent: the inventory has no access tier column.")
 	}
 
@@ -543,12 +544,12 @@ func (h *Handlers) coverageText(idx *indexread.Index, pos uint64, classes []form
 // classRows is the prefix by storage class, largest first, then its old
 // versions; with compared, beside what it held before.
 func (h *Handlers) classRows(classes, before []format.TierBreakdown, compared bool, whole *RunFigures) []ClassRow {
-	byID := map[string][2]format.TierBreakdown{}
+	byID := map[tiers.ID][2]format.TierBreakdown{}
 	for _, c := range classes {
-		byID[c.TierName] = [2]format.TierBreakdown{{}, c}
+		byID[c.TierID] = [2]format.TierBreakdown{{}, c}
 	}
 	for _, c := range before {
-		byID[c.TierName] = [2]format.TierBreakdown{c, byID[c.TierName][1]}
+		byID[c.TierID] = [2]format.TierBreakdown{c, byID[c.TierID][1]}
 	}
 	figures := func(classes ...format.TierBreakdown) RunFigures {
 		f := RunFigures{CostMicro: h.prices.MonthlyTotal(classes)}
@@ -570,8 +571,8 @@ func (h *Handlers) classRows(classes, before []format.TierBreakdown, compared bo
 		return r
 	}
 	rows := make([]ClassRow, 0, len(byID)+1)
-	for name, c := range byID {
-		rows = append(rows, row(templates.TierLabel(name), figures(c[0]), figures(c[1])))
+	for id, c := range byID {
+		rows = append(rows, row(templates.TierLabel(id.Name()), figures(c[0]), figures(c[1])))
 	}
 	slices.SortFunc(rows, func(a, b ClassRow) int { return cmp.Or(cmp.Compare(b.Bytes, a.Bytes), strings.Compare(a.Name, b.Name)) })
 	was, is := format.AppendNoncurrent(nil, before), format.AppendNoncurrent(nil, classes)

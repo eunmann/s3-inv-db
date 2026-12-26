@@ -77,7 +77,7 @@ func getJSON[T any](t *testing.T, handler http.HandlerFunc, target string, param
 
 // Standard storage of n GiB a month, in microdollars.
 func standardCost(n uint64) uint64 {
-	return pricing.MonthlyTotalMicrodollars([]format.TierBreakdown{{TierName: "STANDARD", Bytes: n * gib}}, pricing.DefaultUSEast1Prices())
+	return pricing.MonthlyTotalMicrodollars([]format.TierBreakdown{{TierID: tiers.Standard, Bytes: n * gib}}, pricing.DefaultUSEast1Prices())
 }
 
 func standard(objects, n uint64) client.Amount {

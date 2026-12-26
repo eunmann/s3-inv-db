@@ -485,7 +485,7 @@ func (idx *Index) TierBreakdownMap(pos uint64) map[string]TierBreakdown {
 	}
 	result := make(map[string]TierBreakdown, len(breakdown))
 	for _, tb := range breakdown {
-		result[tb.TierName] = tb
+		result[tb.TierID.Name()] = tb
 	}
 
 	return result

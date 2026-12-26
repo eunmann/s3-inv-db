@@ -58,8 +58,8 @@ func (h *Handlers) figures(t *inventory.RunTotals) *RunFigures {
 	f.CostKnown = t.ObjectCount == 0 || h.prices.Priced(t.Tiers)
 	top, most := "", uint64(0)
 	for _, b := range t.Tiers {
-		if c := cost.PerTierMicrodollars[b.TierName]; c > most {
-			top, most = b.TierName, c
+		if c := cost.PerTierMicrodollars[b.TierID.Name()]; c > most {
+			top, most = b.TierID.Name(), c
 		}
 	}
 	if most > 0 {

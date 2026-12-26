@@ -243,6 +243,12 @@ func TestAllTiersComplete(t *testing.T) {
 		if int(tier.ID) != i {
 			t.Errorf("AllTiers[%d].ID = %d, expected %d", i, tier.ID, i)
 		}
+		if got := tier.ID.Name(); got != tier.Name {
+			t.Errorf("ID(%d).Name() = %q, expected %q", i, got, tier.Name)
+		}
+	}
+	if got := tiers.NumTiers.Name(); got != "UNKNOWN" {
+		t.Errorf("NumTiers.Name() = %q, expected UNKNOWN", got)
 	}
 }
 
