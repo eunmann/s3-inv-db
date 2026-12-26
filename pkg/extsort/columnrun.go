@@ -47,8 +47,8 @@ const (
 	columnBlockBytes = 128 << 10
 	// A block's header: a CRC-32C, its rows, and each column's length
 	// decoded and stored; equal lengths mean it is stored as it is. The
-	// CRC covers the file's blocks so far, bar their CRCs, so none can go
-	// missing or change places.
+	// CRC covers the file's blocks so far, bar their CRCs, so one lost or
+	// moved shows in the next; the last ones' loss, in the file's count.
 	columnHeaderBytes = 4 + 4 + numColumns*8
 	// MaxColumnBytes is more than any column of a block holds: a block's
 	// target and its last row.
