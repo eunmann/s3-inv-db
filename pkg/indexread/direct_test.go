@@ -51,7 +51,7 @@ func TestDirectObjects(t *testing.T) {
 	defer idx.Close()
 
 	tier := func(id tiers.ID, count, bytes uint64) indexread.TierBreakdown {
-		return indexread.TierBreakdown{TierID: id, TierName: tiers.AllTiers()[id].Name, ObjectCount: count, Bytes: bytes}
+		return indexread.TierBreakdown{TierID: id, ObjectCount: count, Bytes: bytes}
 	}
 	for prefix, want := range map[string]indexread.Direct{
 		"": {

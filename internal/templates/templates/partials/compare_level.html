@@ -1,5 +1,3 @@
-{{define "compare_metric"}}{{.Delta.HTML}}{{with .Change}} <span class="s m">({{.}})</span>{{end}}
-<div class="s m">{{.Before.HTML}} <span aria-hidden="true">→</span><span class="sr-only">to</span> {{.After.HTML}}</div>{{end}}
 {{define "compare_total"}}<span><b>{{.Delta.HTML}}</b> {{with .Change}}({{.}}) {{end}}<span class="m">{{.Before.HTML}} <span aria-hidden="true">→</span><span class="sr-only">to</span> {{.After.HTML}}</span></span>{{end}}
 {{define "compare_badge"}}{{if eq . "added"}}<span class="tag up">added</span>{{else if eq . "removed"}}<span class="tag down">removed</span>{{end}}{{end -}}
 {{$root := index .Nav.Crumbs 0 -}}
@@ -41,9 +39,9 @@
             <tr role="row"{{if .Direct}} data-direct{{end}}>
                 <td class="n" role="cell">{{if .Direct}}<span class="m">objects directly here</span>{{else if .Href}}<a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#compare-target" hx-push-url="true">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
                 <td role="cell">{{template "compare_badge" .Status}}</td>
-                <td role="cell">{{template "compare_metric" .Size}}</td>
-                {{if $cost}}<td role="cell">{{template "compare_metric" .Cost}}</td>{{end}}
-                <td role="cell">{{template "compare_metric" .Objects}}</td>
+                <td role="cell">{{.SizeH}}</td>
+                {{if $cost}}<td role="cell">{{.CostH}}</td>{{end}}
+                <td role="cell">{{.ObjectsH}}</td>
             </tr>
             {{end}}
         </tbody>

@@ -610,7 +610,7 @@ func TestTierBreakdown_EveryTier(t *testing.T) {
 		t.Errorf("all/ has %d tiers, want %d", len(got), len(all))
 	}
 	for _, info := range all {
-		want := indexread.TierBreakdown{TierID: info.ID, TierName: info.Name, ObjectCount: 1, Bytes: 1000 + uint64(info.ID)}
+		want := indexread.TierBreakdown{TierID: info.ID, ObjectCount: 1, Bytes: 1000 + uint64(info.ID)}
 		if g := got[info.Name]; g != want {
 			t.Errorf("all/ %s = %+v, want %+v", info.Name, g, want)
 		}

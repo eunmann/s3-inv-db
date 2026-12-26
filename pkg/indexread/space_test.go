@@ -367,7 +367,7 @@ func tierList(m map[tiers.ID]indexread.Stats) []indexread.TierBreakdown {
 		old, okOld := m[tiers.Noncurrent(info.ID)]
 		if ok || okOld {
 			out = append(out, indexread.TierBreakdown{
-				TierID: info.ID, TierName: info.Name,
+				TierID:      info.ID,
 				ObjectCount: s.ObjectCount + old.ObjectCount, Bytes: s.TotalBytes + old.TotalBytes,
 				NoncurrentCount: old.ObjectCount, NoncurrentBytes: old.TotalBytes,
 			})

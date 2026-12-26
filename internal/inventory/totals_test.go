@@ -56,8 +56,8 @@ func TestCatalog_KeepsRunTotals(t *testing.T) {
 	want := &inventory.RunTotals{
 		ObjectCount: 3, TotalBytes: 147,
 		Tiers: []format.TierBreakdown{
-			{TierID: tiers.Standard, TierName: "STANDARD", ObjectCount: 2, Bytes: 140, NoncurrentCount: 1, NoncurrentBytes: 40},
-			{TierID: tiers.GlacierFR, TierName: "GLACIER", ObjectCount: 1, Bytes: 7, NoncurrentCount: 1, NoncurrentBytes: 7},
+			{TierID: tiers.Standard, ObjectCount: 2, Bytes: 140, NoncurrentCount: 1, NoncurrentBytes: 40},
+			{TierID: tiers.GlacierFR, ObjectCount: 1, Bytes: 7, NoncurrentCount: 1, NoncurrentBytes: 7},
 		},
 		Noncurrent: &indexread.Stats{ObjectCount: 2, TotalBytes: 47},
 		Source:     &source,

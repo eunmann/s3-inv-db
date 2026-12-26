@@ -30,7 +30,6 @@ func TestComputeMonthlyCost_NegativePriceDoesNotWrap(t *testing.T) {
 	breakdown := []format.TierBreakdown{
 		{
 			TierID:      tiers.Standard,
-			TierName:    "STANDARD",
 			Bytes:       1024 * 1024 * 1024,
 			ObjectCount: 10,
 		},
@@ -53,7 +52,6 @@ func TestComputeMonthlyCost_StandardStorage(t *testing.T) {
 	breakdown := []format.TierBreakdown{
 		{
 			TierID:      tiers.Standard,
-			TierName:    "STANDARD",
 			Bytes:       1024 * 1024 * 1024, // 1 GB
 			ObjectCount: 10,                 // 100MB average = well above 128KB
 		},
@@ -80,7 +78,7 @@ func TestComputeMonthlyCost_StandardIA_MinObjectSize(t *testing.T) {
 
 	breakdown := []format.TierBreakdown{
 		{
-			TierName:    "STANDARD_IA_SMALL",
+			TierID:      tiers.StandardIASmall,
 			Bytes:       10 * 1024 * 1000,
 			ObjectCount: 1000,
 		},
@@ -135,7 +133,7 @@ func TestMonthlyTotal_ParentIsTheSumOfItsParts(t *testing.T) {
 // A price table written before the small tiers existed prices them as
 // their parent, and an explicit price wins.
 func TestSmallTiersFallBackToTheParentPrice(t *testing.T) {
-	small := []format.TierBreakdown{{TierID: tiers.StandardIASmall, TierName: "STANDARD_IA_SMALL", ObjectCount: 8192, Bytes: 0}}
+	small := []format.TierBreakdown{{TierID: tiers.StandardIASmall, ObjectCount: 8192, Bytes: 0}}
 	pt := pricing.PriceTable{PerGBMonth: map[string]float64{"STANDARD_IA": 2}}
 	const gbAtTwoDollars = 2_000_000 // 8192 x 128 KiB is 1 GB
 	if got := pricing.ComputeMonthlyCost(small, pt).TotalMicrodollars; got != gbAtTwoDollars {
@@ -155,7 +153,7 @@ func TestComputeMonthlyCost_IntelligentTiering_Monitoring(t *testing.T) {
 
 	breakdown := []format.TierBreakdown{
 		{
-			TierName:    "INTELLIGENT_TIERING_FREQUENT",
+			TierID:      tiers.ITFrequent,
 			Bytes:       1024 * 1024 * 1000,
 			ObjectCount: 1000,
 		},
@@ -178,7 +176,7 @@ func TestComputeMonthlyCost_IntelligentTiering_SmallObjectsAreUnmonitored(t *tes
 
 	breakdown := []format.TierBreakdown{
 		{
-			TierName:    "INTELLIGENT_TIERING_FREQUENT_SMALL",
+			TierID:      tiers.ITFrequentSmall,
 			Bytes:       50 * 1024 * 1000,
 			ObjectCount: 1000,
 		},
@@ -195,7 +193,7 @@ func TestComputeMonthlyCost_IntelligentTiering_MonitoringPerObject(t *testing.T)
 	pt := pricing.DefaultUSEast1Prices()
 
 	breakdown := []format.TierBreakdown{
-		{TierName: "INTELLIGENT_TIERING_FREQUENT", Bytes: 200 * 1024 * 1024, ObjectCount: 2000},
+		{TierID: tiers.ITFrequent, Bytes: 200 * 1024 * 1024, ObjectCount: 2000},
 	}
 	cost := pricing.ComputeMonthlyCost(breakdown, pt)
 	if cost.MonitoringMicrodollars != 5000 {
@@ -229,7 +227,7 @@ func TestComputeMonthlyCost_Glacier_Overhead(t *testing.T) {
 
 	breakdown := []format.TierBreakdown{
 		{
-			TierName:    "GLACIER",
+			TierID:      tiers.GlacierFR,
 			Bytes:       100 * 1024 * 1024,
 			ObjectCount: 100,
 		},
@@ -247,7 +245,7 @@ func TestComputeMonthlyCost_DeepArchive_Overhead(t *testing.T) {
 
 	breakdown := []format.TierBreakdown{
 		{
-			TierName:    "DEEP_ARCHIVE",
+			TierID:      tiers.DeepArchive,
 			Bytes:       1024 * 1024 * 1024,
 			ObjectCount: 1000,
 		},
@@ -264,9 +262,9 @@ func TestComputeMonthlyCost_MultipleTiers(t *testing.T) {
 	pt := pricing.DefaultUSEast1Prices()
 
 	breakdown := []format.TierBreakdown{
-		{TierName: "STANDARD", Bytes: 1024 * 1024 * 1024, ObjectCount: 100},
-		{TierName: "DEEP_ARCHIVE", Bytes: 1024 * 1024 * 1024, ObjectCount: 1000},
-		{TierName: "INTELLIGENT_TIERING_FREQUENT", Bytes: 1024 * 1024 * 1024, ObjectCount: 1000},
+		{TierID: tiers.Standard, Bytes: 1024 * 1024 * 1024, ObjectCount: 100},
+		{TierID: tiers.DeepArchive, Bytes: 1024 * 1024 * 1024, ObjectCount: 1000},
+		{TierID: tiers.ITFrequent, Bytes: 1024 * 1024 * 1024, ObjectCount: 1000},
 	}
 
 	cost := pricing.ComputeMonthlyCost(breakdown, pt)
@@ -291,7 +289,7 @@ func TestComputeMonthlyCost_UnknownTier(t *testing.T) {
 	pt := pricing.DefaultUSEast1Prices()
 
 	breakdown := []format.TierBreakdown{
-		{TierName: "UNKNOWN_TIER", Bytes: 1024 * 1024 * 1024, ObjectCount: 100},
+		{TierID: tiers.NumTiers, Bytes: 1024 * 1024 * 1024, ObjectCount: 100},
 	}
 
 	cost := pricing.ComputeMonthlyCost(breakdown, pt)
@@ -306,9 +304,9 @@ func TestComputeMonthlyCost_UnknownTier(t *testing.T) {
 func TestComputeMonthlyCost_NewStorageClasses(t *testing.T) {
 	pt := pricing.DefaultUSEast1Prices()
 	breakdown := []format.TierBreakdown{
-		{TierID: tiers.ExpressOneZone, TierName: "EXPRESS_ONEZONE", Bytes: 1 << 30, ObjectCount: 1000},
-		{TierID: tiers.Outposts, TierName: "OUTPOSTS", Bytes: 1 << 30, ObjectCount: 1000},
-		{TierID: tiers.Snow, TierName: "SNOW", Bytes: 1 << 30, ObjectCount: 1000},
+		{TierID: tiers.ExpressOneZone, Bytes: 1 << 30, ObjectCount: 1000},
+		{TierID: tiers.Outposts, Bytes: 1 << 30, ObjectCount: 1000},
+		{TierID: tiers.Snow, Bytes: 1 << 30, ObjectCount: 1000},
 	}
 	cost := pricing.ComputeMonthlyCost(breakdown, pt)
 	const want = 110_000 // 1 GB at $0.11
@@ -335,7 +333,7 @@ func TestComputeMonthlyCost_ZeroBytes(t *testing.T) {
 	pt := pricing.DefaultUSEast1Prices()
 
 	breakdown := []format.TierBreakdown{
-		{TierName: "STANDARD", Bytes: 0, ObjectCount: 0},
+		{TierID: tiers.Standard, Bytes: 0, ObjectCount: 0},
 	}
 
 	cost := pricing.ComputeMonthlyCost(breakdown, pt)
@@ -636,13 +634,12 @@ func TestMonthlyTotalMatchesComputeMonthlyCost(t *testing.T) {
 					}
 					breakdown = append(breakdown, format.TierBreakdown{
 						TierID:      tier.ID,
-						TierName:    tier.Name,
 						ObjectCount: r.Uint64N(1 << 20),
 						Bytes:       r.Uint64N(1 << (10 + r.IntN(31))), // small averages hit the minimum-size penalty
 					})
 				}
 				if i%7 == 0 {
-					breakdown = append(breakdown, format.TierBreakdown{TierID: tiers.NumTiers, TierName: "UNPRICED", ObjectCount: 5, Bytes: 5 << 30})
+					breakdown = append(breakdown, format.TierBreakdown{TierID: tiers.NumTiers, ObjectCount: 5, Bytes: 5 << 30})
 				}
 				want := pricing.ComputeMonthlyCost(breakdown, tc.pt).TotalMicrodollars
 				if got := pricing.MonthlyTotalMicrodollars(breakdown, tc.pt); got != want {
@@ -656,7 +653,7 @@ func TestMonthlyTotalMatchesComputeMonthlyCost(t *testing.T) {
 	}
 	pt := pricing.DefaultUSEast1Prices()
 	compiled := pricing.Compile(pt)
-	standard := []format.TierBreakdown{{TierID: tiers.Standard, TierName: "STANDARD", ObjectCount: 1, Bytes: 1 << 30}}
+	standard := []format.TierBreakdown{{TierID: tiers.Standard, ObjectCount: 1, Bytes: 1 << 30}}
 	if allocs := testing.AllocsPerRun(10, func() {
 		pricing.MonthlyTotalMicrodollars(standard, pt)
 	}); allocs != 0 {

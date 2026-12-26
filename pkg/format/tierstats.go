@@ -101,7 +101,7 @@ func (r *TierStatsReader) open(dir string) error {
 // tierClass is a storage class and the slots of its current objects and
 // of its noncurrent versions, -1 where the index has none.
 type tierClass struct {
-	info         tiers.Info
+	id           tiers.ID
 	current, old int
 }
 
@@ -122,6 +122,9 @@ func (c *tierClass) mask() uint64 {
 // current objects first.
 func tierClasses(slots []tiers.Info) ([]tierClass, error) {
 	var byID [tiers.NumTiers]tierClass
+	for i := range byID {
+		byID[i] = tierClass{id: tiers.ID(i), current: -1, old: -1}
+	}
 	last := -1
 	for slot, info := range slots {
 		if info.ID >= tiers.NumTiers {
@@ -135,20 +138,15 @@ func tierClasses(slots []tiers.Info) ([]tierClass, error) {
 			return nil, fmt.Errorf("%w: tier id %d out of order", errTierStatsLayout, info.ID)
 		}
 		last = int(id)
-		c := &byID[info.ID]
-		if c.info.Name == "" {
-			info.Noncurrent = false
-			*c = tierClass{info: info, current: -1, old: -1}
-		}
 		if id.IsNoncurrent() {
-			c.old = slot
+			byID[info.ID].old = slot
 		} else {
-			c.current = slot
+			byID[info.ID].current = slot
 		}
 	}
 	var out []tierClass
 	for _, c := range &byID {
-		if c.info.Name != "" {
+		if c.mask() != 0 {
 			out = append(out, c)
 		}
 	}
@@ -212,9 +210,10 @@ func (r *TierStatsReader) openMulti(dir string) error {
 	return nil
 }
 
-// TierBreakdown represents statistics for a single tier.
+// TierBreakdown represents statistics for a single tier, TierID.Name().
+// Queries allocate one per tier of every prefix they read, so it holds
+// no pointers and nothing that TierID gives.
 type TierBreakdown struct {
-	TierName string
 	// Bytes and ObjectCount are the tier's, old versions included.
 	Bytes       uint64
 	ObjectCount uint64
@@ -303,8 +302,7 @@ func (r *TierStatsReader) appendClasses(dst []TierBreakdown, mask uint64, counts
 	if nonZeroOnly && r.old == nil {
 		for ; mask != 0; mask &= mask - 1 {
 			slot := bits.TrailingZeros64(mask)
-			c := &r.classes[slot].info
-			dst = append(dst, TierBreakdown{TierID: c.ID, TierName: c.Name, ObjectCount: counts[slot], Bytes: bytesArr[slot]})
+			dst = append(dst, TierBreakdown{TierID: r.classes[slot].id, ObjectCount: counts[slot], Bytes: bytesArr[slot]})
 		}
 
 		return dst
@@ -314,7 +312,7 @@ func (r *TierStatsReader) appendClasses(dst []TierBreakdown, mask uint64, counts
 		if nonZeroOnly && mask&c.mask() == 0 {
 			continue
 		}
-		t := TierBreakdown{TierID: c.info.ID, TierName: c.info.Name}
+		t := TierBreakdown{TierID: c.id}
 		if c.current >= 0 {
 			t.ObjectCount, t.Bytes = counts[c.current], bytesArr[c.current]
 		}
@@ -411,13 +409,11 @@ func (r *TierStatsReader) appendCurrent(dst []TierBreakdown, pos uint64) []TierB
 			off += uint64(r.multi.width.slotBytes())
 			count -= c
 			bytes -= b
-			info := &r.classes[bits.TrailingZeros64(mask)].info
-			dst = append(dst, TierBreakdown{TierID: info.ID, TierName: info.Name, ObjectCount: c, Bytes: b})
+			dst = append(dst, TierBreakdown{TierID: r.classes[bits.TrailingZeros64(mask)].id, ObjectCount: c, Bytes: b})
 		}
 	}
-	info := &r.classes[bits.TrailingZeros64(mask)].info
 
-	return append(dst, TierBreakdown{TierID: info.ID, TierName: info.Name, ObjectCount: count, Bytes: bytes})
+	return append(dst, TierBreakdown{TierID: r.classes[bits.TrailingZeros64(mask)].id, ObjectCount: count, Bytes: bytes})
 }
 
 // fill decodes pos's per-slot stats and returns its tier mask.

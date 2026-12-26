@@ -56,6 +56,16 @@ func (id ID) IsNoncurrent() bool { return id >= NumTiers }
 // Class returns the storage class of id, current or noncurrent.
 func (id ID) Class() ID { return id % NumTiers }
 
+// Name returns the class's name, as pricing and the API spell it;
+// "UNKNOWN" for an ID that is no class.
+func (id ID) Name() string {
+	if int(id) >= len(allTiers) {
+		return "UNKNOWN"
+	}
+
+	return allTiers[id].Name
+}
+
 // ClassStats is what a prefix holds in one storage class. Old and
 // OldBytes are the noncurrent versions' part of Count and Bytes.
 type ClassStats struct {

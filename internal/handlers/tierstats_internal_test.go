@@ -24,16 +24,16 @@ func TestAssembleTierStats_EmptyReturnsNonNilEmpty(t *testing.T) {
 
 func TestAssembleTierStats_PreservesOrder(t *testing.T) {
 	in := []format.TierBreakdown{
-		{TierName: "STANDARD", TierID: tiers.Standard, ObjectCount: 10, Bytes: 1024},
-		{TierName: "GLACIER", TierID: tiers.GlacierFR, ObjectCount: 2, Bytes: 2048},
+		{TierID: tiers.Standard, ObjectCount: 10, Bytes: 1024},
+		{TierID: tiers.GlacierFR, ObjectCount: 2, Bytes: 2048},
 	}
 	got := assembleTierStats(in)
 	if len(got) != len(in) {
 		t.Fatalf("len = %d, want %d", len(got), len(in))
 	}
 	for i, want := range in {
-		if got[i].TierName != want.TierName {
-			t.Errorf("[%d] TierName = %q, want %q", i, got[i].TierName, want.TierName)
+		if got[i].TierName != want.TierID.Name() {
+			t.Errorf("[%d] TierName = %q, want %q", i, got[i].TierName, want.TierID.Name())
 		}
 		if got[i].ObjectCount != want.ObjectCount {
 			t.Errorf("[%d] ObjectCount = %d, want %d", i, got[i].ObjectCount, want.ObjectCount)
@@ -46,7 +46,7 @@ func TestAssembleTierStats_PreservesOrder(t *testing.T) {
 
 func TestAssembleTierStats_AttachesHumanizedFields(t *testing.T) {
 	in := []format.TierBreakdown{
-		{TierName: "STANDARD", ObjectCount: 1234, Bytes: 1024 * 1024},
+		{TierID: tiers.Standard, ObjectCount: 1234, Bytes: 1024 * 1024},
 	}
 	got := assembleTierStats(in)
 	if got[0].ObjectCountHuman == "" {

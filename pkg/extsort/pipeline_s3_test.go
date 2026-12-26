@@ -375,10 +375,10 @@ func TestPipelineRun_CSVNewStorageClassTiers(t *testing.T) {
 		t.Fatal("prefix a/ missing")
 	}
 	want := []format.TierBreakdown{
-		{TierID: tiers.Standard, TierName: "STANDARD", ObjectCount: 2, Bytes: 3},
-		{TierID: tiers.ExpressOneZone, TierName: "EXPRESS_ONEZONE", ObjectCount: 1, Bytes: 10},
-		{TierID: tiers.Outposts, TierName: "OUTPOSTS", ObjectCount: 1, Bytes: 100},
-		{TierID: tiers.Snow, TierName: "SNOW", ObjectCount: 2, Bytes: 3000},
+		{TierID: tiers.Standard, ObjectCount: 2, Bytes: 3},
+		{TierID: tiers.ExpressOneZone, ObjectCount: 1, Bytes: 10},
+		{TierID: tiers.Outposts, ObjectCount: 1, Bytes: 100},
+		{TierID: tiers.Snow, ObjectCount: 2, Bytes: 3000},
 	}
 	if got := idx.TierBreakdown(pos); !slices.Equal(got, want) {
 		t.Errorf("a/ tiers = %+v, want %+v", got, want)

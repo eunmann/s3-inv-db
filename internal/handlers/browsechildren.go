@@ -139,11 +139,12 @@ func (h *Handlers) childrenByValue(view *ChildrenView, idx, before *indexread.In
 	}
 	for _, p := range page.Positions {
 		prefix, segment := idx.ChildPrefix(t.prefix, p)
-		row := ChildRow{RunFigures: at(idx, p), Name: childName(segment + "/")}
+		row := newChildRow(at(idx, p))
+		row.Name = childName(segment + "/")
 		if idx.HasChildren(p) {
 			row.Href = h.base.BrowseLink(t.link, prefix)
 		}
-		row.ShareH, _ = shareOf(row.Bytes, level)
+		row.ShareH, _ = shareOf(row.Figures.Bytes, level)
 		if before != nil {
 			was := absentFigures(before)
 			if q, ok := before.Lookup(prefix); ok {
@@ -151,7 +152,7 @@ func (h *Handlers) childrenByValue(view *ChildrenView, idx, before *indexread.In
 			} else {
 				row.Tag = tagNew
 			}
-			row.Change = new(changeSince(&was, &row.RunFigures))
+			row.Change = new(changeSince(&was, &row.Figures))
 		}
 		view.Rows = append(view.Rows, row)
 	}
@@ -183,8 +184,9 @@ func (h *Handlers) childrenByChange(view *ChildrenView, idx, before *indexread.I
 		if c.Status != inventory.CompareRemoved {
 			is.Objects, is.Bytes, is.CostMicro, is.CostKnown = c.Objects.After, c.Bytes.After, c.CostAfter, c.PricedB
 		}
-		row := ChildRow{RunFigures: is, Name: childName(c.Segment + "/"), Change: new(changeSince(&was, &is))}
-		row.ShareH, _ = shareOf(row.Bytes, level)
+		row := newChildRow(is)
+		row.Name, row.Change = childName(c.Segment+"/"), new(changeSince(&was, &is))
+		row.ShareH, _ = shareOf(row.Figures.Bytes, level)
 		switch c.Status {
 		case inventory.CompareAdded:
 			row.Tag = tagNew
@@ -207,7 +209,7 @@ func (v *ChildrenView) addDirect(row *ChildRow, level uint64) {
 	if row == nil {
 		return
 	}
-	row.ShareH, _ = shareOf(row.Bytes, level)
+	row.ShareH, _ = shareOf(row.Figures.Bytes, level)
 	v.Rows = append([]ChildRow{*row}, v.Rows...)
 }
 
@@ -217,7 +219,8 @@ func newDirectRow(was, is *RunFigures) *ChildRow {
 	if is.Objects == 0 && (was == nil || was.Objects == 0) {
 		return nil
 	}
-	row := &ChildRow{RunFigures: *is, Direct: true}
+	row := new(newChildRow(*is))
+	row.Direct = true
 	if was != nil {
 		row.Change = new(changeSince(was, is))
 	}

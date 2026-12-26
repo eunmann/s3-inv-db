@@ -2,16 +2,16 @@
 {{- $v := . -}}
 {{range .Rows}}<tr role="row"{{if .Direct}} data-direct{{end}}>
     <td class="n" role="cell">{{if .Direct}}<span class="m">objects directly here</span>{{else if .Href}}<a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#browse-target" hx-push-url="true">{{.Name}}</a>{{else}}{{.Name}}{{end}}{{with .Tag}} <span class="s m">{{.}}</span>{{end}}</td>
-    <td role="cell">{{if .Gone}}<span class="m">—</span>{{else}}{{.SizeH.HTML}}{{end}}</td>
+    <td role="cell">{{if .Gone}}<span class="m">—</span>{{else}}{{.Size}}{{end}}</td>
     <td role="cell" data-u="of size">{{if .Gone}}<span class="m">—</span>{{else}}{{.ShareH}}{{end}}</td>
     {{- if $v.Since}}
     <td role="cell">{{with .Change}}{{.Size.HTML}}{{end}}</td>
     {{- end}}
     {{- if $v.HasCost}}
-    <td role="cell" data-u="/mo">{{if .Gone}}<span class="m">—</span>{{else}}{{.CostH.HTML}}{{end}}</td>
+    <td role="cell" data-u="/mo">{{if .Gone}}<span class="m">—</span>{{else}}{{.Cost}}{{end}}</td>
     {{- if $v.Since}}
     <td role="cell" data-u="/mo">{{with .Change}}{{.Cost.HTML}}{{end}}</td>
     {{- end}}{{end}}
-    <td role="cell" data-u="objects">{{if .Gone}}<span class="m">—</span>{{else}}{{.ObjectsH.HTML}}{{end}}</td>
+    <td role="cell" data-u="objects">{{if .Gone}}<span class="m">—</span>{{else}}{{.Objects}}{{end}}</td>
 </tr>
 {{end}}

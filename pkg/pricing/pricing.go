@@ -294,7 +294,7 @@ func ComputeMonthlyCost(breakdown []format.TierBreakdown, pt PriceTable) CostRes
 		c, ok := computeTierCost(tb, pt)
 		if !ok {
 			if tb.ObjectCount > 0 {
-				result.Unpriced = append(result.Unpriced, tb.TierName)
+				result.Unpriced = append(result.Unpriced, tb.TierID.Name())
 			}
 
 			continue
@@ -302,7 +302,7 @@ func ComputeMonthlyCost(breakdown []format.TierBreakdown, pt PriceTable) CostRes
 		result.MinObjectSizeMicrodollars += c.minSize
 		result.MonitoringMicrodollars += c.monitoring
 		result.GlacierOverheadMicrodollars += c.glacier
-		result.PerTierMicrodollars[tb.TierName] = c.tierTotal
+		result.PerTierMicrodollars[tb.TierID.Name()] = c.tierTotal
 		result.TotalMicrodollars += c.tierTotal
 	}
 
@@ -357,12 +357,12 @@ var smallTierParent = func() map[string]string {
 
 // computeTierCost prices one tier; false when pt has no price for it.
 func computeTierCost(tb format.TierBreakdown, pt PriceTable) (tierCost, bool) {
-	price, ok := tierPrice(pt, tb.TierName)
+	price, ok := tierPrice(pt, tb.TierID.Name())
 	if !ok {
 		return tierCost{}, false
 	}
 
-	return priceTier(tb, price, tierCapabilities[tb.TierName], pt.MonitoringPer1000Objects, pt.StandardPricePerGB), true
+	return priceTier(tb, price, tierCapabilities[tb.TierID.Name()], pt.MonitoringPer1000Objects, pt.StandardPricePerGB), true
 }
 
 // priceTier is one tier's cost at price (per GB-month) with the given
@@ -417,9 +417,7 @@ type compiledTier struct {
 	ok    bool
 }
 
-// Compile resolves pt for every tier ID. A breakdown's tier names are
-// the tiers package's canonical names for their IDs (an index's tier
-// manifest is written from it), so pricing by ID equals pricing by name.
+// Compile resolves pt for every tier ID.
 func Compile(pt PriceTable) *Compiled {
 	c := &Compiled{monitoringPer1000: pt.MonitoringPer1000Objects, standardPerGB: pt.StandardPricePerGB}
 	for _, info := range tiers.AllTiers() {
@@ -458,7 +456,7 @@ func (c *Compiled) Unpriced(breakdowns ...[]format.TierBreakdown) []string {
 	for _, b := range breakdowns {
 		for _, tb := range b {
 			if tb.ObjectCount > 0 && int(tb.TierID) < len(c.tiers) && !c.tiers[tb.TierID].ok {
-				names[tb.TierID] = tb.TierName
+				names[tb.TierID] = tb.TierID.Name()
 			}
 		}
 	}
