@@ -13,15 +13,12 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 // rangeServer serves an object by byte range as S3 does, honouring
 // If-Match. Answer may change a GET's response, or replace its body.
 type rangeServer struct {
-	transfermanager.S3APIClient
-
 	answer    func(get int, rng string, out *s3.GetObjectOutput) error
 	data      []byte
 	etag      string
@@ -31,6 +28,20 @@ type rangeServer struct {
 	ranges []string
 	open   int
 	peak   int
+}
+
+// closeCounted calls closed on the first Close.
+type closeCounted struct {
+	io.ReadCloser
+
+	closed func()
+	once   sync.Once
+}
+
+func (c *closeCounted) Close() error {
+	c.once.Do(c.closed)
+
+	return c.ReadCloser.Close() //nolint:wrapcheck // passes the body's own close error through
 }
 
 func newRangeServer(data []byte) *rangeServer { return &rangeServer{data: data, etag: `"e1"`} }
@@ -68,7 +79,7 @@ func (f *rangeServer) GetObject(ctx context.Context, in *s3.GetObjectInput, _ ..
 	f.open++
 	f.peak = max(f.peak, f.open)
 	f.mu.Unlock()
-	out.Body = &slotBody{ReadCloser: out.Body, release: func() {
+	out.Body = &closeCounted{ReadCloser: out.Body, closed: func() {
 		f.mu.Lock()
 		f.open--
 		f.mu.Unlock()

@@ -393,7 +393,7 @@ func (r *RangeReader) get(rng string) (*s3.GetObjectOutput, error) {
 		in.IfMatch = aws.String(r.etag)
 	}
 	r.numGets.Add(1)
-	out, err := r.gets.S3APIClient.GetObject(r.ctx, in)
+	out, err := r.gets.client.GetObject(r.ctx, in)
 	if err != nil {
 		return nil, fmt.Errorf("get %s: %w", rng, err)
 	}

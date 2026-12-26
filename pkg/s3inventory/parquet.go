@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strings"
 	"unsafe"
@@ -16,8 +15,6 @@ import (
 // Sentinel errors for parquet inventory reading. Static errors satisfy
 // err113 by letting callers use errors.Is and fmt.Errorf("...: %w", err).
 var (
-	// ErrSizeMismatch indicates buffered bytes did not match the declared size.
-	ErrSizeMismatch = errors.New("size mismatch")
 	// ErrMissingKeyColumn indicates a parquet schema or config without a key column.
 	ErrMissingKeyColumn = errors.New("missing parquet 'key' column")
 	// ErrMissingSizeColumn indicates a parquet schema or config without a size column.
@@ -47,7 +44,6 @@ var (
 // other columns of an inventory (ETags, dates, owners, ACLs) are
 // never decoded.
 type ParquetReader struct {
-	tempFile     *os.File
 	file         *parquet.File
 	rowGroups    []parquet.RowGroup
 	key          parquetColumn[string]
@@ -170,12 +166,11 @@ func NewParquetReader(r io.ReaderAt, size int64, cfg ParquetReaderConfig) (*Parq
 		return nil, err
 	}
 
-	return newParquetReader(file, nil, cfg)
+	return newParquetReader(file, cfg)
 }
 
 // NewParquetReaderFromReaderAt creates a Parquet inventory reader from an io.ReaderAt.
-// This auto-detects the schema from the Parquet file and is more efficient than
-// NewParquetReaderFromStream when you already have a ReaderAt (e.g., from temp file).
+// It detects the columns from the file's schema.
 func NewParquetReaderFromReaderAt(r io.ReaderAt, size int64) (*ParquetReader, error) {
 	file, err := openParquetFile(r, size)
 	if err != nil {
@@ -187,64 +182,7 @@ func NewParquetReaderFromReaderAt(r io.ReaderAt, size int64) (*ParquetReader, er
 		return nil, err
 	}
 
-	return newParquetReader(file, nil, cfg)
-}
-
-// NewParquetReaderFromStream creates a Parquet inventory reader from a stream.
-// Since Parquet requires random access, this buffers the entire stream to a temp file
-// in tempDir (os.TempDir when empty).
-// The size parameter is used for validation (if non-zero) but the full stream is read regardless.
-func NewParquetReaderFromStream(r io.ReadCloser, size int64, tempDir string) (*ParquetReader, error) {
-	tempFile, err := os.CreateTemp(tempDir, "parquet-inventory-*.parquet")
-	if err != nil {
-		r.Close()
-
-		return nil, fmt.Errorf("create temp file: %w", err)
-	}
-
-	written, err := io.Copy(tempFile, r)
-	r.Close()
-	if err != nil {
-		tempFile.Close()
-		os.Remove(tempFile.Name())
-
-		return nil, fmt.Errorf("buffer parquet data: %w", err)
-	}
-
-	// Validate size if provided
-	if size > 0 && written != size {
-		tempFile.Close()
-		os.Remove(tempFile.Name())
-
-		return nil, fmt.Errorf("%w: expected %d, got %d", ErrSizeMismatch, size, written)
-	}
-
-	if _, err := tempFile.Seek(0, io.SeekStart); err != nil {
-		tempFile.Close()
-		os.Remove(tempFile.Name())
-
-		return nil, fmt.Errorf("seek temp file: %w", err)
-	}
-
-	file, err := openParquetFile(tempFile, written)
-	if err != nil {
-		tempFile.Close()
-		os.Remove(tempFile.Name())
-
-		return nil, err
-	}
-
-	cfg, err := detectParquetSchema(file.Schema())
-	if err == nil {
-		var r *ParquetReader
-		if r, err = newParquetReader(file, tempFile, cfg); err == nil {
-			return r, nil
-		}
-	}
-	tempFile.Close()
-	os.Remove(tempFile.Name())
-
-	return nil, err
+	return newParquetReader(file, cfg)
 }
 
 // detectParquetSchema detects the columns from the Parquet schema and
@@ -330,10 +268,9 @@ func canonicalColumnName(name string) string {
 }
 
 // newParquetReader reads file with the columns of cfg, which is valid.
-func newParquetReader(file *parquet.File, tempFile *os.File, cfg ParquetReaderConfig) (*ParquetReader, error) {
+func newParquetReader(file *parquet.File, cfg ParquetReaderConfig) (*ParquetReader, error) {
 	r := &ParquetReader{
 		file:         file,
-		tempFile:     tempFile,
 		rowGroups:    file.RowGroups(),
 		currentRGIdx: -1,
 	}
@@ -921,20 +858,5 @@ func (r *ParquetReader) Columns() Columns { return r.columns }
 
 // Close releases resources.
 func (r *ParquetReader) Close() error {
-	var errs []error
-	if err := r.closeRowGroup(); err != nil {
-		errs = append(errs, err)
-	}
-
-	if r.tempFile != nil {
-		name := r.tempFile.Name()
-		if err := r.tempFile.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close temp file: %w", err))
-		}
-		if err := os.Remove(name); err != nil {
-			errs = append(errs, fmt.Errorf("remove temp file: %w", err))
-		}
-	}
-
-	return errors.Join(errs...)
+	return r.closeRowGroup()
 }
