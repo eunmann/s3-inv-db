@@ -601,7 +601,7 @@ func splitS3URI(t *testing.T, uri string) (string, string) {
 	return bucket, key
 }
 
-// A build keeps its scratch (downloads, run files, MPHF scratch) beside
+// A build keeps its scratch (run files, level spool, MPHF scratch) beside
 // the output, never in os.TempDir: TMPDIR here is read-only, and the
 // output's parent holds only the index afterwards.
 func TestPipelineRun_ScratchStaysBesideTheIndex(t *testing.T) {
