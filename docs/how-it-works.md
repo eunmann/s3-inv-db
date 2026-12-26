@@ -25,7 +25,7 @@ flowchart LR
    through at most 12.25 MiB of read-ahead (3 MiB for the next file,
    before its worker reaches it). Of a Parquet file only the footer and
    the [columns the build uses](#reading-parquet) are downloaded,
-   through at most 3.5 MiB of read-ahead. Neither touches scratch, and
+   through at most 3.6 MiB of read-ahead. Neither touches scratch, and
    the build fails if a file ends short of its size. CSV keys,
    URL-encoded by S3, are decoded. Each object's storage class, and for Intelligent-Tiering its access tier,
    picks its [tier](index-format.md#tier-statistics), in any letter
@@ -91,14 +91,15 @@ it created; a previous index is left untouched.
 
 ### Reading Parquet
 
-The first GET fetches a file's last 64 KiB, which holds the whole footer
-unless the file has hundreds of row groups. The key and size columns,
-and the storage class, access tier, `IsLatest` and delete marker
-columns when present, are then read with one GET per column chunk;
-small chunks near each other share one. That is 2 to 4 GETs per row
-group, and the rest of a row (version ID, ETag, dates) is never
-downloaded. A dropped connection resumes at the byte it stopped at, up
-to three times in a row without progress.
+The first GET fetches a file's last 64 KiB: a small file whole, or the
+footer (unless the file has hundreds of row groups) and the small
+columns before it. The key and size columns, and the storage class,
+access tier, `IsLatest` and delete marker columns when present, are then
+read with one GET per column chunk; small chunks near each other share
+one. That is 2 to 5 GETs per row group. The rest of a row (version ID,
+ETag, dates) is not downloaded, apart from what lies in those last
+64 KiB or between small chunks. A dropped connection resumes at the byte it
+stopped at, up to three times in a row without progress.
 
 Checked on every file:
 
