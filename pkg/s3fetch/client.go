@@ -51,7 +51,7 @@ func NewClientWithConfig(cfg aws.Config) *Client {
 
 	return &Client{
 		s3Client:   s3Client,
-		downloader: NewDownloader(s3Client, DefaultDownloaderConfig()),
+		downloader: NewDownloader(s3Client, 0),
 	}
 }
 
@@ -74,29 +74,16 @@ func (c *Client) FetchManifest(ctx context.Context, bucket, key string) (*Manife
 	return manifest, nil
 }
 
-// DownloadObject downloads an S3 object using the S3 Download Manager
-// for parallel range downloads. Returns a *DownloadedObject (ReadAt +
-// Size + auto-cleanup on Close) so callers can pick streaming or
-// random-access without re-buffering.
-func (c *Client) DownloadObject(ctx context.Context, bucket, key string) (*DownloadedObject, *DownloadResult, error) {
-	return c.downloader.DownloadToReader(ctx, bucket, key, "")
-}
-
-// DownloadObjectTo is DownloadObject with the temp file in dir instead
-// of the downloader's configured TempDir.
-func (c *Client) DownloadObjectTo(ctx context.Context, bucket, key, dir string) (*DownloadedObject, *DownloadResult, error) {
-	return c.downloader.DownloadToReader(ctx, bucket, key, dir)
-}
-
 // OpenStream reads an object front to back as it downloads, with no
 // temp file (Downloader.OpenStream).
 func (c *Client) OpenStream(ctx context.Context, bucket, key string) (*ObjectStream, error) {
 	return c.downloader.OpenStream(ctx, bucket, key)
 }
 
-// DownloaderConfig returns the current downloader configuration.
-func (c *Client) DownloaderConfig() DownloaderConfig {
-	return c.downloader.Config()
+// OpenRanges opens an object to read some of its bytes, with no temp
+// file (Downloader.OpenRanges).
+func (c *Client) OpenRanges(ctx context.Context, bucket, key string) (*RangeReader, error) {
+	return c.downloader.OpenRanges(ctx, bucket, key)
 }
 
 // Raw returns the underlying aws-sdk-go-v2 S3 client. Useful for callers

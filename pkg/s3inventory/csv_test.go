@@ -282,61 +282,6 @@ func TestParquetInventoryReader(t *testing.T) {
 	}
 }
 
-func TestParquetInventoryReaderFromStream(t *testing.T) {
-	dir := t.TempDir()
-	parquetPath := filepath.Join(dir, "test.parquet")
-
-	// Create test Parquet file
-	rows := []S3InventoryRecord{
-		{Key: "file1.txt", Size: 100, StorageClass: storageStandard},
-		{Key: "file2.txt", Size: 200, StorageClass: "GLACIER"},
-	}
-
-	if err := parquet.WriteFile(parquetPath, rows); err != nil {
-		t.Fatalf("WriteFile failed: %v", err)
-	}
-
-	// Read file content
-	content, err := os.ReadFile(parquetPath)
-	if err != nil {
-		t.Fatalf("ReadFile failed: %v", err)
-	}
-
-	// Create reader from stream
-	reader, err := s3inventory.NewParquetReaderFromStream(
-		io.NopCloser(bytes.NewReader(content)),
-		int64(len(content)),
-		t.TempDir(),
-	)
-	if err != nil {
-		t.Fatalf("NewParquetReaderFromStream failed: %v", err)
-	}
-	defer reader.Close()
-
-	// Verify first row
-	row, err := reader.Next()
-	if err != nil {
-		t.Fatalf("Next failed: %v", err)
-	}
-	if row.Key != "file1.txt" || row.Size != 100 {
-		t.Errorf("got %+v, want {Key:file1.txt Size:100}", row)
-	}
-
-	// Verify second row
-	row, err = reader.Next()
-	if err != nil {
-		t.Fatalf("Next failed: %v", err)
-	}
-	if row.Key != "file2.txt" || row.Size != 200 {
-		t.Errorf("got %+v, want {Key:file2.txt Size:200}", row)
-	}
-
-	_, err = reader.Next()
-	if !errors.Is(err, io.EOF) {
-		t.Errorf("expected EOF, got %v", err)
-	}
-}
-
 func TestCSVAndParquetEquivalence(t *testing.T) {
 	dir := t.TempDir()
 
@@ -705,11 +650,7 @@ func BenchmarkParquetInventoryReader(b *testing.B) {
 			b.ResetTimer()
 			b.ReportAllocs()
 			for range b.N {
-				reader, err := s3inventory.NewParquetReaderFromStream(
-					io.NopCloser(bytes.NewReader(content)),
-					int64(len(content)),
-					b.TempDir(),
-				)
+				reader, err := s3inventory.NewParquetReaderFromReaderAt(bytes.NewReader(content), int64(len(content)))
 				if err != nil {
 					b.Fatal(err)
 				}

@@ -90,7 +90,7 @@ func PublishIndex(log *zerolog.Logger, stage, outDir string) error {
 }
 
 // newScratchDir creates the hidden sibling directory a build's
-// downloads, run files and MPHF scratch live in. Beside the output it
+// run files, level spool and MPHF scratch live in. Beside the output it
 // shares the filesystem the operator sized for indexes (the server's
 // cache volume), rather than os.TempDir: often tmpfs, so RAM the Go
 // memory limit can't see, and outside the server's disk budget.

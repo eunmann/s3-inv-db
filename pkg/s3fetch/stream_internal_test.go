@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
@@ -29,8 +28,6 @@ var (
 // multipart object and the ETag, honouring If-Match. Fault decides a
 // GET's body; nil serves it whole.
 type partServer struct {
-	transfermanager.S3APIClient
-
 	fault     func(part int32, attempt int, body []byte) io.ReadCloser
 	etags     map[int32]string // a part's ETag when not etag
 	data      []byte
@@ -481,7 +478,9 @@ func TestOpenStream_FailedFirstGET(t *testing.T) {
 	}
 }
 
-type failGets struct{ transfermanager.S3APIClient }
+var errFakeGet = errors.New("fake GetObject failure")
+
+type failGets struct{}
 
 func (failGets) GetObject(context.Context, *s3.GetObjectInput, ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
 	return nil, errFakeGet

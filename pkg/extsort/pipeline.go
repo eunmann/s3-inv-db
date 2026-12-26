@@ -363,25 +363,36 @@ type chunkJob struct {
 }
 
 // fetchedChunk is a chunk fetched ahead of its parse, or the error
-// that stopped the fetch: a Parquet chunk downloaded to scratch, or a
-// CSV chunk's stream, opened and reading ahead.
+// that stopped the fetch: a Parquet chunk's footer, with its first
+// columns requested, or a CSV chunk's stream, opened and reading ahead.
 type fetchedChunk struct {
-	err    error
-	file   *s3fetch.DownloadedObject
-	stream *s3fetch.ObjectStream
-	job    chunkJob
-	size   int64
-	fetch  time.Duration // to download a file, or to open a stream
+	err     error
+	ranges  *s3fetch.RangeReader
+	parquet *s3inventory.ParquetReader // reads ranges
+	stream  *s3fetch.ObjectStream
+	job     chunkJob
+	size    int64
+	fetch   time.Duration // to open the chunk
 }
 
-// close removes a downloaded file or ends a stream's GETs.
+// close ends the chunk's GETs.
 func (f fetchedChunk) close() {
-	if f.file != nil {
-		_ = f.file.Close()
+	if f.ranges != nil {
+		_ = f.ranges.Close()
 	}
 	if f.stream != nil {
 		_ = f.stream.Close()
 	}
+}
+
+func (f fetchedChunk) logDownload(e *zerolog.Event) {
+	downloaded := f.size
+	if f.ranges != nil {
+		var gets int64
+		gets, downloaded = f.ranges.Requests()
+		e.Int64("gets", gets)
+	}
+	e.Str("bytes_downloaded", humanfmt.Bytes(downloaded))
 }
 
 // objectRecord holds a single object's data for aggregation.
@@ -561,8 +572,7 @@ func (c *ingestConfig) formatString() string {
 //   - Atomic counters for cross-worker progress (objectsProcessed,
 //     chunksProcessed, bytesProcessed, flushCount)
 //   - First worker error cancels the rest; the loop returns only after
-//     every worker and fetcher has, so no download is still writing to
-//     scratch when Run removes it, and no stream's GET is left running
+//     every worker and fetcher has, so no GET is left running
 func (p *Pipeline) runIngestLoop(ctx context.Context, cfg *ingestConfig) error {
 	log := zerolog.Ctx(ctx)
 	totalChunks := len(cfg.manifest.Files)
@@ -571,7 +581,7 @@ func (p *Pipeline) runIngestLoop(ctx context.Context, cfg *ingestConfig) error {
 	// Unbuffered: a fetcher holding a fetched chunk waits for a free
 	// worker before it fetches another, so at most two chunks per worker
 	// are fetched at once, one parsing and one fetched or fetching: two
-	// Parquet files in scratch, or two CSV streams' read-ahead.
+	// Parquet files' columns, or two CSV streams' read-ahead.
 	ready := make(chan fetchedChunk)
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -738,7 +748,7 @@ func (p *Pipeline) sendIngestJobs(ctx context.Context, cfg *ingestConfig, jobs c
 // runChunkFetcher fetches chunks ahead of the workers, so a worker's
 // next chunk downloads, or starts streaming, while it parses the current
 // one. A fetched chunk that no worker takes before cancellation is
-// removed or closed.
+// closed.
 func (p *Pipeline) runChunkFetcher(ctx context.Context, jobs <-chan chunkJob, ready chan<- fetchedChunk) {
 	for job := range jobs {
 		if ctx.Err() != nil {
@@ -755,19 +765,17 @@ func (p *Pipeline) runChunkFetcher(ctx context.Context, jobs <-chan chunkJob, re
 	}
 }
 
-// fetchChunk downloads a Parquet chunk to scratch, since its reader
-// needs random access, or opens a CSV chunk's stream, which the parser
-// reads as it downloads; either way it checks the chunk's size against
-// the manifest.
+// fetchChunk opens a chunk, which the parser reads as it downloads, and
+// checks its size against the manifest.
 func (p *Pipeline) fetchChunk(ctx context.Context, job chunkJob) fetchedChunk {
 	start := time.Now()
 	fetched := fetchedChunk{job: job}
 	if job.config.format == s3fetch.InventoryFormatParquet {
-		file, result, err := p.s3Client.DownloadObjectTo(ctx, job.bucket, job.key, p.tempDir)
+		ranges, err := p.s3Client.OpenRanges(ctx, job.bucket, job.key)
 		if err != nil {
-			return fetchedChunk{job: job, err: fmt.Errorf("download object: %w", err)}
+			return fetchedChunk{job: job, err: fmt.Errorf("open object ranges: %w", err)}
 		}
-		fetched.file, fetched.size = file, result.BytesDownloaded
+		fetched.ranges, fetched.size = ranges, ranges.Size()
 	} else {
 		stream, err := p.s3Client.OpenStream(ctx, job.bucket, job.key)
 		if err != nil {
@@ -781,6 +789,15 @@ func (p *Pipeline) fetchChunk(ctx context.Context, job chunkJob) fetchedChunk {
 
 		return fetchedChunk{job: job, err: fmt.Errorf("%w: %s is %d bytes, the manifest says %d",
 			ErrChunkSizeMismatch, job.key, fetched.size, job.config.fileSize)}
+	}
+	if fetched.ranges != nil {
+		reader, err := openParquetColumns(fetched.ranges)
+		if err != nil {
+			fetched.close()
+
+			return fetchedChunk{job: job, err: fmt.Errorf("open %s: %w", job.key, err)}
+		}
+		fetched.parquet = reader
 	}
 
 	return fetched
@@ -891,9 +908,8 @@ func (p *Pipeline) streamChunkIntoAggregator(ctx context.Context, fetched fetche
 	log := zerolog.Ctx(ctx)
 	job := fetched.job
 
-	// The Parquet reader reads the file through ReaderAt and never closes
-	// it; closing here removes every chunk from scratch once parsed. The
-	// CSV reader closes its stream first, and a second Close is a no-op.
+	// The Parquet reader never closes what it reads. The CSV reader closes
+	// its stream first, and a second Close is a no-op.
 	defer fetched.close()
 
 	parseStart := time.Now()
@@ -907,8 +923,8 @@ func (p *Pipeline) streamChunkIntoAggregator(ctx context.Context, fetched fetche
 			p.ingestBytesDone.Add(rest)
 		}
 	}()
-	if fetched.file != nil {
-		reader, err = openParquetReader(fetched.file, job.config.fileSize, p.tempDir)
+	if fetched.parquet != nil {
+		reader = fetched.parquet
 	} else {
 		counted.ReadCloser = fetched.stream
 		reader, err = s3inventory.NewCSVReaderFromStream(counted, job.config.csvColumns)
@@ -999,7 +1015,8 @@ func (p *Pipeline) streamChunkIntoAggregator(ctx context.Context, fetched fetche
 	log.Debug().
 		Str("chunk_key", job.key).
 		Int64("objects_count", rowsParsed).
-		Str("bytes_downloaded", humanfmt.Bytes(fetched.size)).
+		Str("size", humanfmt.Bytes(fetched.size)).
+		Func(fetched.logDownload).
 		Dur("fetch_ms", fetched.fetch).
 		Dur("parse_ms", time.Since(parseStart)).
 		Msg("chunk streamed into aggregator")
@@ -1024,27 +1041,6 @@ func rowTier(row *s3inventory.Row) (tiers.ID, error) {
 	}
 
 	return id, nil
-}
-
-// openParquetReader uses the *DownloadedObject's ReaderAt directly,
-// avoiding a second temp-file copy. Falls back to stream-based open
-// only when Size() reports an error (in practice impossible — the
-// file was just written).
-func openParquetReader(obj *s3fetch.DownloadedObject, fileSize int64, tempDir string) (*s3inventory.ParquetReader, error) {
-	if size, err := obj.Size(); err == nil {
-		r, openErr := s3inventory.NewParquetReaderFromReaderAt(obj, size)
-		if openErr != nil {
-			return nil, fmt.Errorf("parquet reader from readerAt: %w", openErr)
-		}
-
-		return r, nil
-	}
-	r, err := s3inventory.NewParquetReaderFromStream(obj, fileSize, tempDir)
-	if err != nil {
-		return nil, fmt.Errorf("parquet reader from stream: %w", err)
-	}
-
-	return r, nil
 }
 
 // flushAggregator writes the aggregator's rows to a sorted run file. Safe

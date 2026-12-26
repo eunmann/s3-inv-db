@@ -9,7 +9,7 @@ updates:
       go:
         patterns: ["*"]
     ignore:
-      # v0.6 buffers whole parts in memory: TestDownloadToReader_MemoryIsBounded fails.
+      # v0.6 buffers whole parts in memory: TestStoreDownload_MemoryIsBounded fails.
       - dependency-name: github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager
         versions: [">=0.6.0, <0.7.0"]
 

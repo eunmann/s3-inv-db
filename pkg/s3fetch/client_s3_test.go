@@ -5,11 +5,14 @@ package s3fetch_test
 import (
 	"bytes"
 	"io"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/eunmann/s3-inv-db/internal/s3test"
 	"github.com/eunmann/s3-inv-db/pkg/s3fetch"
 )
@@ -79,48 +82,73 @@ func TestFetchManifest_MalformedJSON(t *testing.T) {
 	}
 }
 
-func TestDownloadObject_RoundTrip(t *testing.T) {
-	c := s3test.FetchClient(t)
-	bucket := s3test.Bucket(t, c.Raw())
-	body := bytes.Repeat([]byte("xyzzy"), 4096)
-	putObject(t, c.Raw(), bucket, "blob.bin", body)
-
-	r, result, err := c.DownloadObject(t.Context(), bucket, "blob.bin")
+// putParts writes an object of 5 MiB parts and a shorter last one.
+func putParts(t *testing.T, c *s3.Client, bucket, key string, body []byte) {
+	t.Helper()
+	id := struct{ bucket, key *string }{aws.String(bucket), aws.String(key)}
+	up, err := c.CreateMultipartUpload(t.Context(), &s3.CreateMultipartUploadInput{Bucket: id.bucket, Key: id.key})
 	if err != nil {
-		t.Fatalf("DownloadObject: %v", err)
+		t.Fatal(err)
 	}
-	defer r.Close()
-	got, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
+	var parts []types.CompletedPart
+	for part := range slices.Chunk(body, 5<<20) {
+		num := aws.Int32(int32(len(parts) + 1))
+		out, err := c.UploadPart(t.Context(), &s3.UploadPartInput{
+			Bucket: id.bucket, Key: id.key, UploadId: up.UploadId, PartNumber: num, Body: bytes.NewReader(part),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts = append(parts, types.CompletedPart{ETag: out.ETag, PartNumber: num})
 	}
-	if !bytes.Equal(got, body) {
-		t.Errorf("body length = %d, want %d", len(got), len(body))
-	}
-	if result == nil {
-		t.Fatal("DownloadResult is nil")
-	}
-	if result.BytesDownloaded != int64(len(body)) {
-		t.Errorf("BytesDownloaded = %d, want %d", result.BytesDownloaded, len(body))
+	if _, err := c.CompleteMultipartUpload(t.Context(), &s3.CompleteMultipartUploadInput{
+		Bucket: id.bucket, Key: id.key, UploadId: up.UploadId, MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestDownloadObject_Missing(t *testing.T) {
+func TestOpenRanges_ReadsObjects(t *testing.T) {
 	c := s3test.FetchClient(t)
 	bucket := s3test.Bucket(t, c.Raw())
+	body := make([]byte, 11<<20)
+	rand.NewChaCha8([32]byte{}).Read(body)
+	putObject(t, c.Raw(), bucket, "one", body)
+	putParts(t, c.Raw(), bucket, "parts", body)
+	putObject(t, c.Raw(), bucket, "tiny", body[:100])
 
-	_, _, err := c.DownloadObject(t.Context(), bucket, "absent.bin")
-	if err == nil {
-		t.Fatal("DownloadObject on missing object returned nil error")
+	for key, spans := range map[string][]s3fetch.Span{
+		"one":   {{Start: 4, End: 3 << 20}, {Start: 4 << 20, End: 4<<20 + 10}, {Start: 5<<20 - 1, End: 10<<20 + 1}},
+		"parts": {{Start: 4, End: 3 << 20}, {Start: 4 << 20, End: 4<<20 + 10}, {Start: 5<<20 - 1, End: 10<<20 + 1}},
+		"tiny":  {{Start: 0, End: 100}},
+	} {
+		t.Run(key, func(t *testing.T) {
+			r, err := c.OpenRanges(t.Context(), bucket, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			if err := r.SetSpans([][]s3fetch.Span{spans}); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range spans {
+				got, err := io.ReadAll(io.NewSectionReader(r, s.Start, s.End-s.Start))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got, body[s.Start:s.End]) {
+					t.Errorf("bytes %d to %d differ", s.Start, s.End)
+				}
+			}
+		})
 	}
 }
 
-func TestDownloader_Config(t *testing.T) {
+func TestOpenRanges_MissingObject(t *testing.T) {
 	c := s3test.FetchClient(t)
-	want := s3fetch.DownloaderConfig{Concurrency: 7, MaxInFlightGETs: 3, PartSize: 1024}
-	d := s3fetch.NewDownloader(c.Raw(), want)
-	if got := d.Config(); got != want {
-		t.Errorf("Config = %+v, want %+v", got, want)
+	bucket := s3test.Bucket(t, c.Raw())
+	if _, err := c.OpenRanges(t.Context(), bucket, "absent"); err == nil {
+		t.Fatal("OpenRanges on a missing object returned nil error")
 	}
 }
 
