@@ -203,10 +203,11 @@ helps only workloads of a few queries per cold period (#50, #77).
 Configure inventories as **Apache Parquet** where you can. Builds read
 CSV (gzip) and Parquet (Snappy) alike, but gunzipping and parsing CSV
 is the largest part of a build's input cost. In a 10M-object build on
-4 vCPUs, a Parquet inventory built 13% faster with 15% less CPU than
-the same objects as CSV (the BenchmarkPipeline `format=parquet` shape),
-and it downloads only the
-[columns it uses](how-it-works.md#reading-parquet). ORC isn't supported.
+4 vCPUs, a Parquet inventory built 9% faster with 11% less CPU than
+the same objects as CSV, and 17% faster with 22% less CPU when it
+listed old versions (the BenchmarkPipeline `format=parquet` shapes).
+Only the [columns a build uses](how-it-works.md#reading-parquet) are
+downloaded. ORC isn't supported.
 
 ## Builds outside the server
 
