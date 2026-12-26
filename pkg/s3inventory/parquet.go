@@ -31,6 +31,9 @@ var (
 	ErrColumnOutOfRange = errors.New("parquet column index out of range")
 	// ErrColumnsMisaligned indicates the read columns disagree on a row group's row count.
 	ErrColumnsMisaligned = errors.New("parquet columns hold different row counts")
+	// ErrRowsMissing indicates a row group whose pages end before the rows
+	// its footer counts.
+	ErrRowsMissing = errors.New("parquet row group is short of rows")
 	// ErrMalformedPage indicates a page whose values disagree with its
 	// definition levels or dictionary.
 	ErrMalformedPage = errors.New("malformed parquet page")
@@ -53,6 +56,7 @@ type ParquetReader struct {
 	isLatest     parquetColumn[latestFlag]
 	cols         [numParquetColumns]batchColumn
 	currentRGIdx int
+	rgRows       int64 // rows read of the current row group
 	anomalies    Anomalies
 	rgOpen       bool
 	bufIdx       int
@@ -380,8 +384,12 @@ func (r *ParquetReader) Next() (Row, error) {
 		}
 		if n > 0 {
 			r.bufIdx, r.bufLen = 0, n
+			r.rgRows += int64(n)
 
 			continue
+		}
+		if want := r.rowGroups[r.currentRGIdx].NumRows(); r.rgRows != want {
+			return Row{}, fmt.Errorf("%w: row group %d gave %d of %d", ErrRowsMissing, r.currentRGIdx, r.rgRows, want)
 		}
 		if err := r.closeRowGroup(); err != nil {
 			return Row{}, err
@@ -397,7 +405,7 @@ func (r *ParquetReader) openRowGroup(rg parquet.RowGroup) {
 			c.open(chunks[leaf])
 		}
 	}
-	r.rgOpen = true
+	r.rgOpen, r.rgRows = true, 0
 }
 
 // closeRowGroup releases the current row group's pages and page readers.
