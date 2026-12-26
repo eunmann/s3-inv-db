@@ -132,18 +132,21 @@ together peak at about 35 bytes per prefix when directory names repeat;
 names that don't repeat add up to 1.5 times their length. A prefix with
 noncurrent versions adds about 10 bytes. **The multiple of the inventory
 depends on how deep the keys are**: 1.5× a gzipped CSV inventory with
-typical keys, 3× with about 7 prefixes per object.
+typical keys, just over 3× with about 7 prefixes per object.
 
 Measured with `BenchmarkPipeline` (`peak_disk_B`, with
-`S3INV_DISK_PEAK=1`) on gzipped CSV, 1M objects, with a 400 MiB
-`GOMEMLIMIT` so that runs spill:
+`S3INV_DISK_PEAK=1`, the highest of several) on gzipped CSV, 1M objects,
+with a 400 MiB `GOMEMLIMIT` so that runs spill:
 
 | Shape | Prefixes | Inventory | Index | Peak | Peak per prefix | Peak ÷ inventory |
 |---|---|---|---|---|---|---|
 | `realistic` | 2.37M | 53.9 MB | 67.0 MB | 77.6 MB | 33 B | 1.4× |
-| `deep_pyramid` | 6.54M | 75.5 MB | 184.3 MB | 218.9 MB | 33 B | 2.9× |
+| `deep_pyramid` | 6.54M | 75.5 MB | 184.3 MB | 230.6 MB | 35 B | 3.1× |
 | `unique_dirs` (a UUID per object) | 1.00M | 65.1 MB | 64.0 MB | 76.6 MB | 77 B | 1.2× |
 | `hash_dirs` (a SHA-256 per object) | 1.00M | 76.0 MB | 95.9 MB | 129.9 MB | 130 B | 1.7× |
+
+At 10M objects `realistic` (20.6M prefixes) peaked at 722 MB, 35 B per
+prefix and 1.3× its inventory.
 
 ## Cache directory
 
