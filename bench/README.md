@@ -214,7 +214,7 @@ Ingestion (`bench/suite/ingest.txt`):
 - `internal/loader` `BenchmarkPipelineSlowS3`: the same build against
   S3 behind a slower link (20 ms to first byte, 8 MiB/s per GET), four
   chunks per worker: the time a build waits on S3. With `Parquet` in
-  its name, from Parquet with old versions.
+  its name, from Parquet with old versions and keys in random order.
 - `pkg/format` `BenchmarkMPHFBuild` at 1M prefixes: the MPHF finalize
   step on its own, with `peak_heap_B`.
 - `pkg/extsort` `BenchmarkFinalMerge`: 48 or 128 spilled runs merged

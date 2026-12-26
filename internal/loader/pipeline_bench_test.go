@@ -168,7 +168,8 @@ func BenchmarkPipelineSlowS3(b *testing.B) {
 }
 
 // BenchmarkPipelineSlowS3Parquet is BenchmarkPipelineSlowS3 from Parquet
-// with old versions, whose columns a build mostly doesn't read.
+// with old versions, whose columns a build mostly doesn't read, and keys
+// in random order.
 func BenchmarkPipelineSlowS3Parquet(b *testing.B) {
 	runPipelineBenchWith(b, pipelineBench{
 		preset:     "realistic_versions",
