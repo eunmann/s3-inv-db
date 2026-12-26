@@ -49,7 +49,7 @@ flowchart LR
    limit); the live heap reaches 70% of the limit, or the in-use heap
    95%; or a 50K-row check finds the cap reached mid-file. A worker's
    last state stays in memory unless the heap is under pressure, as
-   the same records uncompressed (about 16 bytes a prefix), and its
+   uncompressed front-coded records (about 16 bytes a prefix), and its
    aggregator is freed.
 4. **Merge.** A K-way merge adds up rows for the same prefix across all
    runs. It reads up to 64 run files at once (at most 0.5 MiB of heap

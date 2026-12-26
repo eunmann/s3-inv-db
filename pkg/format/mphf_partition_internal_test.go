@@ -602,7 +602,7 @@ func TestAddKeyRefusesWidePosition(t *testing.T) {
 
 // TestMPHFBuildAllocsIndependentOfKeys: Add and the build allocate per
 // spill file, partition and worker, never per key: once every bucket
-// has a spill file, eight times the keys over the same partitions and
+// has a spill file, over six times the keys over the same partitions and
 // workers allocate about as often. A build whose buckets fit in their
 // buffers creates no spill file at all.
 func TestMPHFBuildAllocsIndependentOfKeys(t *testing.T) {

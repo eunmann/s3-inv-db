@@ -129,7 +129,7 @@ noncurrent versions takes about 8 bytes more.
 The budget counts indexes only. **Size the volume for scratch too**,
 per concurrent build, on top of `max_index_disk`. Scratch and index
 together peak at about 35 bytes per prefix when directory names repeat;
-names that don't repeat add about their length twice. A prefix with
+names that don't repeat add up to 1.5 times their length. A prefix with
 noncurrent versions adds about 10 bytes. **The multiple of the inventory
 depends on how deep the keys are**: 1.5× a gzipped CSV inventory with
 typical keys, 3× with about 7 prefixes per object.
