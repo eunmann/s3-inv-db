@@ -28,7 +28,7 @@ func BenchmarkFinalMerge(b *testing.B) {
 		runs     int
 		limitMiB int64
 	}{
-		{runs: 48, limitMiB: 256},
+		{runs: 48, limitMiB: 128},
 		{runs: 48, limitMiB: 1024},
 		{runs: 128, limitMiB: 1024},
 	} {
