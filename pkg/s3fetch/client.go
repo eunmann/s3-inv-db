@@ -94,6 +94,12 @@ func (c *Client) OpenStream(ctx context.Context, bucket, key string) (*ObjectStr
 	return c.downloader.OpenStream(ctx, bucket, key)
 }
 
+// OpenRanges opens an object to read some of its bytes, with no temp
+// file (Downloader.OpenRanges).
+func (c *Client) OpenRanges(ctx context.Context, bucket, key string) (*RangeReader, error) {
+	return c.downloader.OpenRanges(ctx, bucket, key)
+}
+
 // DownloaderConfig returns the current downloader configuration.
 func (c *Client) DownloaderConfig() DownloaderConfig {
 	return c.downloader.Config()

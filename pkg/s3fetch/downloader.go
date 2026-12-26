@@ -52,6 +52,7 @@ type Downloader struct {
 	manager *transfermanager.Client
 	gets    *boundedGets
 	streams streamConfig
+	ranges  rangeSizes
 	config  DownloaderConfig
 }
 
@@ -77,6 +78,7 @@ func NewDownloader(s3Client *s3.Client, cfg DownloaderConfig) *Downloader {
 		manager: mgr,
 		gets:    gets,
 		streams: newStreamConfig(defaultStreamSizes()),
+		ranges:  defaultRangeSizes(),
 		config:  cfg,
 	}
 }
