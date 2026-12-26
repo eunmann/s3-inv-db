@@ -204,8 +204,9 @@ Configure inventories as **Apache Parquet** where you can. Builds read
 CSV (gzip) and Parquet (Snappy) alike, but gunzipping and parsing CSV
 is the largest part of a build's input cost. In a 10M-object build on
 4 vCPUs, a Parquet inventory built 13% faster with 15% less CPU than
-the same objects as CSV, while downloading about 29% more bytes (the
-BenchmarkPipeline `format=parquet` shape). ORC isn't supported.
+the same objects as CSV (the BenchmarkPipeline `format=parquet` shape),
+and it downloads only the
+[columns it uses](how-it-works.md#reading-parquet). ORC isn't supported.
 
 ## Builds outside the server
 
