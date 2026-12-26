@@ -145,8 +145,9 @@ func (b *streamBuffers) closed() {
 // (If-Match its ETag, so a changed object fails instead) and read on
 // from where it stopped, once its CRC-32C shows the repeat starts with
 // the bytes already read; up to three times in a row without progress.
-// A part whose checksum fails is not requested again: the SDK checks it at the part's end, when its bytes may
-// already be with the reader, so the stream fails.
+// A part whose checksum fails is not requested again: the SDK checks it
+// at the part's end, when its bytes may already be with the reader, so
+// the stream fails.
 //
 // Opening GETs the first part and starts reading it ahead; the other
 // parts are requested once the stream is read, in order, a few ahead,
