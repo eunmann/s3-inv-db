@@ -181,7 +181,8 @@ func (s *Scheduler) Submit(parent context.Context, invID inventory.ID, kind Kind
 	// Dedup by inventory: one live job per inventory. The in-memory map is
 	// authoritative — prior-process live jobs are marked aborted at boot,
 	// so it always reflects exactly the jobs this process is running.
-	if existing, ok := s.liveByInventory[invID]; ok {
+	// A job whose final state is still being written has ended.
+	if existing, ok := s.liveByInventory[invID]; ok && !s.live[existing].State.IsTerminal() {
 		s.mu.Unlock()
 		cancel(nil)
 
@@ -265,6 +266,22 @@ func (s *Scheduler) abandonStart(start chan struct{}) {
 	}
 }
 
+// awaitStart waits for a queued job's turn and reports whether it holds
+// a slot, for the caller to release. A job cancelled by then, even just
+// as its turn came, holds none.
+func (s *Scheduler) awaitStart(ctx context.Context, start chan struct{}) bool {
+	select {
+	case <-start:
+		if ctx.Err() == nil {
+			return true
+		}
+	case <-ctx.Done():
+	}
+	s.abandonStart(start)
+
+	return false
+}
+
 // Cancel signals the cancel func associated with id. Returns ErrNotFound
 // if the job isn't currently live (already finished, or never existed).
 func (s *Scheduler) Cancel(id ID) error {
@@ -320,11 +337,7 @@ func (s *Scheduler) run(ctx context.Context, cancel context.CancelCauseFunc, job
 	// Wait for a concurrency slot. A job cancelled or shut down while
 	// still queued never starts work — it transitions straight to
 	// cancelled so the UI doesn't show it stuck in queued.
-	select {
-	case <-start:
-		defer s.releaseSlot()
-	case <-ctx.Done():
-		s.abandonStart(start)
+	if !s.awaitStart(ctx, start) {
 		job.State = StateCancelled
 		if errors.Is(context.Cause(ctx), ErrShutdown) {
 			job.State, job.Error = StateAborted, shutdownAbortMsg
@@ -334,6 +347,7 @@ func (s *Scheduler) run(ctx context.Context, cancel context.CancelCauseFunc, job
 
 		return
 	}
+	defer s.releaseSlot()
 
 	job.State = StateRunning
 	job.StartedAt = time.Now()
@@ -577,12 +591,12 @@ func (s *Scheduler) track(j Job) {
 
 // Live returns the newest snapshot of every job whose goroutine is
 // still running: queued, running, or terminal while that state is
-// being written.
+// being written, unless its inventory has a newer job.
 func (s *Scheduler) Live() []Job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]Job, 0, len(s.live))
-	for id := range s.live {
+	for _, id := range s.liveByInventory {
 		out = append(out, s.live[id])
 	}
 

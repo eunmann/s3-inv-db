@@ -97,7 +97,7 @@ S3 server; the script starts one in Docker unless `AWS_ENDPOINT_URL_S3`
 is already set. The pipeline benchmarks seed each inventory fixture
 (shape, format, size, chunk count) once per server and side, into a `fixture-*`
 bucket, and every later run of that side reuses it, so rounds don't
-re-upload. The script sets `S3INV_FIXTURE_TAG` to `base-<sha>` or `head`
+re-upload. The script sets `S3INV_FIXTURE_TAG` to the base commit or `head`
 for each side's runs, so head always builds from its own seeder's
 inventory, even when the change under test is to the seeder. The bucket
 name also carries a fingerprint of the seeder's output (a hash of a
@@ -185,8 +185,8 @@ seeded inputs, so repeated rounds agree.
 Ingestion (`bench/suite/ingest.txt`):
 
 - `internal/loader` `BenchmarkPipeline` at 1M objects (realistic,
-  deep-pyramid and realistic_sorted shapes, and realistic from Parquet;
-  see the fixtures below):
+  deep-pyramid and realistic_sorted shapes, realistic from Parquet, and
+  the old-version and many-class entries; see the fixtures below):
   the real `Pipeline.Run` end to end through the local S3 server.
   Seconds per op; also reports `input_B` (the data files a build
   downloads), `peak_heap_B`, `disk_B` (the index), `runs` (sorted runs
@@ -235,19 +235,24 @@ case for the build's in-order paths. `shape=realistic/format=parquet`
 is the realistic objects as Snappy-compressed Parquet in AWS's column
 layout (raw keys, the same ETags and dates; about 66 MiB for 1M), so
 a build from each format can be compared on the same objects.
-`shape=realistic/versions=all` lists each of those objects twice, the
-latest version and an older one, so every prefix holds both.
+`versions=all` (realistic and unique_dirs, CSV and Parquet) lists each
+object twice, the latest version and an older one, so every prefix
+holds both; `versions=glacier` puts the older one in GLACIER, as a
+lifecycle rule does. `two_classes` and `many_classes` spread the objects
+over two storage classes and over every one, so most prefixes hold
+several.
 Unique_dirs (`uploads/<user>/<uuid>/<file>`, a directory per object)
-is outside the gate; it sizes scratch and index disk for prefix-heavy
-inventories (docs/operations.md). An A/B across a seeder change
-builds different fixtures on each side, so its pipeline numbers are a
+is in the gate only with `versions=all`; it sizes scratch and index
+disk for prefix-heavy inventories (docs/operations.md). An A/B across a
+seeder change builds different fixtures on each side, so its pipeline numbers are a
 new baseline, not a regression signal.
 
 Data structures / query (`bench/suite/query.txt`):
 
 - `pkg/indexread` `BenchmarkGate*`: 100k lookups, prefix
   reconstructions or tier breakdowns, or 1k children + top-10 queries
-  per op, over one 1M-object multi-tier index.
+  per op, over one 1M-object multi-tier index; the breakdowns also over
+  one with a noncurrent version of every object.
 - `pkg/indexread` `BenchmarkOpenManySegments`: `Open` of an index with
   500k distinct path segments; reports what the open index holds on the
   Go heap after a GC (`retained_heap_B`) and how much of the heap the
@@ -255,12 +260,16 @@ Data structures / query (`bench/suite/query.txt`):
 - `internal/handlers` `BenchmarkGate*`: one browse or compare API
   request over a prefix with 200k children, sorted by name, size or
   cost (cost prices every child's tier mix).
+- `internal/handlers` `Benchmark(Browse|Compare)LevelPartialHTML`: one
+  HTML level partial, what a click in the UI loads.
 
 Scale (`bench/suite/scale.txt`, `make bench-scale BASE=<ref>`,
 `SCALE_ROUNDS=4` by default, `S3INV_LONG_BENCH=1` set for you):
 
 - `internal/loader` `BenchmarkPipeline` at 10M objects (realistic,
-  realistic_sorted, and realistic from Parquet).
+  realistic_sorted, realistic from Parquet, realistic and unique_dirs
+  with `versions=all` from CSV and Parquet, and two_classes with old
+  versions and many_classes from Parquet).
 - `pkg/format` `BenchmarkMPHFBuild` at 5M prefixes.
 - `pkg/indexread` `BenchmarkBrowse_Matrix` warm, over a 10M-object index.
 

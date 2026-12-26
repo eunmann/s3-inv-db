@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/binary"
 	"fmt"
+	"math/bits"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -28,7 +29,7 @@ func referenceAggregateTiers(keys []string, maxDepth int, tierOf func(i int) tie
 	add := func(prefix string, depth uint16, size uint64, tier tiers.ID) {
 		r := out[prefix]
 		r.Prefix, r.Depth = prefix, depth
-		r.add(size, tier)
+		r.AddTier(tier, 1, size)
 		out[prefix] = r
 	}
 	for i, k := range keys {
@@ -102,7 +103,7 @@ func mergeRows(acc map[string]PrefixRow, rows []*PrefixRow) {
 	for _, r := range rows {
 		cur, ok := acc[r.Prefix]
 		if !ok {
-			acc[r.Prefix] = *r
+			acc[r.Prefix] = cloneRow(r)
 
 			continue
 		}
@@ -281,49 +282,122 @@ func TestAggregatorAdversarialOrdersAreExact(t *testing.T) {
 	}
 }
 
+// cursorRows is agg's rows read through its run cursors, as a merge
+// reads them.
+func cursorRows(t *testing.T, agg *Aggregator) []*PrefixRow {
+	t.Helper()
+	merged, err := drainMerge(agg.runSources())
+	if err != nil {
+		t.Fatal(err)
+	}
+	agg.reset()
+	rows := make([]*PrefixRow, len(merged))
+	for i := range merged {
+		rows[i] = &merged[i]
+	}
+
+	return rows
+}
+
+// TestAggregatorSpillAfterEveryRow: a spill after any row, however it
+// reads the nodes, gives a direct count of the rows so far, and the rest
+// of the rows one of theirs.
+func TestAggregatorSpillAfterEveryRow(t *testing.T) {
+	// A key and its older versions follow one another.
+	distinct := pathTestKeys(rand.New(rand.NewPCG(21, 4)), 12)
+	random := make([]string, 0, 3*len(distinct)+6)
+	for _, k := range distinct {
+		random = append(random, k, k, k)
+	}
+	random = append(random, "a/b/c/d/e/x", "a/b/c/d/e/x", "a/b/c/d/y", "a/b/c/d/y", "a/b/", "a/z")
+	sorted := slices.Clone(random)
+	slices.Sort(sorted)
+	reversed := slices.Clone(sorted)
+	slices.Reverse(reversed)
+	// Runs of one class, and versions beside current objects.
+	tierOf := func(i int) tiers.ID {
+		class := tiers.ID(i/7%3) * 4
+		if i%3 > 0 {
+			return tiers.Noncurrent(class)
+		}
+
+		return class
+	}
+	readers := map[string]func(*testing.T, *Aggregator) []*PrefixRow{
+		"drain":      func(_ *testing.T, agg *Aggregator) []*PrefixRow { return agg.Drain() },
+		"memory run": memRunRows,
+		"cursors":    cursorRows,
+	}
+	for order, keys := range map[string][]string{"random": random, "sorted": sorted, "reversed": reversed} {
+		whole := referenceAggregateTiers(keys, 0, tierOf)
+		for reader, read := range readers {
+			for _, segmentEvery := range []int{0, len(keys), 7} {
+				for cut := range keys {
+					where := fmt.Sprintf("%s, %s, segments of %d, spill after row %d", order, reader, segmentEvery, cut)
+					agg := NewAggregator(0, 0)
+					got := map[string]PrefixRow{}
+					for i, k := range keys {
+						if segmentEvery > 0 && i%segmentEvery == 0 {
+							agg.StartSegment()
+						}
+						agg.AddObject(k, uint64(len(k)+i), tierOf(i))
+						if i != cut {
+							continue
+						}
+						mergeRows(got, read(t, agg))
+						if want := referenceAggregateTiers(keys[:cut+1], 0, tierOf); !sameRows(want, got) {
+							t.Fatalf("%s: first spill (-reference +aggregator):\n%s", where, gocmp.Diff(want, got))
+						}
+					}
+					if agg.PrefixCount() > 0 {
+						mergeRows(got, read(t, agg))
+					}
+					if !sameRows(whole, got) {
+						t.Fatalf("%s: both spills (-reference +aggregator):\n%s", where, gocmp.Diff(whole, got))
+					}
+				}
+			}
+		}
+	}
+}
+
 // checkAggregatorAccounting recomputes from the nodes what the
-// aggregator has counted: the estimate (every node, its key and its tier
-// spreads, the node table's slots, the spill's scratch). It checks that
-// every tier spread belongs to one node and every live node's totals are
-// its tiers' sums, that the node table holds each live non-root node of
+// aggregator has counted: the estimate (every node, its key and the class
+// blocks, the node table's slots, the spill's scratch). It checks that
+// every block entry belongs to at most one node, that the node table holds each live non-root node of
 // the main tree once, under its key's hash, and that each node's stored
 // key names its parent.
 func checkAggregatorAccounting(t *testing.T, agg *Aggregator) {
 	t.Helper()
 	keyBytes := 0
-	spreadOwner := map[uint32]uint32{}
+	entryOwner := map[uint32]int{}
 	for i := range agg.used {
 		n := agg.node(uint32(i))
-		if n.segLen > 0 {
-			keyBytes += nodeKeyHeader + int(n.segLen)
+		if n.segLen() > 0 {
+			keyBytes += nodeKeyHeader + int(n.segLen())
 		}
-		for ref := n.tiers; ref != 0; ref = agg.spreadAt(ref).next {
-			if owner, ok := spreadOwner[ref]; ok || int(ref) > agg.spreadsUsed {
-				t.Fatalf("node %d has tier spread %d of %d, node %d's too: %v", i, ref, agg.spreadsUsed, owner, ok)
+		if n.class() != severalClasses {
+			if n.count == 0 || n.old > n.count || n.oldBytes > n.bytes {
+				t.Fatalf("node %d has %d objects, %d bytes, of them %d, %d noncurrent", i, n.count, n.bytes, n.old, n.oldBytes)
 			}
-			spreadOwner[ref] = uint32(i)
-		}
-		if agg.parent(uint32(i)) == deadNode {
+
 			continue
 		}
-		var count, size uint64
-		last := -1
-		for _, e := range agg.nodeSpread(n) {
-			if int(e.tier) <= last {
-				t.Fatalf("node %d has tier %d after %d", i, e.tier, last)
+		if bits.OnesCount32(n.old) < 2 {
+			t.Fatalf("node %d has a block for classes %#x", i, n.old)
+		}
+		for k, e := range agg.block(n) {
+			ref := n.count + uint32(k)
+			if owner, ok := entryOwner[ref]; ok || int(ref) >= agg.blocksUsed {
+				t.Fatalf("node %d has block entry %d of %d, node %d's too: %v", i, ref, agg.blocksUsed, owner, ok)
 			}
-			last = int(e.tier)
-			count += e.count
-			size += e.bytes
-		}
-		if count != n.count || size != n.bytes {
-			t.Fatalf("node %d has %d objects, %d bytes; its tiers add up to %d, %d", i, n.count, n.bytes, count, size)
+			entryOwner[ref] = i
+			if e.count == 0 || e.old > e.count || e.oldBytes > e.bytes {
+				t.Fatalf("node %d's class %d holds %+v", i, k, e)
+			}
 		}
 	}
-	if len(spreadOwner) != agg.spreadsUsed {
-		t.Fatalf("%d of %d tier spreads belong to a node", len(spreadOwner), agg.spreadsUsed)
-	}
-	want := int64(agg.used)*aggregatorNodeBytes + int64(keyBytes) + int64(agg.spreadsUsed)*tierSpreadBytes
+	want := int64(agg.used)*aggregatorNodeBytes + int64(keyBytes) + int64(agg.blocksUsed)*classTotalsBytes
 	if agg.bytes != want {
 		t.Fatalf("counted %d node bytes; the nodes have %d", agg.bytes, want)
 	}
@@ -340,7 +414,7 @@ func checkAggregatorAccounting(t *testing.T, agg *Aggregator) {
 			if p := agg.parent(uint32(i)); p < deadNode {
 				inTree[uint32(i)] = true
 				n := agg.node(uint32(i))
-				if got := binary.LittleEndian.Uint32(agg.segs.key(n.seg, n.segLen)); n.segLen > 0 && got != p {
+				if got := binary.LittleEndian.Uint32(agg.segs.key(n.seg, n.segLen())); n.segLen() > 0 && got != p {
 					t.Fatalf("node %d's key names parent %d, its parent is %d", i, got, p)
 				}
 			}
@@ -371,10 +445,13 @@ func checkAggregatorAccounting(t *testing.T, agg *Aggregator) {
 // propertyTestKeys draws keys from segments that stress prefix order:
 // empty ones ("//"), bytes below '/' ('-', '.', ' ', 0x00), a segment
 // that is a byte prefix of its siblings ("a" beside "a-b" and "ab"),
-// multi-byte UTF-8, invalid UTF-8, keys without a slash and the empty
+// siblings that differ only after more than 8 bytes, multi-byte UTF-8, invalid UTF-8, keys without a slash and the empty
 // key.
 func propertyTestKeys(rng *rand.Rand, n int) []string {
-	segs := []string{"", "a", "a-b", "a.b", "ab", "a b", "a\x00", "\x00", "-", "é", "日本", "z\xff", "a/b"}
+	segs := []string{
+		"", "a", "a-b", "a.b", "ab", "a b", "a\x00", "\x00", "-", "é", "日本", "z\xff", "a/b",
+		"part=2026-01-01", "part=2026-01-01-b", "part=2026-01-01\x00", "part=2026-12-01", "part=2026-1",
+	}
 	keys := make([]string, 0, n)
 	for range n {
 		var sb strings.Builder

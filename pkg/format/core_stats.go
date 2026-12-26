@@ -32,6 +32,23 @@ type CoreStatsStride struct {
 	// mask is implied (slot 0 for a row with data), else 1..3. Bit i is
 	// tier slot i (tiers.json order) holding data in this row.
 	TierMask uint8
+	// Patched is set when patch files hold the exact values of rows with
+	// a sentinel; see core_patch.go.
+	Patched bool
+}
+
+// descPatched, in the count width's byte of a stride or slot-width
+// descriptor, says the file has patch files: without them a sentinel
+// would read as a value.
+const descPatched = 0x80
+
+// patchedWidth encodes a count width and whether the file is patched.
+func patchedWidth(width uint8, patched bool) uint8 {
+	if patched {
+		return width | descPatched
+	}
+
+	return width
 }
 
 // CoreStatsStrideBytes is the on-disk size of the encoded stride
@@ -45,7 +62,7 @@ func (s CoreStatsStride) RowBytes() int {
 
 // Encode serialises the descriptor to 4 raw bytes.
 func (s CoreStatsStride) Encode() [CoreStatsStrideBytes]byte {
-	return [CoreStatsStrideBytes]byte{s.Count, s.Bytes, s.ChildStart, s.TierMask}
+	return [CoreStatsStrideBytes]byte{patchedWidth(s.Count, s.Patched), s.Bytes, s.ChildStart, s.TierMask}
 }
 
 // DecodeCoreStatsStride parses the 4-byte descriptor.
@@ -53,7 +70,10 @@ func DecodeCoreStatsStride(buf []byte) (CoreStatsStride, error) {
 	if len(buf) < CoreStatsStrideBytes {
 		return CoreStatsStride{}, ErrInvalidHeader
 	}
-	s := CoreStatsStride{Count: buf[0], Bytes: buf[1], ChildStart: buf[2], TierMask: buf[3]}
+	s := CoreStatsStride{
+		Count: buf[0] &^ descPatched, Bytes: buf[1], ChildStart: buf[2], TierMask: buf[3],
+		Patched: buf[0]&descPatched != 0,
+	}
 	if err := s.validate(); err != nil {
 		return CoreStatsStride{}, err
 	}
@@ -284,6 +304,7 @@ func (p *CoreStatsPlan) stride(enc TierMaskEncoding) (CoreStatsStride, patchChoi
 		Bytes:      choice.bytes,
 		ChildStart: choice.size,
 		TierMask:   tierFieldWidth(p.maxMask, enc),
+		Patched:    choice.exceptions > 0,
 	}, choice, nil
 }
 
@@ -335,7 +356,7 @@ func NewCoreStatsWriter(outDir string, plan *CoreStatsPlan, enc TierMaskEncoding
 		return nil, errors.Join(fmt.Errorf("write core stats header: %w", err), w.Abort())
 	}
 	if choice.exceptions > 0 {
-		if w.patch, err = newPatchWriter(outDir, sums); err != nil {
+		if w.patch, err = newPatchWriter(outDir, corePatchFiles, sums); err != nil {
 			return nil, errors.Join(err, w.Abort())
 		}
 	}
@@ -389,7 +410,7 @@ func packCoreRow(dst []byte, desc CoreStatsStride, enc TierMaskEncoding, patched
 		width uint8
 	}{{count, desc.Count}, {bytes, desc.Bytes}, {childStart, desc.ChildStart}} {
 		v := f.v
-		if fieldNeed(v) > f.width {
+		if v >= widthMask[f.width] && f.width < 8 {
 			if !patched && v > widthMask[f.width] {
 				return false, fmt.Errorf("%w: row %d value %d wider than %d bytes", errCorePlan, row, v, f.width)
 			}
@@ -459,7 +480,7 @@ func (w *CoreStatsWriter) Abort() error {
 // at Open so the hot accessors are branch-free LE loads + masks.
 type CoreStatsReader struct {
 	mmap     *MmapFile
-	patch    *corePatch
+	patch    *patchReader
 	rowCount uint64
 	stride   int
 	desc     CoreStatsStride
@@ -488,12 +509,12 @@ func OpenCoreStats(indexDir string) (*CoreStatsReader, error) {
 
 		return nil, err
 	}
-	if r.patch, err = openCorePatch(indexDir, r.rowCount); err != nil {
-		mmap.Close()
+	if r.desc.Patched {
+		if r.patch, err = openPatch(indexDir, corePatchFiles, r.rowCount); err != nil {
+			mmap.Close()
 
-		return nil, err
-	}
-	if r.patch != nil {
+			return nil, err
+		}
 		for f, w := range [patchedFields]uint8{r.desc.Count, r.desc.Bytes, r.desc.ChildStart} {
 			r.patched[f] = w < 8
 		}
@@ -560,7 +581,7 @@ func (r *CoreStatsReader) field(pos uint64, fieldOff int, n uint8) uint64 {
 	return v & widthMask[n]
 }
 
-// Patched field indexes, in corePatch row order.
+// Patched field indexes, in core_patch.bin order.
 const (
 	patchCount = iota
 	patchBytes

@@ -56,9 +56,20 @@ func (id ID) IsNoncurrent() bool { return id >= NumTiers }
 // Class returns the storage class of id, current or noncurrent.
 func (id ID) Class() ID { return id % NumTiers }
 
-// Stats is objects and bytes by storage class.
-type Stats struct {
-	Counts, Bytes [NumTiers]uint64
+// ClassStats is what a prefix holds in one storage class. Old and
+// OldBytes are the noncurrent versions' part of Count and Bytes.
+type ClassStats struct {
+	Count, Bytes  uint64
+	Old, OldBytes uint64
+	Class         ID
+}
+
+// Add adds o's counts and bytes.
+func (c *ClassStats) Add(o *ClassStats) {
+	c.Count += o.Count
+	c.Bytes += o.Bytes
+	c.Old += o.Old
+	c.OldBytes += o.OldBytes
 }
 
 // SmallObjectThresholdBytes is the size below which AWS bills an object

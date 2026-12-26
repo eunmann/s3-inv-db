@@ -25,10 +25,6 @@ import (
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
-// MaxTiers mirrors tiers.NumTiers as an int so PrefixRow can declare
-// fixed-size arrays for tier data (avoids map allocs).
-const MaxTiers = int(tiers.NumTiers)
-
 // RowIterator yields PrefixRows in sorted order; Next returns io.EOF
 // once exhausted. Remaining returns an upper-bound row count (0 if
 // unknown) so the IndexBuilder can pre-size its arrays.
@@ -37,53 +33,112 @@ type RowIterator interface {
 	Remaining() uint64
 }
 
-// PrefixRow is the primary unit passed through the external sort.
-// Field order is tuned for alignment (Depth at the end avoids 6 bytes
-// of inter-field padding at billion-row scale). Tier index i ↔ tiers.ID(i).
+// PrefixRow is one prefix's statistics on their way through the external
+// sort. Old and OldBytes are the noncurrent versions' part of Count and
+// TotalBytes. Classes splits all four by storage class, ascending; it is
+// empty when every object is in Class, otherwise the lowest of them.
 //
-// Old is the noncurrent versions by class, nil for none; TierCounts and
-// TierBytes are then the current objects', and the totals cover both.
-// Whoever hands a row on no longer changes its Old, so a copy of the row
-// may share it.
+// A row owns Classes' array and reuses it, so a copy of the struct may
+// not outlive the row's next use: copyFrom copies the list too.
 type PrefixRow struct {
 	Prefix     string
 	Count      uint64
 	TotalBytes uint64
-	TierCounts [MaxTiers]uint64
-	TierBytes  [MaxTiers]uint64
-	Old        *tiers.Stats
+	Old        uint64
+	OldBytes   uint64
+	Classes    []tiers.ClassStats
 	Depth      uint16
+	Class      tiers.ID
 }
 
-// Reset clears the row for reuse via sync.Pool. Struct-zero assignment
-// is one statement and zeroes the embedded arrays in the same op.
-func (r *PrefixRow) Reset() {
-	*r = PrefixRow{}
+// total returns the row's totals as its only class's.
+func (r *PrefixRow) total() tiers.ClassStats {
+	return tiers.ClassStats{Count: r.Count, Bytes: r.TotalBytes, Old: r.Old, OldBytes: r.OldBytes, Class: r.Class}
 }
 
-// Merge accumulates counts and bytes from other into r; Prefix and
-// Depth are left untouched.
+// appendClasses appends what the row holds in each class to dst.
+func (r *PrefixRow) appendClasses(dst []tiers.ClassStats) []tiers.ClassStats {
+	if len(r.Classes) == 0 {
+		return append(dst, r.total())
+	}
+
+	return append(dst, r.Classes...)
+}
+
+// copyFrom makes r a copy of src, in r's own class list.
+func (r *PrefixRow) copyFrom(src *PrefixRow) {
+	classes := r.Classes[:0]
+	*r = *src
+	r.Classes = classes
+	r.Classes = append(r.Classes, src.Classes...)
+}
+
+// Merge adds other's counts and bytes to r; Prefix and Depth are left
+// untouched.
 func (r *PrefixRow) Merge(other *PrefixRow) {
+	switch {
+	case len(other.Classes) > 0:
+		for i := range other.Classes {
+			r.addClass(&other.Classes[i])
+		}
+	case len(r.Classes) > 0 || r.Class != other.Class:
+		t := other.total()
+		r.addClass(&t)
+	}
 	r.Count += other.Count
 	r.TotalBytes += other.TotalBytes
-	for i := range r.TierCounts {
-		r.TierCounts[i] += other.TierCounts[i]
+	r.Old += other.Old
+	r.OldBytes += other.OldBytes
+}
+
+// addClass adds c to the row's class list, but not to its totals: a row
+// with one class gets a list of it first.
+func (r *PrefixRow) addClass(c *tiers.ClassStats) {
+	if len(r.Classes) == 0 {
+		r.Classes = append(r.Classes, r.total())
 	}
-	for i := range r.TierBytes {
-		r.TierBytes[i] += other.TierBytes[i]
+	i := len(r.Classes)
+	for i > 0 && r.Classes[i-1].Class > c.Class {
+		i--
 	}
-	if other.Old == nil {
+	if i > 0 && r.Classes[i-1].Class == c.Class {
+		r.Classes[i-1].Add(c)
+
 		return
 	}
-	// A new block: another row may share either's.
-	sum := *other.Old
-	if r.Old != nil {
-		for i := range sum.Counts {
-			sum.Counts[i] += r.Old.Counts[i]
-			sum.Bytes[i] += r.Old.Bytes[i]
-		}
-	}
-	r.Old = &sum
+	r.Classes = slices.Insert(r.Classes, i, *c)
+	r.Class = r.Classes[0].Class
+}
+
+// classBuffer backs the class lists of a batch of rows, so a batch holds
+// a fixed number of classes however many its rows have.
+type classBuffer struct {
+	all, free []tiers.ClassStats
+}
+
+func newClassBuffer(n int) classBuffer {
+	b := classBuffer{all: make([]tiers.ClassStats, n)}
+	b.reset()
+
+	return b
+}
+
+// reset takes back every list.
+func (b *classBuffer) reset() { b.free = b.all[:0] }
+
+// lend gives row an empty list with room for every class, or returns
+// false when there is none left. Call keep once the row is filled.
+func (b *classBuffer) lend(row *PrefixRow) bool {
+	row.Classes = b.free
+
+	return cap(b.free) >= int(tiers.NumTiers)
+}
+
+// keep takes back what row's list has not used.
+func (b *classBuffer) keep(row *PrefixRow) {
+	n := len(row.Classes)
+	row.Classes = row.Classes[:n:n]
+	b.free = b.free[n:n]
 }
 
 // A run record is the row in varints, its prefix front-coded against the
@@ -92,28 +147,16 @@ func (r *PrefixRow) Merge(other *PrefixRow) {
 //	shared    uvarint  bytes of the previous prefix this one starts with
 //	suffixLen uvarint
 //	suffix    suffixLen bytes
-//	depth     uvarint
-//	tierMask  uvarint  bit t set for each tier with a count or bytes;
-//	                   runRecordTotals set if the totals follow; above
-//	                   it, a bit for each tier with noncurrent versions
-//	per set tier, ascending: count uvarint, bytes uvarint
-//	[count uvarint, bytes uvarint]  only with runRecordTotals
+//	depth     uvarint  twice the depth, plus one if the row has
+//	                   noncurrent versions
+//	classes   uvarint  bit c set for each storage class it has
+//	per class, ascending:
+//	  count   uvarint
+//	  old     uvarint  only in a row with noncurrent versions
+//	  bytes   uvarint  the current objects', unless old is count
+//	  bytes   uvarint  the noncurrent versions', unless old is 0
 //
-// Every object adds to its row's totals and to exactly one tier, so
-// Count and TotalBytes are the sums of the tier counts and bytes and are
-// not stored; a row where they differ stores them, so any row reads
-// back exactly.
-
-// runRecordTotals is the tier-mask flag of a record that stores its
-// totals: the bit above the tier bits.
-const runRecordTotals = 1 << MaxTiers
-
-// runRecordOldShift is the tier-mask bit of tier 0's noncurrent
-// versions, so a record without any is as long as if there were none.
-const runRecordOldShift = MaxTiers + 1
-
-// runRecordTierBits are the mask's tier bits, current and noncurrent.
-const runRecordTierBits = (1<<MaxTiers - 1) | (1<<MaxTiers-1)<<runRecordOldShift
+// The totals are the classes' sums.
 
 // errRunRecordCorrupt means a run record cannot be decoded.
 var errRunRecordCorrupt = errors.New("corrupt run record")
@@ -132,97 +175,41 @@ func encodeRunRecordShared(dst []byte, shared int, suffix string, row *PrefixRow
 	dst = binary.AppendUvarint(dst, uint64(shared))
 	dst = binary.AppendUvarint(dst, uint64(len(suffix)))
 	dst = append(dst, suffix...)
+	old := row.Old != 0
+	depth := uint64(row.Depth) << 1
+	if old {
+		depth |= 1
+	}
+	dst = binary.AppendUvarint(dst, depth)
+	if len(row.Classes) == 0 {
+		dst = binary.AppendUvarint(dst, 1<<row.Class)
 
-	return appendRunRecordStats(dst, row)
-}
-
-// appendRunRecordStats appends the part of row's record after its
-// prefix: the depth, the tier mask and the counts.
-func appendRunRecordStats(dst []byte, row *PrefixRow) []byte {
-	var count, bytes uint64
+		return appendRecordClass(dst, old, row.Count, row.TotalBytes, row.Old, row.OldBytes)
+	}
 	var mask uint64
-	for t := range MaxTiers {
-		count += row.TierCounts[t]
-		bytes += row.TierBytes[t]
-		if row.TierCounts[t]|row.TierBytes[t] != 0 {
-			mask |= 1 << t
-		}
+	for i := range row.Classes {
+		mask |= 1 << row.Classes[i].Class
 	}
-	if row.Old != nil {
-		for t := range MaxTiers {
-			count += row.Old.Counts[t]
-			bytes += row.Old.Bytes[t]
-		}
-		mask |= oldMask(row.Old)
-	}
-	explicit := count != row.Count || bytes != row.TotalBytes
-	if explicit {
-		mask |= runRecordTotals
-	}
-	dst = binary.AppendUvarint(dst, uint64(row.Depth))
 	dst = binary.AppendUvarint(dst, mask)
-	for t := range MaxTiers {
-		if mask&(1<<t) != 0 {
-			dst = binary.AppendUvarint(dst, row.TierCounts[t])
-			dst = binary.AppendUvarint(dst, row.TierBytes[t])
-		}
-	}
-	if row.Old != nil {
-		dst = appendOldStats(dst, row.Old)
-	}
-	if explicit {
-		dst = binary.AppendUvarint(dst, row.Count)
-		dst = binary.AppendUvarint(dst, row.TotalBytes)
+	for i := range row.Classes {
+		c := &row.Classes[i]
+		dst = appendRecordClass(dst, old, c.Count, c.Bytes, c.Old, c.OldBytes)
 	}
 
 	return dst
 }
 
-// oldMask is the tier-mask bits of noncurrent versions.
-func oldMask(old *tiers.Stats) uint64 {
-	var mask uint64
-	for t := range MaxTiers {
-		if old.Counts[t]|old.Bytes[t] != 0 {
-			mask |= 1 << (runRecordOldShift + t)
-		}
+// appendRecordClass appends what a run record holds of one class.
+func appendRecordClass(dst []byte, rowHasOld bool, count, size, old, oldSize uint64) []byte {
+	dst = binary.AppendUvarint(dst, count)
+	if rowHasOld {
+		dst = binary.AppendUvarint(dst, old)
 	}
-
-	return mask
-}
-
-// appendOldStats appends the stats oldMask has bits for.
-func appendOldStats(dst []byte, old *tiers.Stats) []byte {
-	for t := range MaxTiers {
-		if old.Counts[t]|old.Bytes[t] != 0 {
-			dst = binary.AppendUvarint(dst, old.Counts[t])
-			dst = binary.AppendUvarint(dst, old.Bytes[t])
-		}
+	if old != count {
+		dst = binary.AppendUvarint(dst, size-oldSize)
 	}
-
-	return dst
-}
-
-// appendNodeStats appends what appendRunRecordStats appends for a row at
-// depth that holds spread, ascending by tier, and those tiers' sums as
-// its totals.
-func appendNodeStats(dst []byte, depth uint16, spread []tierSpread) []byte {
-	dst = binary.AppendUvarint(dst, uint64(depth))
-	var mask uint64
-	for i := range spread {
-		if e := &spread[i]; e.count|e.bytes != 0 {
-			bit := int(e.tier.Class())
-			if e.tier.IsNoncurrent() {
-				bit += runRecordOldShift
-			}
-			mask |= 1 << bit
-		}
-	}
-	dst = binary.AppendUvarint(dst, mask)
-	for i := range spread {
-		if e := &spread[i]; e.count|e.bytes != 0 {
-			dst = binary.AppendUvarint(dst, e.count)
-			dst = binary.AppendUvarint(dst, e.bytes)
-		}
+	if old != 0 {
+		dst = binary.AppendUvarint(dst, oldSize)
 	}
 
 	return dst
@@ -253,7 +240,7 @@ func load64(s string, i int) uint64 {
 }
 
 // runRecordWindow is the least of a run's stream a refill makes sure is
-// buffered: more than any record of a key S3 allows (1024 bytes) needs,
+// buffered: more than any record of a key S3 allows (maxKeyBytes) needs,
 // and small enough that the bytes decoded were read into the buffer
 // recently.
 const runRecordWindow = 4 << 10
@@ -341,7 +328,7 @@ func decodeRunRecord(b []byte, prev string, arena *prefixArena, row *PrefixRow) 
 	if suffixLen > uint64(len(b)-c.off) {
 		return decodedRecord{}, errRunRecordShort
 	}
-	row.Reset()
+	*row = PrefixRow{Classes: row.Classes[:0]}
 	if n := int(shared + suffixLen); n > 0 {
 		p := arena.alloc(n)
 		copy(p, prev[:shared])
@@ -350,33 +337,27 @@ func decodeRunRecord(b []byte, prev string, arena *prefixArena, row *PrefixRow) 
 	}
 	c.off += int(suffixLen)
 	depth, mask := c.uvarint(), c.uvarint()
-	if err := c.check("depth and tier mask"); err != nil {
+	if err := c.check("depth and classes"); err != nil {
 		return decodedRecord{}, err
 	}
-	if depth > math.MaxUint16 {
-		return decodedRecord{}, fmt.Errorf("%w: depth %d", errRunRecordCorrupt, depth)
+	if depth>>1 > math.MaxUint16 {
+		return decodedRecord{}, fmt.Errorf("%w: depth %d", errRunRecordCorrupt, depth>>1)
 	}
-	row.Depth = uint16(depth)
-	if mask&^(runRecordTierBits|runRecordTotals) != 0 {
-		return decodedRecord{}, fmt.Errorf("%w: tier mask %#x", errRunRecordCorrupt, mask)
+	if mask == 0 || mask>>tiers.NumTiers != 0 {
+		return decodedRecord{}, fmt.Errorf("%w: classes %#x", errRunRecordCorrupt, mask)
 	}
-	for m := mask & (1<<MaxTiers - 1); m != 0; m &= m - 1 {
-		t := bits.TrailingZeros64(m)
-		row.TierCounts[t], row.TierBytes[t] = c.uvarint(), c.uvarint()
-		row.Count += row.TierCounts[t]
-		row.TotalBytes += row.TierBytes[t]
-	}
-	if m := mask >> runRecordOldShift; m != 0 {
-		row.Old = arena.stats()
-		for ; m != 0; m &= m - 1 {
-			t := bits.TrailingZeros64(m)
-			row.Old.Counts[t], row.Old.Bytes[t] = c.uvarint(), c.uvarint()
-			row.Count += row.Old.Counts[t]
-			row.TotalBytes += row.Old.Bytes[t]
+	row.Depth, row.Class = uint16(depth>>1), tiers.ID(bits.TrailingZeros64(mask))
+	several := mask&(mask-1) != 0
+	for m := mask; m != 0; m &= m - 1 {
+		v := c.class(depth&1 != 0)
+		row.Count += v.Count
+		row.TotalBytes += v.Bytes
+		row.Old += v.Old
+		row.OldBytes += v.OldBytes
+		if several {
+			v.Class = tiers.ID(bits.TrailingZeros64(m))
+			row.Classes = append(row.Classes, v)
 		}
-	}
-	if mask&runRecordTotals != 0 {
-		row.Count, row.TotalBytes = c.uvarint(), c.uvarint()
 	}
 	if err := c.check("counts"); err != nil {
 		return decodedRecord{}, err
@@ -386,8 +367,9 @@ func decodeRunRecord(b []byte, prev string, arena *prefixArena, row *PrefixRow) 
 }
 
 // recordCursor reads a record's varints from b at off. A read past the
-// end marks it short, an overlong varint bad; either way the reads
-// after it return 0, and check reports it.
+// end marks it short; an overlong varint, or more noncurrent versions
+// than objects, bad. The reads after a short or overlong one return 0,
+// and check reports it.
 type recordCursor struct {
 	b          []byte
 	off        int
@@ -414,11 +396,29 @@ func (c *recordCursor) uvarint() uint64 {
 	return v
 }
 
+// class reads what appendRecordClass wrote.
+func (c *recordCursor) class(rowHasOld bool) tiers.ClassStats {
+	v := tiers.ClassStats{Count: c.uvarint()}
+	if rowHasOld {
+		v.Old = c.uvarint()
+		c.bad = c.bad || v.Old > v.Count
+	}
+	if v.Old != v.Count {
+		v.Bytes = c.uvarint()
+	}
+	if v.Old != 0 {
+		v.OldBytes = c.uvarint()
+		v.Bytes += v.OldBytes
+	}
+
+	return v
+}
+
 // check returns the error the reads of what so far met, if any.
 func (c *recordCursor) check(what string) error {
 	switch {
 	case c.bad:
-		return fmt.Errorf("%w: %s: varint overflows", errRunRecordCorrupt, what)
+		return fmt.Errorf("%w: %s: bad varint", errRunRecordCorrupt, what)
 	case c.short:
 		return errRunRecordShort
 	}
@@ -429,26 +429,9 @@ func (c *recordCursor) check(what string) error {
 // prefixArena carves prefix strings from shared chunks, one allocation
 // per chunk instead of one per row. Bytes handed out are never written
 // again, and a chunk lives while any string in it does: the merge and
-// the index builder hold a few rows at a time, so a few chunks. It
-// hands out the rows' noncurrent stats the same way.
+// the index builder hold a few rows at a time, so a few chunks.
 type prefixArena struct {
 	free []byte
-	old  []tiers.Stats
-}
-
-// oldStatsChunk is how many rows' noncurrent stats share an allocation
-// (about 10 KiB).
-const oldStatsChunk = 32
-
-// stats returns a zero stats block no one else holds.
-func (a *prefixArena) stats() *tiers.Stats {
-	if len(a.old) == 0 {
-		a.old = make([]tiers.Stats, oldStatsChunk)
-	}
-	s := &a.old[0]
-	a.old = a.old[1:]
-
-	return s
 }
 
 // prefixArenaChunk is an arena chunk's size; a prefix longer than an
@@ -490,23 +473,6 @@ type keyedRow struct {
 	row    *PrefixRow
 }
 
-// add accumulates one object into the row, which owns its Old.
-func (r *PrefixRow) add(size uint64, tierID tiers.ID) {
-	r.Count++
-	r.TotalBytes += size
-	if tierID.IsNoncurrent() {
-		if r.Old == nil {
-			r.Old = new(tiers.Stats)
-		}
-		r.Old.Counts[tierID.Class()]++
-		r.Old.Bytes[tierID.Class()] += size
-
-		return
-	}
-	r.TierCounts[tierID]++
-	r.TierBytes[tierID] += size
-}
-
 // Config holds pipeline configuration. Grouped into substructs by
 // concern: Merge concurrency, Observe (progress+events).
 type Config struct {
@@ -526,6 +492,13 @@ type Config struct {
 	// the durable one.
 	TransientOutput bool
 }
+
+// ErrKeyTooLong is returned for an inventory row whose key is longer than
+// S3 allows: the build packs lengths and depths for keys up to that.
+var ErrKeyTooLong = errors.New("object key too long")
+
+// maxKeyBytes is the longest key S3 allows.
+const maxKeyBytes = 1024
 
 // ErrInventoryAnomalies is returned when an inventory chunk has rows
 // that can't be read exactly and Config.AllowAnomalies is off.

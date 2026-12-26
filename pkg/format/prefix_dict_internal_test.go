@@ -192,8 +192,8 @@ func TestPrefixDictionaryCorruptOffsets(t *testing.T) {
 		if err == nil {
 			dict.Close()
 		}
-		if !errors.Is(err, ErrBoundsCheck) {
-			t.Errorf("open without tail pad: err = %v, want ErrBoundsCheck", err)
+		if !errors.Is(err, ErrFileTooSmall) {
+			t.Errorf("open without tail pad: err = %v, want ErrFileTooSmall", err)
 		}
 	})
 }

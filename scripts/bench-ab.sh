@@ -15,7 +15,7 @@
 # Suite lines (bench/suite/*.txt): `<tags> <package> <bench regex> <benchtime>`,
 # tags `-` for none. Entries tagged `integration` need a local S3 server;
 # when AWS_ENDPOINT_URL_S3 is unset the script starts one in Docker.
-# Each side runs with S3INV_FIXTURE_TAG set (head, or base-<sha>), so
+# Each side runs with S3INV_FIXTURE_TAG set (head, or the base commit), so
 # seeded S3 fixtures are never shared between the sides.
 # BASE_GOTOOLCHAIN / HEAD_GOTOOLCHAIN (e.g. go1.26.10) build that side
 # with a given Go toolchain, to gate a toolchain upgrade; by default both
@@ -119,7 +119,7 @@ run_side() {
 	local tag=head
 	if [[ $side == base ]]; then
 		src=$work/base
-		tag=base-${base_sha:0:12}
+		tag=${base_sha:0:6} # the longest fixture name leaves 6 of 63 characters
 	fi
 	for e in "${entries[@]}"; do
 		read -r tags pkg re bt <<<"$e"

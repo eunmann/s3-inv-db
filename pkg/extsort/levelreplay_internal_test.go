@@ -34,6 +34,8 @@ func replayCases() []replayCase {
 		ten[i] = tiers.ID(i)
 	}
 
+	oneClass := []tiers.ID{tiers.Standard, tiers.Noncurrent(tiers.Standard)}
+
 	return []replayCase{
 		{"tiers=16/multi", tiers.AllTierIDs(), goldenTierRows(tiers.AllTierIDs(), 0.08, 0)},
 		{"tiers=16/dense", tiers.AllTierIDs(), goldenTierRows(tiers.AllTierIDs(), 0.98, 1)},
@@ -51,6 +53,10 @@ func replayCases() []replayCase {
 
 			return []tiers.ID{ten[i%10]}
 		})},
+		{"noncurrent versions, patched root", goldenVersioned, flatTierRows(5000, func(i int) []tiers.ID {
+			return []tiers.ID{tiers.Standard, tiers.Noncurrent(tiers.Standard)}[i%2:]
+		})},
+		{"one class, noncurrent", oneClass, goldenTierRows(oneClass, 0.6, 7)},
 	}
 }
 
@@ -146,7 +152,7 @@ func spooledBuilder(t *testing.T, c replayCase, markEvery uint64) (*IndexBuilder
 // cancelled build each fail the replay with their error, every worker
 // stops, and no file the replay writes is left behind.
 func TestParallelReplayFailureLeavesNothing(t *testing.T) {
-	c := replayCases()[2]
+	c := replayCases()[4]
 	const markEvery = 64
 	for _, tc := range []struct {
 		name  string
@@ -162,7 +168,7 @@ func TestParallelReplayFailureLeavesNothing(t *testing.T) {
 			}
 		}, context.Background, errSpoolTruncated.Error()},
 		{"marks disagree", func(_ *testing.T, b *IndexBuilder) {
-			b.spool.depths[2].marks[2].multi++
+			b.spool.depths[2].marks[2].tiers.Multi++
 		}, context.Background, "tier"},
 		{"rows past the marks", func(_ *testing.T, b *IndexBuilder) {
 			b.spool.depths[2].rows--
@@ -187,6 +193,7 @@ func TestParallelReplayFailureLeavesNothing(t *testing.T) {
 				format.DepthOffsetsFile, format.DepthBlocksFile,
 				filepath.Join(format.TierStatsDir, format.TierMultiFile), filepath.Join(format.TierStatsDir, format.TierMultiRowsFile),
 				filepath.Join(format.TierStatsDir, format.TierMultiOffsetsFile), filepath.Join(format.TierStatsDir, format.TierDenseFile),
+				filepath.Join(format.TierStatsDir, format.TierOldFile), filepath.Join(format.TierStatsDir, format.TierOldRowsFile),
 			} {
 				if _, err := os.Stat(filepath.Join(b.outDir, name)); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("%s left behind: %v", name, err)

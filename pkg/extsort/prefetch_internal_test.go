@@ -40,7 +40,7 @@ func (s sliceFiller) nextInto(row *PrefixRow) error {
 	if err != nil {
 		return err
 	}
-	*row = *next
+	row.copyFrom(next)
 
 	return nil
 }

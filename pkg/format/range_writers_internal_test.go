@@ -3,7 +3,6 @@ package format
 import (
 	"errors"
 	"fmt"
-	"math/bits"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -309,6 +308,8 @@ func TestTierStatsRangesMatchWriter(t *testing.T) {
 		{"tiers=16/dense", tiers.AllTierIDs(), 2000, 0.95},
 		{"noncurrent", versionedTiers, 2000, 0.4},
 		{"every slot", allTierSlots(), 2000, 0.3},
+		{"one class", versionedTiers[3:4], 2000, 0.6},
+		{"wide noncurrent", versionedTiers, 3000, 0.4},
 	}
 	for _, tc := range cases {
 		for _, layout := range []tierLayout{tierLayoutDense, tierLayoutMulti} {
@@ -316,20 +317,20 @@ func TestTierStatsRangesMatchWriter(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/layout=%d/parts=%d", tc.name, layout, split.parts), func(t *testing.T) {
 					r := rand.New(rand.NewPCG(uint64(tc.n), uint64(split.parts)))
 					rows := randomTierRows(r, tc.present, tc.n, tc.p, 20, 40)
+					if tc.name == "wide noncurrent" {
+						rows = widenOld(rows)
+					}
 					want, got := t.TempDir(), t.TempDir()
 					writeTierRows(t, want, planTierRows(t, tc.present, rows, layout, nil), tc.present, rows)
-					// The multi-tier rows and stored slots before each row.
-					multi, stored := make([]uint64, len(rows)+1), make([]uint64, len(rows)+1)
+					plan := planTierRows(t, tc.present, rows, layout, nil)
+					before := make([]TierCounts, len(rows)+1)
 					for i := range rows {
 						mask, _ := rowSlots(tc.present, &rows[i])
-						multi[i+1], stored[i+1] = multi[i], stored[i]
-						if k := uint64(bits.OnesCount64(mask)); k >= 2 {
-							multi[i+1]++
-							stored[i+1] += k - 1
-						}
+						before[i+1] = before[i]
+						plan.Tally(&before[i+1], mask)
 					}
 					sums := newChecksums(testPiece)
-					w, err := NewTierStatsRanges(got, planTierRows(t, tc.present, rows, layout, nil), sums)
+					w, err := NewTierStatsRanges(got, plan, sums)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -338,7 +339,7 @@ func TestTierStatsRangesMatchWriter(t *testing.T) {
 							rw := w.NewRange()
 
 							return func(lo, hi uint64, part *TierStatsPart) error {
-								if err := rw.Start(lo, multi[lo], stored[lo], part); err != nil {
+								if err := rw.Start(lo, before[lo], part); err != nil {
 									return err
 								}
 								for i := lo; i < hi; i++ {
@@ -655,14 +656,14 @@ func TestTierStatsRangesRejectRowsOffPlan(t *testing.T) {
 	}
 	t.Run("range past the plan", func(t *testing.T) {
 		w, _ := open(t)
-		if err := w.NewRange().Start(0, w.plan.multiRows+1, 0, &TierStatsPart{}); err == nil {
+		if err := w.NewRange().Start(0, TierCounts{Multi: w.plan.counts.Multi + 1}, &TierStatsPart{}); err == nil {
 			t.Error("a range past the planned multi-tier rows started")
 		}
 	})
 	t.Run("rows past the plan", func(t *testing.T) {
 		w, _ := open(t)
 		rw := w.NewRange()
-		if err := rw.Start(uint64(len(rows))-1, w.plan.multiRows, w.plan.multiSlots, &TierStatsPart{}); err != nil {
+		if err := rw.Start(uint64(len(rows))-1, w.plan.counts, &TierStatsPart{}); err != nil {
 			t.Fatal(err)
 		}
 		if err := rw.AddSlots(3, []uint64{1, 1, 1, 1}); err == nil {
@@ -672,7 +673,7 @@ func TestTierStatsRangesRejectRowsOffPlan(t *testing.T) {
 	t.Run("parts out of order", func(t *testing.T) {
 		w, _ := open(t)
 		var part TierStatsPart
-		if err := w.NewRange().Start(5, 0, 0, &part); err != nil {
+		if err := w.NewRange().Start(5, TierCounts{}, &part); err != nil {
 			t.Fatal(err)
 		}
 		if err := w.Merge(&part); err == nil {
@@ -685,5 +686,61 @@ func TestTierStatsRangesRejectRowsOffPlan(t *testing.T) {
 			t.Fatal("closed without a row")
 		}
 		assertSameFiles(t, t.TempDir(), filepath.Join(dir, TierStatsDir))
+	})
+}
+
+// TestTierStatsRangesRejectOldRowsOffPlan: a range whose noncurrent
+// rows don't follow the plan or the ranges before it is refused.
+func TestTierStatsRangesRejectOldRowsOffPlan(t *testing.T) {
+	rows := randomTierRows(rand.New(rand.NewPCG(3, 4)), versionedTiers, 400, 0.5, 8, 20)
+	const oldRow = 1 << 3 // the first noncurrent slot alone
+	open := func(t *testing.T) *TierStatsRanges {
+		t.Helper()
+		w, err := NewTierStatsRanges(t.TempDir(), planTierRows(t, versionedTiers, rows, tierLayoutMulti, nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = w.Abort() })
+
+		return w
+	}
+	t.Run("range past the plan", func(t *testing.T) {
+		w := open(t)
+		if err := w.NewRange().Start(0, TierCounts{Old: w.plan.counts.Old + 1}, &TierStatsPart{}); !errors.Is(err, errTierPlanMismatch) {
+			t.Errorf("a range past the planned noncurrent rows: %v", err)
+		}
+	})
+	t.Run("rows past the plan", func(t *testing.T) {
+		w := open(t)
+		rw := w.NewRange()
+		if err := rw.Start(uint64(len(rows))-1, w.plan.counts, &TierStatsPart{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rw.AddSlots(oldRow, []uint64{1, 1}); !errors.Is(err, errTierPlanMismatch) {
+			t.Errorf("a noncurrent row past the planned ones: %v", err)
+		}
+	})
+	t.Run("part after other counts", func(t *testing.T) {
+		w := open(t)
+		var part TierStatsPart
+		if err := w.NewRange().Start(0, TierCounts{Old: 1}, &part); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Merge(&part); !errors.Is(err, errRangeOrder) {
+			t.Errorf("a part merged after fewer noncurrent rows than it follows: %v", err)
+		}
+	})
+	t.Run("close short of the plan", func(t *testing.T) {
+		plan := planTierRows(t, versionedTiers, rows, tierLayoutMulti, nil)
+		w, err := NewTierStatsRanges(t.TempDir(), plan, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = w.Abort() })
+		w.rows, w.counts = plan.rows, plan.counts
+		w.counts.Old--
+		if err := w.Close(); !errors.Is(err, errTierPlanMismatch) {
+			t.Errorf("closed one noncurrent row short: %v", err)
+		}
 	})
 }

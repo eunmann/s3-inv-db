@@ -16,17 +16,23 @@ type tierTestRow struct {
 	counts, bytes [tiers.NumSlots]uint64
 }
 
-// addTo adds the row to plan, without noncurrent stats when it has none.
+// addTo adds the row to plan, by class.
 //
 //nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
 func (r *tierTestRow) addTo(plan *TierStatsPlan, count, bytes uint64, slots []uint64) (uint64, []uint64, error) {
-	var old *tiers.Stats
-	if [tiers.NumTiers]uint64(r.counts[tiers.NumTiers:]) != [tiers.NumTiers]uint64{} ||
-		[tiers.NumTiers]uint64(r.bytes[tiers.NumTiers:]) != [tiers.NumTiers]uint64{} {
-		old = &tiers.Stats{Counts: [tiers.NumTiers]uint64(r.counts[tiers.NumTiers:]), Bytes: [tiers.NumTiers]uint64(r.bytes[tiers.NumTiers:])}
+	var classes []tiers.ClassStats
+	for id := range tiers.NumTiers {
+		old := tiers.Noncurrent(id)
+		c := tiers.ClassStats{
+			Count: r.counts[id] + r.counts[old], Bytes: r.bytes[id] + r.bytes[old],
+			Old: r.counts[old], OldBytes: r.bytes[old], Class: id,
+		}
+		if c.Count|c.Bytes != 0 {
+			classes = append(classes, c)
+		}
 	}
 
-	return plan.Add((*[tiers.NumTiers]uint64)(r.counts[:]), (*[tiers.NumTiers]uint64)(r.bytes[:]), old, count, bytes, slots)
+	return plan.Add(classes, count, bytes, slots)
 }
 
 // versionedTiers has a class with noncurrent versions, one without and
@@ -135,7 +141,7 @@ func buildTierIndex(t *testing.T, present []tiers.ID, rows []tierTestRow, force 
 	coreRows := make([]coreTestRow, len(rows))
 	for i := range rows {
 		c, b := rows[i].totals()
-		coreRows[i] = coreTestRow{count: c, bytes: b, child: uint64(len(rows)), mask: masks[i]}
+		coreRows[i] = coreTestRow{count: c, bytes: b, child: uint64(len(rows)), mask: plan.CoreMask(masks[i])}
 	}
 	writeCoreFiles(t, dir, coreRows, plan.MaskEncoding())
 	data, err := tiers.EncodeManifest(present, false)
@@ -179,6 +185,57 @@ func randomTierRows(r *rand.Rand, present []tiers.ID, n int, p float64, countBit
 	return rows
 }
 
+// widenOld gives a few rows noncurrent versions too wide for the slot
+// widths the others take: counts, bytes and both, the largest values
+// included.
+func widenOld(rows []tierTestRow) []tierTestRow {
+	old := tiers.Noncurrent(tiers.Standard)
+	rows[0].counts[old], rows[0].bytes[old] = 1<<40, 1<<60
+	rows[len(rows)/2].counts[old], rows[len(rows)/2].bytes[old] = 1<<33, 0
+	rows[len(rows)-1].counts[old], rows[len(rows)-1].bytes[old] = 1, 1<<63
+
+	return rows
+}
+
+// TestTierOldPatch: a few noncurrent totals too wide for the rest go to
+// the patch files, and every row still reads back exact, the values that
+// equal the patched fields' sentinels included.
+func TestTierOldPatch(t *testing.T) {
+	for _, present := range [][]tiers.ID{{tiers.Standard, tiers.Noncurrent(tiers.Standard)}, versionedTiers, allTierSlots()} {
+		for _, force := range []tierLayout{tierLayoutDense, tierLayoutMulti} {
+			rows := widenOld(randomTierRows(rand.New(rand.NewPCG(4, uint64(len(present)))), present, 3000, 0.4, 7, 7))
+			old := tiers.Noncurrent(tiers.Standard)
+			rows[1].counts[old], rows[1].bytes[old] = 1<<8-1, 1
+			rows[2].counts[old], rows[2].bytes[old] = 1, 1<<8-1
+			cr, tr := buildTierIndex(t, present, rows, force)
+			if tr.old.patch == nil {
+				t.Fatalf("%d slots: no patch files in %s", len(present), filepath.Dir(cr.mmap.path))
+			}
+			checkBreakdowns(t, present, rows, tr)
+
+			// Without them a sentinel would read as a value.
+			dir := filepath.Dir(tr.old.patch.table.path)
+			for _, name := range []string{TierOldPatchRowsFile, TierOldPatchFile} {
+				if err := os.Remove(filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := openOld(dir, cr.Count()); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("openOld without %s = %v, want ErrNotExist", name, err)
+				}
+			}
+		}
+	}
+}
+
+// TestTierStatsOnlyNoncurrent: an index holding nothing but one class's
+// noncurrent versions still tells them apart.
+func TestTierStatsOnlyNoncurrent(t *testing.T) {
+	present := []tiers.ID{tiers.Noncurrent(tiers.GlacierIR)}
+	rows := randomTierRows(rand.New(rand.NewPCG(8, 8)), present, 300, 0.7, 8, 20)
+	_, tr := buildTierIndex(t, present, rows, tierLayoutAuto)
+	checkBreakdowns(t, present, rows, tr)
+}
+
 func checkBreakdowns(t *testing.T, present []tiers.ID, rows []tierTestRow, tr *TierStatsReader) {
 	t.Helper()
 	sentinel := TierBreakdown{TierName: "sentinel", Bytes: 1, ObjectCount: 1}
@@ -194,7 +251,7 @@ func checkBreakdowns(t *testing.T, present []tiers.ID, rows []tierTestRow, tr *T
 		if len(all) != len(classes) {
 			t.Fatalf("row %d: BreakdownAll has %d tiers, want %d", pos, len(all), len(classes))
 		}
-		nonZero := 0
+		var nonZero []TierBreakdown
 		var oldCount, oldBytes uint64
 		for i, id := range classes {
 			tb := all[i]
@@ -211,15 +268,15 @@ func checkBreakdowns(t *testing.T, present []tiers.ID, rows []tierTestRow, tr *T
 			oldCount += tb.NoncurrentCount
 			oldBytes += tb.NoncurrentBytes
 			if tb.ObjectCount != 0 || tb.Bytes != 0 {
-				nonZero++
+				nonZero = append(nonZero, want)
 			}
 		}
 		if c, b := tr.Noncurrent(uint64(pos)); c != oldCount || b != oldBytes {
 			t.Fatalf("row %d: Noncurrent = (%d, %d), want (%d, %d)", pos, c, b, oldCount, oldBytes)
 		}
 		want := tr.Breakdown(uint64(pos))
-		if got := len(want); got != nonZero {
-			t.Fatalf("row %d: Breakdown has %d tiers, want %d", pos, got, nonZero)
+		if !slices.Equal(want, nonZero) {
+			t.Fatalf("row %d: Breakdown = %v, want %v", pos, want, nonZero)
 		}
 		// AppendBreakdown keeps what dst holds and appends Breakdown.
 		buf = append(buf[:0], sentinel)
@@ -517,7 +574,7 @@ func TestTierStatsMaskMatchesData(t *testing.T) {
 // TestTierStatsCloseFailureLeavesNothing: a failed Close removes every
 // file the writer started.
 func TestTierStatsCloseFailureLeavesNothing(t *testing.T) {
-	present := []tiers.ID{tiers.Standard, tiers.GlacierIR}
+	present := versionedTiers
 	rows := make([]tierTestRow, 1)
 	rows[0].counts[tiers.Standard], rows[0].bytes[tiers.Standard] = 1, 1
 	for _, force := range []tierLayout{tierLayoutDense, tierLayoutMulti} {
@@ -549,7 +606,7 @@ func TestTierStatsCloseFailureLeavesNothing(t *testing.T) {
 // planned (more, fewer, or wider) fail the writer, which leaves no
 // file behind.
 func TestTierStatsWriterRejectsRowsOffPlan(t *testing.T) {
-	present := []tiers.ID{tiers.Standard, tiers.GlacierIR, tiers.DeepArchive}
+	present := versionedTiers
 	rows := randomTierRows(rand.New(rand.NewPCG(5, 6)), present, 200, 0.5, 8, 20)
 	wide := slices.Clone(rows)
 	wide[100].counts[tiers.Standard], wide[100].counts[tiers.GlacierIR] = 1<<40, 1<<40
@@ -561,6 +618,7 @@ func TestTierStatsWriterRejectsRowsOffPlan(t *testing.T) {
 			{"fewer", rows[:len(rows)-1]},
 			{"more", append(slices.Clone(rows), rows[0])},
 			{"wider", wide},
+			{"wider noncurrent", widenOld(slices.Clone(rows))},
 		} {
 			dir := t.TempDir()
 			w, err := NewTierStatsWriter(dir, planTierRows(t, present, rows, force, nil), nil)

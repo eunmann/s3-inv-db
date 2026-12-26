@@ -21,17 +21,10 @@ func flatTierRows(n int, tiersOf func(i int) []tiers.ID) []*PrefixRow {
 	for i := range n {
 		row := &PrefixRow{Prefix: fmt.Sprintf("p%06d/", i), Depth: 1}
 		for _, id := range tiersOf(i) {
-			row.TierCounts[id], row.TierBytes[id] = 1, uint64(i)
-			row.Count++
-			row.TotalBytes += uint64(i)
+			row.AddTier(id, 1, uint64(i))
 		}
 		rows = append(rows, row)
-		rows[0].Count += row.Count
-		rows[0].TotalBytes += row.TotalBytes
-		for id := range row.TierCounts {
-			rows[0].TierCounts[id] += row.TierCounts[id]
-			rows[0].TierBytes[id] += row.TierBytes[id]
-		}
+		rows[0].Merge(row)
 	}
 
 	return rows
@@ -45,9 +38,7 @@ func deepTierRows(depth int, present []tiers.ID) []*PrefixRow {
 	for i, p := range prefixes {
 		row := &PrefixRow{Prefix: p, Depth: uint16(strings.Count(p, "/"))}
 		for _, id := range present {
-			row.TierCounts[id], row.TierBytes[id] = uint64(1+i%3), uint64(i)
-			row.Count += row.TierCounts[id]
-			row.TotalBytes += row.TierBytes[id]
+			row.AddTier(id, uint64(1+i%3), uint64(i))
 		}
 		rows = append(rows, row)
 	}
@@ -57,7 +48,7 @@ func deepTierRows(depth int, present []tiers.ID) []*PrefixRow {
 
 // TestBuildManifestChecksumsTakenWhileWriting: across builds that
 // write every optional file (core patches, dense and multi tier layouts,
-// the multi layout's masks) and deep and wide trees, every file's
+// the multi layout's masks, the noncurrent versions' files) and deep and wide trees, every file's
 // manifest checksum was recorded by its writer, none was read back,
 // and each matches the file read afresh.
 func TestBuildManifestChecksumsTakenWhileWriting(t *testing.T) {
@@ -80,6 +71,9 @@ func TestBuildManifestChecksumsTakenWhileWriting(t *testing.T) {
 			}
 
 			return []tiers.ID{ten[i%10]}
+		})},
+		{"noncurrent versions, patched root", goldenVersioned, flatTierRows(5000, func(int) []tiers.ID {
+			return []tiers.ID{tiers.Standard, tiers.Noncurrent(tiers.Standard)}
 		})},
 	}
 	seen := map[string]bool{}
@@ -129,6 +123,8 @@ func TestBuildManifestChecksumsTakenWhileWriting(t *testing.T) {
 		format.PrefixTreeFile, format.CorePatchFile, format.CorePatchRowsFile,
 		tierFile(format.TierDenseFile), tierFile(format.TierMultiFile), tierFile(format.TierMultiRowsFile),
 		tierFile(format.TierMultiOffsetsFile), tierFile(format.TierMultiMaskFile),
+		tierFile(format.TierOldFile), tierFile(format.TierOldRowsFile),
+		tierFile(format.TierOldPatchFile), tierFile(format.TierOldPatchRowsFile),
 	} {
 		if !seen[name] {
 			t.Errorf("no build wrote %s; files written: %v", name, slices.Sorted(maps.Keys(seen)))

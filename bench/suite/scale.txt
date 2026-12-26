@@ -8,6 +8,15 @@
 integration internal/loader ^BenchmarkPipeline$/^shape=(realistic|realistic_sorted)$/^n=10000000$ 1x
 integration internal/loader ^BenchmarkPipeline$/^shape=realistic$/^format=parquet$/^n=10000000$ 1x
 
+# The same builds of inventories that list every version, each object with
+# an older one, from CSV and Parquet: old versions must not slow a build.
+integration internal/loader ^BenchmarkPipeline$/^shape=(realistic|unique_dirs)$/^versions=all$/^n=10000000$ 1x
+integration internal/loader ^BenchmarkPipeline$/^shape=(realistic|unique_dirs)$/^versions=all$/^format=parquet$/^n=10000000$ 1x
+integration internal/loader ^BenchmarkPipeline$/^shape=two_classes$/^versions=(all|glacier)$/^format=parquet$/^n=10000000$ 1x
+
+# Prefixes that hold many storage classes.
+integration internal/loader ^BenchmarkPipeline$/^shape=many_classes$/^format=parquet$/^n=10000000$ 1x
+
 # MPHF build over 5M prefixes.
 - pkg/format ^BenchmarkMPHFBuild$/^n=5000000$ 3x
 

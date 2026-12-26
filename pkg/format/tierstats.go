@@ -13,21 +13,26 @@ import (
 
 // TierStatsReader reads per-prefix tier breakdowns. It derives what
 // the layout doesn't store (see tierstats_write.go) from the prefix's
-// core row: its totals and tier mask.
+// core row, its totals and tier mask, and its noncurrent versions.
 type TierStatsReader struct {
 	manifest *tiers.Manifest
 	core     *CoreStatsReader
-	// One of: nothing (a single tier), dense, or multi + rows + offsets.
+	old      *oldReader // nil when nothing tells noncurrent versions apart
+	// One of: nothing (a single class), dense, or multi + rows + offsets.
 	dense   *slotFileReader
 	multi   *slotFileReader
 	rows    *rankedBitsReader
 	offsets *ArrayReader
-	// masks holds the multi-tier prefixes' masks when the core tier
-	// field is a code (TierMaskCode).
+	// masks holds the masks of the prefixes of several classes when the
+	// core tier field is a code (TierMaskCode).
 	masks *ArrayReader
 	// classes are the storage classes with data, in ID order.
 	classes []tierClass
+	// classOf is each slot's class, an index into classes; the first
+	// current slots are the current objects'.
+	classOf [maxTierSlots]uint8
 	slots   int
+	current int
 	enc     TierMaskEncoding
 }
 
@@ -47,34 +52,50 @@ func OpenTierStats(indexDir string, core *CoreStatsReader) (*TierStatsReader, er
 	if r.classes, err = tierClasses(manifest.Tiers); err != nil {
 		return nil, err
 	}
-	if r.slots == 1 {
-		return r, nil
-	}
-	dir := filepath.Join(indexDir, TierStatsDir)
-	if _, err := os.Stat(filepath.Join(dir, TierDenseFile)); err == nil {
-		r.dense, err = openSlotFile(filepath.Join(dir, TierDenseFile))
-		if err != nil {
-			return nil, err
+	for i := range r.classes {
+		c := &r.classes[i]
+		if c.current >= 0 {
+			r.classOf[c.current] = uint8(i)
+			r.current++
 		}
-		r.enc = TierMaskDerived
-		if err := r.checkDense(); err != nil {
-			return nil, errors.Join(err, r.Close())
+		if c.old >= 0 {
+			r.classOf[c.old] = uint8(i)
 		}
-
-		if err := r.checkTierField(); err != nil {
-			return nil, errors.Join(err, r.Close())
-		}
-
-		return r, nil
 	}
-	if err := r.openMulti(dir); err != nil {
-		return nil, errors.Join(err, r.Close())
-	}
-	if err := r.checkTierField(); err != nil {
+	if err := r.open(filepath.Join(indexDir, TierStatsDir)); err != nil {
 		return nil, errors.Join(err, r.Close())
 	}
 
 	return r, nil
+}
+
+// open opens the files in dir that the layout has.
+func (r *TierStatsReader) open(dir string) error {
+	var err error
+	if r.current < r.slots {
+		if r.old, err = openOld(dir, r.core.Count()); err != nil {
+			return err
+		}
+	}
+	if len(r.classes) == 1 {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, TierDenseFile)); err != nil {
+		if err := r.openMulti(dir); err != nil {
+			return err
+		}
+
+		return r.checkTierField()
+	}
+	if r.dense, err = openSlotFile(filepath.Join(dir, TierDenseFile)); err != nil {
+		return err
+	}
+	r.enc = TierMaskDerived
+	if err := r.checkDense(); err != nil {
+		return err
+	}
+
+	return r.checkTierField()
 }
 
 // tierClass is a storage class and the slots of its current objects and
@@ -136,7 +157,8 @@ func tierClasses(slots []tiers.Info) ([]tierClass, error) {
 }
 
 func (r *TierStatsReader) checkDense() error {
-	wantRow := (r.slots - 1) * r.dense.width.slotBytes()
+	all := uint64(1)<<r.slots - 1
+	wantRow := bits.OnesCount64(all&^derivedSlots(all, r.current)) * r.dense.width.slotBytes()
 	if r.dense.count != r.core.Count() || r.dense.rowWidth != wantRow {
 		return fmt.Errorf("%w: dense has %d rows of %d bytes, want %d of %d",
 			errTierStatsLayout, r.dense.count, r.dense.rowWidth, r.core.Count(), wantRow)
@@ -249,6 +271,9 @@ func (r *TierStatsReader) appendBreakdown(dst []TierBreakdown, pos uint64, nonZe
 
 		return dst
 	}
+	if nonZeroOnly && r.old == nil && r.dense == nil {
+		return r.appendCurrent(dst, pos)
+	}
 	// The smaller arrays do for an index without noncurrent versions.
 	if r.slots <= int(tiers.NumTiers) {
 		var counts, bytesArr [tiers.NumTiers]uint64
@@ -267,11 +292,15 @@ func (r *TierStatsReader) appendClasses(dst []TierBreakdown, mask uint64, counts
 	if dst == nil {
 		n := len(r.classes)
 		if nonZeroOnly {
-			n = min(n, bits.OnesCount64(mask))
+			var held uint64
+			for m := mask; m != 0; m &= m - 1 {
+				held |= 1 << r.classOf[bits.TrailingZeros64(m)]
+			}
+			n = bits.OnesCount64(held)
 		}
 		dst = make([]TierBreakdown, 0, n)
 	}
-	if nonZeroOnly && !r.hasNoncurrent() {
+	if nonZeroOnly && r.old == nil {
 		for ; mask != 0; mask &= mask - 1 {
 			slot := bits.TrailingZeros64(mask)
 			c := &r.classes[slot].info
@@ -300,31 +329,95 @@ func (r *TierStatsReader) appendClasses(dst []TierBreakdown, mask uint64, counts
 	return dst
 }
 
-// hasNoncurrent reports whether any slot is for noncurrent versions.
-// Without one, slot i is class i.
-func (r *TierStatsReader) hasNoncurrent() bool {
-	return len(r.classes) > 0 && r.manifest.Tiers[r.slots-1].Noncurrent
-}
-
 // Noncurrent returns how many of pos's objects are noncurrent versions,
 // and their bytes: 0 too when the inventory doesn't say which they are.
 //
 //nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
 func (r *TierStatsReader) Noncurrent(pos uint64) (uint64, uint64) {
-	if r == nil || r.core == nil || pos >= r.core.Count() || !r.hasNoncurrent() {
+	if r == nil || r.core == nil || pos >= r.core.Count() {
 		return 0, 0
 	}
-	var counts, bytesArr [maxTierSlots]uint64
-	r.fill(pos, counts[:], bytesArr[:])
-	var count, bytes uint64
-	for _, c := range r.classes {
-		if c.old >= 0 {
-			count += counts[c.old]
-			bytes += bytesArr[c.old]
+
+	return r.old.totals(pos)
+}
+
+// groupTotals is what a prefix's slots sum to: its current objects, then
+// its noncurrent versions.
+type groupTotals struct{ count, bytes, old, oldBytes uint64 }
+
+// group returns the totals of row pos's two groups.
+func (r *TierStatsReader) group(pos uint64) groupTotals {
+	count, bytes := r.core.UnsafeStats(pos)
+	if r.old == nil {
+		return groupTotals{count: count, bytes: bytes}
+	}
+	old, oldBytes := r.old.totals(pos)
+
+	return groupTotals{count: count - old, bytes: bytes - oldBytes, old: old, oldBytes: oldBytes}
+}
+
+// take subtracts a stored slot of the group it is in.
+func (g *groupTotals) take(old bool, count, bytes uint64) {
+	if old {
+		g.old -= count
+		g.oldBytes -= bytes
+	} else {
+		g.count -= count
+		g.bytes -= bytes
+	}
+}
+
+// slotMask returns the tier mask of row pos of the multi layout, whose
+// core row holds field, and if that has several slots the row's rank
+// among those that do.
+//
+//nolint:gocritic // gocritic wants named returns, nonamedreturns forbids them
+func (r *TierStatsReader) slotMask(pos, field uint64) (uint64, uint64) {
+	switch {
+	case r.enc != TierMaskCode:
+		if field&(field-1) == 0 {
+			return field, 0
+		}
+
+		return field, r.rows.rank(pos)
+	case field != tierCodeSeveral:
+		return 1 << (field - 1), 0
+	default:
+		rank := r.rows.rank(pos)
+
+		return r.masks.UnsafeGetU64(rank), rank
+	}
+}
+
+// appendCurrent appends row pos's tiers to dst in an index of the multi
+// layout without noncurrent versions, decoding each slot into its place:
+// a page ranking a wide level's children by cost reads every one.
+func (r *TierStatsReader) appendCurrent(dst []TierBreakdown, pos uint64) []TierBreakdown {
+	var mask, rank uint64
+	if field := r.core.UnsafeTierField(pos); field != 0 {
+		mask, rank = r.slotMask(pos, field)
+	}
+	if dst == nil {
+		dst = make([]TierBreakdown, 0, bits.OnesCount64(mask))
+	}
+	if mask == 0 {
+		return dst
+	}
+	count, bytes := r.core.UnsafeStats(pos)
+	if mask&(mask-1) != 0 {
+		off := r.offsets.UnsafeGetU64(rank) * uint64(r.multi.width.slotBytes())
+		for ; mask&(mask-1) != 0; mask &= mask - 1 {
+			c, b := r.multi.slot(off)
+			off += uint64(r.multi.width.slotBytes())
+			count -= c
+			bytes -= b
+			info := &r.classes[bits.TrailingZeros64(mask)].info
+			dst = append(dst, TierBreakdown{TierID: info.ID, TierName: info.Name, ObjectCount: c, Bytes: b})
 		}
 	}
+	info := &r.classes[bits.TrailingZeros64(mask)].info
 
-	return count, bytes
+	return append(dst, TierBreakdown{TierID: info.ID, TierName: info.Name, ObjectCount: count, Bytes: bytes})
 }
 
 // fill decodes pos's per-slot stats and returns its tier mask.
@@ -336,57 +429,78 @@ func (r *TierStatsReader) fill(pos uint64, counts, bytesArr []uint64) uint64 {
 	if r.dense != nil {
 		return r.fillDense(pos, counts, bytesArr)
 	}
-	totalCount, totalBytes := r.core.UnsafeStats(pos)
-	mask, rank, ranked := field, uint64(0), false
-	if r.enc == TierMaskCode {
-		if field != tierCodeSeveral {
-			mask = 1 << (field - 1)
-		} else {
-			rank, ranked = r.rows.rank(pos), true
-			mask = r.masks.UnsafeGetU64(rank)
-		}
+	mask, rank := r.slotMask(pos, field)
+	g := r.group(pos)
+	if mask&(mask-1) == 0 {
+		return r.fillClass(&r.classes[r.classOf[bits.TrailingZeros64(mask)]], g, counts, bytesArr)
 	}
-	derived := bits.Len64(mask) - 1
-	var sumCount, sumBytes uint64
-	if bits.OnesCount64(mask) >= 2 {
-		if !ranked {
-			rank = r.rows.rank(pos)
-		}
-		i := r.offsets.UnsafeGetU64(rank)
-		stored := mask &^ (1 << derived)
-		for stored != 0 {
-			slot := bits.TrailingZeros64(stored)
-			stored &= stored - 1
-			c, b := r.multi.slot(i * uint64(r.multi.width.slotBytes()))
-			counts[slot], bytesArr[slot] = c, b
-			sumCount += c
-			sumBytes += b
-			i++
-		}
+	i := r.offsets.UnsafeGetU64(rank)
+	derived := derivedSlots(mask, r.current)
+	for stored := mask &^ derived; stored != 0; stored &= stored - 1 {
+		slot := bits.TrailingZeros64(stored)
+		c, b := r.multi.slot(i * uint64(r.multi.width.slotBytes()))
+		counts[slot], bytesArr[slot] = c, b
+		g.take(slot >= r.current, c, b)
+		i++
 	}
-	counts[derived], bytesArr[derived] = totalCount-sumCount, totalBytes-sumBytes
+	r.fillDerived(derived, g, counts, bytesArr)
 
 	return mask
 }
 
+// fillClass fills in the slots of a prefix whose only class is c, and
+// returns its mask.
+func (r *TierStatsReader) fillClass(c *tierClass, g groupTotals, counts, bytesArr []uint64) uint64 {
+	var mask uint64
+	if c.current >= 0 && g.count|g.bytes != 0 {
+		counts[c.current], bytesArr[c.current] = g.count, g.bytes
+		mask |= 1 << c.current
+	}
+	if c.old >= 0 && g.old|g.oldBytes != 0 {
+		counts[c.old], bytesArr[c.old] = g.old, g.oldBytes
+		mask |= 1 << c.old
+	}
+
+	return mask
+}
+
+// fillDerived gives the derived slots, at most one of each group, what
+// the stored ones left of it.
+func (r *TierStatsReader) fillDerived(derived uint64, g groupTotals, counts, bytesArr []uint64) {
+	for ; derived != 0; derived &= derived - 1 {
+		slot := bits.TrailingZeros64(derived)
+		if slot < r.current {
+			counts[slot], bytesArr[slot] = g.count, g.bytes
+		} else {
+			counts[slot], bytesArr[slot] = g.old, g.oldBytes
+		}
+	}
+}
+
 // fillDense decodes a dense row, whose mask is the slots holding data.
 func (r *TierStatsReader) fillDense(pos uint64, counts, bytesArr []uint64) uint64 {
-	totalCount, totalBytes := r.core.UnsafeStats(pos)
+	g := r.group(pos)
+	all := uint64(1)<<r.slots - 1
+	derived := derivedSlots(all, r.current)
+	off := pos * uint64(r.dense.rowWidth)
 	var mask uint64
-	var sumCount, sumBytes uint64
-	last := r.slots - 1
-	for slot := range last {
-		c, b := r.dense.slot(pos*uint64(r.dense.rowWidth) + uint64(slot*r.dense.width.slotBytes()))
+	for slot := range r.slots {
+		if derived&(1<<slot) != 0 {
+			continue
+		}
+		c, b := r.dense.slot(off)
+		off += uint64(r.dense.width.slotBytes())
 		counts[slot], bytesArr[slot] = c, b
 		if c != 0 || b != 0 {
 			mask |= 1 << slot
 		}
-		sumCount += c
-		sumBytes += b
+		g.take(slot >= r.current, c, b)
 	}
-	counts[last], bytesArr[last] = totalCount-sumCount, totalBytes-sumBytes
-	if counts[last] != 0 || bytesArr[last] != 0 {
-		mask |= 1 << last
+	r.fillDerived(derived, g, counts, bytesArr)
+	for ; derived != 0; derived &= derived - 1 {
+		if slot := bits.TrailingZeros64(derived); counts[slot] != 0 || bytesArr[slot] != 0 {
+			mask |= 1 << slot
+		}
 	}
 
 	return mask
@@ -403,13 +517,13 @@ func (r *TierStatsReader) Close() error {
 	if r == nil {
 		return nil
 	}
-	err := errors.Join(r.dense.close(), r.multi.close(), r.rows.close(), r.offsets.Close(), r.masks.Close())
-	r.dense, r.multi, r.rows, r.offsets, r.masks = nil, nil, nil, nil, nil
+	err := errors.Join(r.old.close(), r.dense.close(), r.multi.close(), r.rows.close(), r.offsets.Close(), r.masks.Close())
+	r.old, r.dense, r.multi, r.rows, r.offsets, r.masks = nil, nil, nil, nil, nil, nil
 
 	return err
 }
 
-// slotFileReader reads tier_dense.bin or tier_multi.bin.
+// slotFileReader reads tier_dense.bin, tier_multi.bin or tier_old.bin.
 type slotFileReader struct {
 	mmap     *MmapFile
 	count    uint64 // rows (dense) or slots (multi)
@@ -448,7 +562,10 @@ func newSlotFileReader(mmap *MmapFile) (*slotFileReader, error) {
 	if header.Version != Version {
 		return nil, ErrVersionMismatch
 	}
-	w := tierSlotWidths{count: data[HeaderSize], bytes: data[HeaderSize+1]}
+	w := tierSlotWidths{
+		count: data[HeaderSize] &^ descPatched, bytes: data[HeaderSize+1],
+		patched: data[HeaderSize]&descPatched != 0,
+	}
 	if w.count < 1 || w.count > 8 || w.bytes < 1 || w.bytes > 8 {
 		return nil, fmt.Errorf("%w: slot widths %d, %d", errTierStatsLayout, w.count, w.bytes)
 	}

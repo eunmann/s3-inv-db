@@ -503,6 +503,19 @@ func TestPipelineRun_FailsOnCutOffRow(t *testing.T) {
 	}
 }
 
+// A key longer than S3 allows fails the build; the longest does not.
+func TestPipelineRun_FailsOnTooLongKey(t *testing.T) {
+	fc := s3test.FetchClient(t)
+	for length, fails := range map[int]bool{1024: false, 1025: true} {
+		manifest := uploadCSVInventory(t, fc, "Bucket, Key, Size, StorageClass",
+			[][]string{{"src", strings.Repeat("d/", 500) + strings.Repeat("k", length-1000), "1", "STANDARD"}})
+		_, err := extsort.NewPipeline(extsort.DefaultConfig(), fc).Run(t.Context(), manifest, filepath.Join(t.TempDir(), "index"))
+		if fails != errors.Is(err, extsort.ErrKeyTooLong) || !fails && err != nil {
+			t.Errorf("a %d-byte key: err = %v", length, err)
+		}
+	}
+}
+
 // A row that can't be read exactly fails the build (exact answers):
 // here a size that doesn't parse. AllowAnomalies accepts it, indexed as 0.
 func TestPipelineRun_FailsOnAnomalousRows(t *testing.T) {

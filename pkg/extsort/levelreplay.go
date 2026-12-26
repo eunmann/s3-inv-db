@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/eunmann/s3-inv-db/pkg/format"
+	"golang.org/x/sys/cpu"
 )
 
 // The parallel replay. Every per-row output has its place before the
 // replay starts: a row's level-order position is its depth's start plus
-// its index within the depth, and the spool's marks give the multi tier
-// layout's positions from each mark on. So the rows from one mark to the
+// its index within the depth, and the spool's marks give the tier
+// files' positions from each mark on. So the rows from one mark to the
 // next (a chunk) can be decoded and written on their own: replay workers
 // take the chunks in level order, each decoding its chunk from the
 // depth's file and writing its rows straight to their places through the
@@ -25,11 +26,12 @@ import (
 // chunkResult, which the calling goroutine merges in chunk order.
 //
 // Memory is per worker: a spool read buffer (levelSpoolBufSize) and a
-// range buffer per file it writes (format's rangeBufSize, six files at
-// most), about 1 MiB; per chunk in flight, of which there are at most
-// replayWindow per worker, the chunk's bit vector words (two bits per
-// row) and core exceptions (24 B each, at most the plan's); and the
-// chunk list, 56 B per spoolMarkRows rows.
+// range buffer per file it writes (format's rangeBufSize, seven files at
+// most), about 1.1 MiB; per chunk in flight, of which there are at most
+// replayWindow per worker, the chunk's bit vector words (four bits per
+// row at most) and exceptions (24 B each in the core stats, 16 B among
+// the noncurrent versions, at most the plans'); and the chunk list, 64 B
+// per spoolMarkRows rows.
 
 // replayWindow is the chunks per worker that may be in flight ahead of
 // the merge: a worker never waits on a slow chunk before it unless it is
@@ -47,29 +49,27 @@ type levelChunk struct {
 	local, rows uint64
 	// off and end are the rows' bytes in the depth's spool file.
 	off, end uint64
-	// multi and stored are the multi-tier rows and stored tier slots
-	// before the chunk, in level order.
-	multi, stored uint64
+	// tiers counts the rows before the chunk, in level order.
+	tiers format.TierCounts
 }
 
 // chunks cuts every depth's spooled rows at its marks, in level order.
 func (s *levelSpool) chunks() []levelChunk {
 	var out []levelChunk
-	var multi, stored uint64
+	var before format.TierCounts
 	for d, sf := range s.depths {
 		for j, m := range sf.marks {
 			c := levelChunk{
-				depth: d, local: uint64(j) * s.markEvery, off: m.off, end: sf.size,
-				multi: multi + m.multi, stored: stored + m.stored,
+				depth: d, local: uint64(j) * s.markEvery, off: m.off, end: sf.size, tiers: before,
 			}
+			c.tiers.Add(m.tiers)
 			c.rows = min(s.markEvery, sf.rows-c.local)
 			if j+1 < len(sf.marks) {
 				c.end = sf.marks[j+1].off
 			}
 			out = append(out, c)
 		}
-		multi += sf.multi
-		stored += sf.stored
+		before.Add(sf.tiers)
 	}
 
 	return out
@@ -79,6 +79,7 @@ func (s *levelSpool) chunks() []levelChunk {
 type levelRanges struct {
 	core  *format.CoreStatsRanges
 	tier  *format.TierStatsRanges // nil for an index without rows
+	plan  *format.TierStatsPlan   // tier's
 	tree  *format.PrefixTreeRanges
 	depth *format.DepthIndexRanges
 }
@@ -86,7 +87,7 @@ type levelRanges struct {
 // openLevelRanges creates the files the replay writes at their final
 // sizes.
 func (b *IndexBuilder) openLevelRanges(segments uint32) (*levelRanges, error) {
-	l := &levelRanges{}
+	l := &levelRanges{plan: b.tierPlan}
 	var err error
 	if l.depth, err = format.NewDepthIndexRanges(b.outDir, b.levelRows, b.checksums); err != nil {
 		return nil, fmt.Errorf("create depth index: %w", err)
@@ -176,6 +177,8 @@ type chunkResult struct {
 	depth format.DepthIndexPart
 	err   error
 	busy  time.Duration
+	// Workers fill neighbouring results row by row.
+	_ cpu.CacheLinePad
 }
 
 // replayWorker decodes and writes chunks, one goroutine's.
@@ -185,12 +188,15 @@ type replayWorker struct {
 	tier  *format.TierStatsRange
 	tree  *format.PrefixTreeRange
 	depth *format.DepthIndexRange
+	plan  *format.TierStatsPlan // nil without tier
 	vals  []uint64
 	rec   spoolRecord
+	_     cpu.CacheLinePad
 }
 
 func (l *levelRanges) newWorker() *replayWorker {
 	w := &replayWorker{
+		plan:  l.plan,
 		in:    newSpoolReader(),
 		core:  l.core.NewRange(),
 		tree:  l.tree.NewRange(),
@@ -217,7 +223,7 @@ func (w *replayWorker) replay(starts []uint64, c *levelChunk, res *chunkResult) 
 	row := starts[c.depth] + c.local
 	err := errors.Join(w.core.Start(row, &res.core), w.tree.Start(row, &res.tree), w.depth.Start(c.depth, c.local, &res.depth))
 	if w.tier != nil {
-		err = errors.Join(err, w.tier.Start(row, c.multi, c.stored, &res.tier))
+		err = errors.Join(err, w.tier.Start(row, c.tiers, &res.tier))
 	}
 	if err != nil {
 		return fmt.Errorf("start rows %d to %d at depth %d: %w", row, row+c.rows, c.depth, err)
@@ -248,12 +254,14 @@ func (w *replayWorker) replay(starts []uint64, c *levelChunk, res *chunkResult) 
 // write writes one spooled row, row in level order: its tier stats,
 // core row, depth-index entry and prefix-tree row.
 func (w *replayWorker) write(starts []uint64, row uint64, depth int, r *spoolRecord) error {
+	var mask uint64
 	if w.tier != nil {
 		if err := w.tier.AddSlots(r.tierMask, r.tiers); err != nil {
 			return fmt.Errorf("row %d at depth %d: write tier stats: %w", row, depth, err)
 		}
+		mask = w.plan.CoreMask(r.tierMask)
 	}
-	if err := w.core.Add(r.count, r.bytes, starts[depth+1]+r.childLocal, r.tierMask); err != nil {
+	if err := w.core.Add(r.count, r.bytes, starts[depth+1]+r.childLocal, mask); err != nil {
 		return fmt.Errorf("write core stats row: %w", err)
 	}
 	if err := w.depth.Add(r.count, r.bytes); err != nil {

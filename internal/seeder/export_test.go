@@ -38,9 +38,24 @@ func EncodeCSVGz(srcBucket string, seed int64, objects []benchutil.FakeObject) (
 	return encodeCSVGz(srcBucket, seed, objects)
 }
 
-// EncodeVersionedCSVGz exposes encodeVersionedCSVGz for tests.
+// EncodeVersionedCSVGz writes both versions of objects, in their class.
 func EncodeVersionedCSVGz(srcBucket string, seed int64, objects []benchutil.FakeObject) (DataPayload, error) {
-	return encodeVersionedCSVGz(srcBucket, seed, objects)
+	return versionedCSVGzEncoder(nil)(srcBucket, seed, objects)
+}
+
+// EncodeOldInGlacierCSVGz writes both versions, the older in GLACIER.
+func EncodeOldInGlacierCSVGz(srcBucket string, seed int64, objects []benchutil.FakeObject) (DataPayload, error) {
+	return versionedCSVGzEncoder(&S3InventoryColumns{StorageClass: "GLACIER"})(srcBucket, seed, objects)
+}
+
+// EncodeVersionedParquet writes both versions of objects, in their class.
+func EncodeVersionedParquet(srcBucket string, seed int64, objects []benchutil.FakeObject) (DataPayload, error) {
+	return versionedParquetEncoder(nil)(srcBucket, seed, objects)
+}
+
+// EncodeOldInGlacierParquet writes both versions, the older in GLACIER.
+func EncodeOldInGlacierParquet(srcBucket string, seed int64, objects []benchutil.FakeObject) (DataPayload, error) {
+	return versionedParquetEncoder(&S3InventoryColumns{StorageClass: "GLACIER"})(srcBucket, seed, objects)
 }
 
 // EncodeParquet exposes encodeParquet for tests.

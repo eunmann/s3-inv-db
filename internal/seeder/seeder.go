@@ -63,8 +63,11 @@ type Config struct {
 	SortedKeys bool
 	// OldVersions has UploadMultiChunkInventory list every version: each
 	// object of the preset once more as an older version. Objects counts
-	// both. CSV only.
+	// both.
 	OldVersions bool
+	// OldVersionsInGlacier puts OldVersions' older versions in GLACIER,
+	// as a lifecycle rule does, instead of their object's class.
+	OldVersionsInGlacier bool
 	// Format is the S3 target's data file format; empty is FormatCSV.
 	Format Format
 }
@@ -332,6 +335,10 @@ func getGeneratorConfig(preset string, numObjects int) benchutil.GeneratorConfig
 		return cfg
 	case "realistic":
 		return benchutil.S3RealisticConfig(numObjects)
+	case "two_classes", "two-classes":
+		return benchutil.S3TwoClassesConfig(numObjects)
+	case "many_classes", "many-classes":
+		return benchutil.S3ManyClassesConfig(numObjects)
 	case "deep_pyramid", "deep-pyramid":
 		return benchutil.S3DeepPyramidConfig(numObjects)
 	case "unique_dirs", "unique-dirs":

@@ -19,6 +19,7 @@ import (
 
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 // randomSortedRows returns n rows with distinct prefixes in order, many
@@ -54,11 +55,11 @@ func randomSortedRows(rng *rand.Rand, n int) []PrefixRow {
 			}
 			switch rng.IntN(4) {
 			case 0:
-				addTierStats(r, t, 1, 0) // zero-byte objects
+				r.AddTier(t, 1, 0) // zero-byte objects
 			case 1:
-				addTierStats(r, t, math.MaxUint64/64, math.MaxUint64/64)
+				r.AddTier(t, math.MaxUint64/64, math.MaxUint64/64)
 			default:
-				addTierStats(r, t, rng.Uint64N(1000)+1, rng.Uint64N(1<<40))
+				r.AddTier(t, rng.Uint64N(1000)+1, rng.Uint64N(1<<40))
 			}
 		}
 	}
@@ -123,31 +124,12 @@ func TestRunRecordsRoundTrip(t *testing.T) {
 		if err := r.ReadInto(&got); err != nil {
 			t.Fatalf("row %d: %v", i, err)
 		}
-		if diff := cmp.Diff(rows[i], got); diff != "" {
+		if diff := cmp.Diff(rows[i], got, cmpopts.EquateEmpty()); diff != "" {
 			t.Fatalf("row %d (-written +read):\n%s", i, diff)
 		}
 	}
 	if err := r.ReadInto(&got); !errors.Is(err, io.EOF) {
 		t.Fatalf("after the last row: %v, want EOF", err)
-	}
-}
-
-// TestRunRecordKeepsInconsistentTotals: a row whose totals differ from
-// its tier sums stores them, and reads back exactly.
-func TestRunRecordKeepsInconsistentTotals(t *testing.T) {
-	for _, row := range []PrefixRow{
-		{Prefix: "a/", Count: 2, TotalBytes: 5, TierCounts: [MaxTiers]uint64{1}, TierBytes: [MaxTiers]uint64{5}},
-		{Prefix: "b/", Count: 7, TotalBytes: 700},
-	} {
-		data := encodeRunRecord(nil, "", &row)
-		var got PrefixRow
-		d := runRecordDecoder{in: readWindow{r: bufio.NewReader(bytes.NewReader(data))}}
-		if _, err := d.next(&got); err != nil {
-			t.Fatal(err)
-		}
-		if diff := cmp.Diff(row, got); diff != "" {
-			t.Fatalf("(-written +read):\n%s", diff)
-		}
 	}
 }
 
@@ -159,8 +141,10 @@ func TestRunRecordRejectsCorruption(t *testing.T) {
 	cases := map[string][]byte{
 		"truncated":      first[:len(first)-1],
 		"shared_too_far": {5, 0, 0, 0},
-		"mask_too_wide":  {0, 0, 0, 0xff, 0xff, 0x01},
-		"depth_too_deep": {0, 0, 0x80, 0x80, 0x04, 0},
+		"no_class":       {0, 0, 0, 0},
+		"class_too_high": append([]byte{0, 0, 0}, binary.AppendUvarint(nil, 1<<tiers.NumTiers)...),
+		"depth_too_deep": append([]byte{0, 0}, binary.AppendUvarint(nil, (math.MaxUint16+1)<<1)...),
+		"old_over_count": {0, 0, 1, 1, 1, 2, 5, 5},
 	}
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -183,7 +167,7 @@ func TestRunRecordRejectsCorruption(t *testing.T) {
 func TestRunRecordLongerThanWindow(t *testing.T) {
 	long := strings.Repeat("segment/", runRecordWindow/4) // 2× the window
 	rows := []PrefixRow{
-		{Prefix: long, Depth: uint16(runRecordWindow / 4), Count: 1, TotalBytes: 2, TierCounts: [MaxTiers]uint64{1}, TierBytes: [MaxTiers]uint64{2}},
+		{Prefix: long, Depth: uint16(runRecordWindow / 4), Count: 1, TotalBytes: 2},
 		{Prefix: long + "x/", Depth: uint16(runRecordWindow/4 + 1)},
 	}
 	data := encodeRunRecord(nil, "", &rows[0])
@@ -194,7 +178,7 @@ func TestRunRecordLongerThanWindow(t *testing.T) {
 		if _, err := d.next(&got); err != nil {
 			t.Fatalf("row %d: %v", i, err)
 		}
-		if diff := cmp.Diff(rows[i], got); diff != "" {
+		if diff := cmp.Diff(rows[i], got, cmpopts.EquateEmpty()); diff != "" {
 			t.Fatalf("row %d (-written +read):\n%s", i, diff)
 		}
 	}
@@ -273,7 +257,7 @@ func diffRows(want, got []PrefixRow) string {
 		return ""
 	}
 
-	return cmp.Diff(want, got)
+	return cmp.Diff(want, got, cmpopts.EquateEmpty())
 }
 
 // decodeRunRecords reads src's records through a size-byte buffer until
@@ -339,7 +323,7 @@ func TestRunRecordsManyTiny(t *testing.T) {
 	for i := range rows {
 		rows[i] = PrefixRow{Prefix: fmt.Sprintf("%05d/", i), Depth: 1}
 		if i%3 == 0 {
-			rows[i].Count, rows[i].TierCounts[0] = 1, 1
+			rows[i].Count = 1
 		}
 	}
 	s := encodeRunRecords(rows)
@@ -366,7 +350,7 @@ func TestRunRecordsManyTiny(t *testing.T) {
 // bytes.
 func runRecordOfLen(t *testing.T, first byte, n int) PrefixRow {
 	t.Helper()
-	row := PrefixRow{Depth: 1, Count: 3, TotalBytes: 300, TierCounts: [MaxTiers]uint64{3}, TierBytes: [MaxTiers]uint64{300}}
+	row := PrefixRow{Depth: 1, Count: 3, TotalBytes: 300}
 	for l := n; l > 0; l-- {
 		row.Prefix = string(first) + strings.Repeat("k", l-1)
 		if len(encodeRunRecord(nil, "", &row)) == n {
@@ -435,35 +419,4 @@ func TestRunRecordsTruncated(t *testing.T) {
 			}
 		}
 	}
-}
-
-// FuzzAppendNodeStats: a node's stats by tier encode byte for byte as the
-// row holding the same counts does.
-func FuzzAppendNodeStats(f *testing.F) {
-	f.Add(uint16(0), uint64(1), uint64(0), []byte{0, 1, 0})
-	f.Add(uint16(3), uint64(math.MaxUint64), uint64(56), []byte{byte(tiers.NumSlots - 1), 1, 255})
-	f.Add(uint16(1), uint64(0), uint64(0), []byte{2, 0, 0})
-	f.Add(uint16(2), uint64(9), uint64(4), []byte{0, 1, 5, 1, 0, 0, 7, 3, 200, 15, 255, 255})
-	f.Add(uint16(2), uint64(9), uint64(4), []byte{0, 1, 5, byte(tiers.NumTiers), 2, 7, byte(tiers.NumTiers + 3), 3, 200})
-	f.Add(uint16(70), uint64(math.MaxUint64), uint64(63), []byte{3, 0, 0, 3, 1, 0, 3, 255, 255})
-	f.Fuzz(func(t *testing.T, depth uint16, count, size uint64, held []byte) {
-		row := PrefixRow{Depth: depth}
-		// Each triple sets a tier's count and bytes.
-		byTier := map[tiers.ID]tierSpread{}
-		for i := 0; i+2 < len(held); i += 3 {
-			tr := tiers.ID(held[i]) % tiers.NumSlots
-			byTier[tr] = tierSpread{tier: tr, count: uint64(held[i+1]) * count, bytes: uint64(held[i+2]) << (size % 57)}
-		}
-		var spread []tierSpread
-		for tr := range tiers.NumSlots {
-			if e, ok := byTier[tr]; ok {
-				spread = append(spread, e)
-				addTierStats(&row, tr, e.count, e.bytes)
-			}
-		}
-		want := appendRunRecordStats(nil, &row)
-		if got := appendNodeStats(nil, depth, spread); !bytes.Equal(got, want) {
-			t.Fatalf("node stats %x, row stats %x for %+v", got, want, row)
-		}
-	})
 }

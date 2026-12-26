@@ -39,9 +39,9 @@ import (
 // building phase's critical path.
 //
 // Every markEvery rows of a depth the write stage marks where the next
-// record starts and how many multi-tier rows and stored tier slots came
-// before it, so the replay can decode and write the rows from one mark
-// to the next on their own (levelChunks).
+// record starts and what the rows before it take of the tier files, so
+// the replay can decode and write the rows from one mark to the next on
+// their own (levelChunks).
 type levelSpool struct {
 	err error // the stages' first error; read once they have stopped
 	dir string
@@ -54,6 +54,9 @@ type levelSpool struct {
 	// to slots, the batch's buffer, and returns it; its error fails the
 	// spool as a write error does.
 	plan func(e *spoolEntry, slots []uint64) ([]uint64, error)
+	// tally, when set, counts a row with the given tier mask as
+	// format.TierStatsPlan.Tally does.
+	tally func(c *format.TierCounts, mask uint64)
 	// keys, when set, sees each entry once plan has, while the write
 	// stage may be reading it, every entry once in Add order. It must not
 	// write the entry; its error fails the spool as a write error does.
@@ -76,7 +79,8 @@ type levelSpool struct {
 }
 
 // spoolBatchRows and spoolBatches size the hand-off to the stages: six
-// batches of 1024 rows, about 2.3 MiB in all. Beside the one being
+// batches of 1024 rows, about 1.3 MiB in all with one class a row and
+// 9 MiB with every class, current and old, in each. Beside the one being
 // filled and one at each stage, two are queued, so a stage that stalls
 // for a moment does not stall the others.
 const (
@@ -84,10 +88,12 @@ const (
 	spoolBatches   = 6
 )
 
-// spoolBatch is a batch of rows and the tier slots plan gave them.
+// spoolBatch is a batch of rows, their classes and the tier slots plan
+// gave them.
 type spoolBatch struct {
-	rows  []spoolEntry
-	tiers []uint64
+	rows    []spoolEntry
+	classes []tiers.ClassStats
+	tiers   []uint64
 	// pending counts the stages after plan still using the batch; the
 	// last to finish frees it.
 	pending atomic.Int32
@@ -104,11 +110,9 @@ type spoolEntry struct {
 	// name is the last segment, without its slash (empty for the root),
 	// for the plan to intern into rec.segID.
 	name []byte
-	// tierCounts and tierBytes are the row's tier stats by tier ID, for
-	// the plan to turn into rec's tier slots.
-	tierCounts, tierBytes [tiers.NumTiers]uint64
-	// old is the row's Old.
-	old *tiers.Stats
+	// classes is what the row holds in each class, for the plan to turn
+	// into rec's tier slots.
+	classes []tiers.ClassStats
 }
 
 // errSpoolStopped is returned by commit once the spool was finished.
@@ -140,12 +144,19 @@ func (s *levelSpool) next() *spoolEntry {
 	return &s.batch.rows[len(s.batch.rows)-1]
 }
 
+// setClasses gives e, the entry next returned, row's classes.
+func (s *levelSpool) setClasses(e *spoolEntry, row *PrefixRow) {
+	start := len(s.batch.classes)
+	s.batch.classes = row.appendClasses(s.batch.classes)
+	e.classes = s.batch.classes[start:]
+}
+
 // commit hands the entry next returned to the stages, sending the
 // batch once full. It returns the stages' first error once one has
 // failed, a few batches after the row it failed on.
 func (s *levelSpool) commit() error {
 	if s.stopped {
-		s.batch.rows = s.batch.rows[:0]
+		s.batch.rows, s.batch.classes = s.batch.rows[:0], s.batch.classes[:0]
 		if s.err != nil {
 			return s.err
 		}
@@ -160,7 +171,7 @@ func (s *levelSpool) commit() error {
 	}
 	s.full <- s.batch
 	s.batch = <-s.free
-	s.batch.rows = s.batch.rows[:0]
+	s.batch.rows, s.batch.classes = s.batch.rows[:0], s.batch.classes[:0]
 
 	return nil
 }
@@ -248,22 +259,21 @@ type spoolFile struct {
 	bw   *bufio.Writer
 	// marks holds a mark every markEvery rows, from the first.
 	marks []spoolMark
-	// The rows and bytes written, and the multi-tier rows and stored
-	// tier slots among those rows.
-	rows, size, multi, stored uint64
+	// The rows and bytes written, and those rows' tier counts.
+	rows, size uint64
+	tiers      format.TierCounts
 }
 
 // spoolMark is where a row whose index within its depth is a multiple
-// of markEvery starts in its depth's file, and the multi-tier rows (two
-// or more tiers) and stored tier slots (each such row's tiers but one)
-// of the depth before it: what places the multi tier layout's rows from
-// the mark on.
+// of markEvery starts in its depth's file, and the tier counts of the
+// depth's rows before it: what places the tier rows from the mark on.
 type spoolMark struct {
-	off, multi, stored uint64
+	off   uint64
+	tiers format.TierCounts
 }
 
-// spoolMarkRows is the rows between marks: 24 B of marks per 16Ki rows,
-// about 1.5 MiB at a billion prefixes, and runs short enough that the
+// spoolMarkRows is the rows between marks: 32 B of marks per 16Ki rows,
+// about 2 MiB at a billion prefixes, and runs short enough that the
 // replay's last ones leave its workers idle a few milliseconds at most.
 const spoolMarkRows = 1 << 14
 
@@ -275,8 +285,8 @@ const (
 	bigSpoolDepths    = 32
 )
 
-// maxPrefixDepth is the most slashes an S3 key, at most 1024 bytes, has.
-const maxPrefixDepth = 1024
+// maxPrefixDepth is the most slashes an S3 key has.
+const maxPrefixDepth = maxKeyBytes
 
 // appendFile is a file opened for each Write, which appends to it.
 type appendFile string
@@ -298,9 +308,9 @@ type spoolRecord struct {
 	count, bytes uint64
 	childLocal   uint64 // the prefix's first child, within depth+1
 	parentLocal  uint64 // the parent, within depth-1; 0 for the root
-	// tiers holds the values of the tier slots in tierMask, as
-	// format.TierStatsPlan.Add gives them, in a buffer the record's
-	// filler owns.
+	// tiers holds the values of the tier slots in tierMask, which add up
+	// to count and bytes, as format.TierStatsPlan.Add gives them, in a
+	// buffer the record's filler owns.
 	tiers    []uint64
 	segID    uint32
 	tierMask uint64
@@ -332,7 +342,8 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 		return err
 	}
 	// A record is its length, then its fields, so the reader can decode
-	// it from one slice of its buffer.
+	// it from one slice of its buffer. The last tier slot is left out: it
+	// is the totals less the others.
 	s.rec = s.rec[:0]
 	buf := binary.AppendUvarint(s.rec, r.count)
 	buf = binary.AppendUvarint(buf, r.bytes)
@@ -340,12 +351,12 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 	buf = binary.AppendUvarint(buf, r.parentLocal)
 	buf = binary.AppendUvarint(buf, uint64(r.segID))
 	buf = binary.AppendUvarint(buf, r.tierMask)
-	for _, v := range r.tiers {
+	for _, v := range r.tiers[:max(len(r.tiers)-2, 0)] {
 		buf = binary.AppendUvarint(buf, v)
 	}
 	s.rec = buf
 	if sf.rows%s.markEvery == 0 {
-		sf.marks = append(sf.marks, spoolMark{off: sf.size, multi: sf.multi, stored: sf.stored})
+		sf.marks = append(sf.marks, spoolMark{off: sf.size, tiers: sf.tiers})
 	}
 	head := binary.AppendUvarint(sf.bw.AvailableBuffer(), uint64(len(buf)))
 	if _, err := sf.bw.Write(head); err != nil {
@@ -356,9 +367,8 @@ func (s *levelSpool) add(depth int, r *spoolRecord) error {
 	}
 	sf.rows++
 	sf.size += uint64(len(head) + len(buf))
-	if n := uint64(bits.OnesCount64(r.tierMask)); n >= 2 {
-		sf.multi++
-		sf.stored += n - 1
+	if s.tally != nil {
+		s.tally(&sf.tiers, r.tierMask)
 	}
 
 	return nil
@@ -526,8 +536,15 @@ func decodeSpoolRecord(buf []byte, r *spoolRecord, vals []uint64) ([]uint64, err
 	}
 	r.tierMask = mask
 	start := len(vals)
-	for range 2 * bits.OnesCount64(r.tierMask) {
-		vals = append(vals, next())
+	if mask != 0 {
+		count, size := r.count, r.bytes
+		for range bits.OnesCount64(mask) - 1 {
+			c, b := next(), next()
+			count -= c
+			size -= b
+			vals = append(vals, c, b)
+		}
+		vals = append(vals, count, size)
 	}
 	if buf == nil || len(buf) != 0 {
 		return vals[:start], errSpoolTruncated

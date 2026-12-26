@@ -201,13 +201,10 @@ func checkSpilledRows(t *testing.T, where string, rows []*PrefixRow) {
 			t.Fatalf("%s: spilled %q then %q", where, rows[i-1].Prefix, r.Prefix)
 		}
 		var count, size uint64
-		for tier := range MaxTiers {
-			count += r.TierCounts[tier]
-			size += r.TierBytes[tier]
-			if r.Old != nil {
-				count += r.Old.Counts[tier]
-				size += r.Old.Bytes[tier]
-			}
+		for id := range tiers.NumSlots {
+			c, b := r.Tier(id)
+			count += c
+			size += b
 		}
 		if count != r.Count || size != r.TotalBytes {
 			t.Fatalf("%s: row %q has %d objects, %d bytes; its tiers add up to %d, %d", where, r.Prefix, r.Count, r.TotalBytes, count, size)

@@ -5,76 +5,113 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/pkg/format"
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
-	gocmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp"
 )
 
-// addTierStats adds count objects of size bytes in tier id, current or
-// noncurrent, to a row that shares its Old with no other.
-func addTierStats(row *PrefixRow, id tiers.ID, count, size uint64) {
-	row.Count += count
-	row.TotalBytes += size
-	if !id.IsNoncurrent() {
-		row.TierCounts[id] += count
-		row.TierBytes[id] += size
-
-		return
-	}
-	if row.Old == nil {
-		row.Old = new(tiers.Stats)
-	}
-	row.Old.Counts[id.Class()] += count
-	row.Old.Bytes[id.Class()] += size
-}
-
-// sameRow compares rows by what they hold, their noncurrent stats too.
+// sameRow compares rows by what they hold.
 func sameRow(a, b PrefixRow) bool {
-	if (a.Old == nil) != (b.Old == nil) || a.Old != nil && *a.Old != *b.Old {
-		return false
-	}
-	a.Old, b.Old = nil, nil
-
-	return a == b
+	return a.Prefix == b.Prefix && a.Depth == b.Depth && a.total() == b.total() && slices.Equal(a.Classes, b.Classes)
 }
 
 func sameRows(a, b map[string]PrefixRow) bool { return maps.EqualFunc(a, b, sameRow) }
 
-// TestMergeLeavesSharedOldAlone: a row's copies share its noncurrent
-// stats, so merging into one must not change another.
-func TestMergeLeavesSharedOldAlone(t *testing.T) {
-	var a, b PrefixRow
-	old := tiers.Noncurrent(tiers.Standard)
-	addTierStats(&a, old, 1, 10)
-	addTierStats(&b, old, 2, 30)
-	kept, other := a, b
-	a.Merge(&b)
-	if a.Count != 3 || a.TotalBytes != 40 || a.Old.Counts[tiers.Standard] != 3 || a.Old.Bytes[tiers.Standard] != 40 {
-		t.Errorf("merged %+v, old %+v", a, *a.Old)
+// TestMergeMatchesTierSums: merging rows of any classes, current and
+// noncurrent, adds up every tier, keeps the classes ascending and leaves
+// the merged row alone.
+func TestMergeMatchesTierSums(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	random := func() (PrefixRow, [tiers.NumSlots][2]uint64) {
+		var row PrefixRow
+		var want [tiers.NumSlots][2]uint64
+		ids := 1 + rng.IntN(4)
+		for range 1 + rng.IntN(6) {
+			id := tiers.ID(rng.IntN(ids)) * 5
+			if rng.IntN(2) == 0 {
+				id = tiers.Noncurrent(id)
+			}
+			count, size := rng.Uint64N(1<<33)+1, rng.Uint64N(1<<50)
+			row.AddTier(id, count, size)
+			want[id][0] += count
+			want[id][1] += size
+		}
+
+		return row, want
 	}
-	if kept.Old.Counts[tiers.Standard] != 1 || other.Old.Counts[tiers.Standard] != 2 {
-		t.Errorf("merging changed the rows' copies: %+v, %+v", *kept.Old, *other.Old)
-	}
-	var none PrefixRow
-	none.Merge(&kept)
-	none.Merge(&kept)
-	if kept.Old.Counts[tiers.Standard] != 1 || none.Old.Counts[tiers.Standard] != 2 {
-		t.Errorf("a row that took another's noncurrent stats shares them: %+v, %+v", *kept.Old, *none.Old)
+	var got PrefixRow
+	for range 20_000 {
+		a, want := random()
+		b, more := random()
+		var before PrefixRow
+		before.copyFrom(&b)
+		got.copyFrom(&a)
+		got.Merge(&b)
+		var sum tiers.ClassStats
+		for id := range tiers.NumSlots {
+			want[id][0] += more[id][0]
+			want[id][1] += more[id][1]
+			sum.Count += want[id][0]
+			sum.Bytes += want[id][1]
+			if id.IsNoncurrent() {
+				sum.Old += want[id][0]
+				sum.OldBytes += want[id][1]
+			}
+			if c, s := got.Tier(id); c != want[id][0] || s != want[id][1] {
+				t.Fatalf("%+v and %+v: tier %d is (%d, %d), want %v", a, b, id, c, s, want[id])
+			}
+		}
+		sum.Class = got.Class
+		if got.total() != sum {
+			t.Fatalf("%+v and %+v: totals %+v, want %+v", a, b, got.total(), sum)
+		}
+		if !slices.IsSortedFunc(got.Classes, func(x, y tiers.ClassStats) int { return int(x.Class) - int(y.Class) }) {
+			t.Fatalf("classes out of order: %+v", got.Classes)
+		}
+		if !sameRow(b, before) {
+			t.Fatalf("merging changed the other row: %+v, was %+v", b, before)
+		}
 	}
 }
 
-// TestRunRecordWithoutNoncurrentIsUnchanged: a run of an inventory
-// without noncurrent versions takes the bytes it took before they had a
-// place: here a one-tier row's six.
-func TestRunRecordWithoutNoncurrentIsUnchanged(t *testing.T) {
+// TestMergeAllocates: merging rows of one class allocates nothing, nor
+// does merging any rows into one that has held as many classes.
+func TestMergeAllocates(t *testing.T) {
+	var one, old, two PrefixRow
+	one.AddTier(tiers.Standard, 1, 1)
+	old.AddTier(tiers.Noncurrent(tiers.Standard), 1, 1)
+	two.AddTier(tiers.Standard, 1, 1)
+	two.AddTier(tiers.GlacierFR, 1, 1)
+	for name, other := range map[string]*PrefixRow{"old versions": &old, "two classes": &two} {
+		var dst PrefixRow
+		dst.copyFrom(&two)
+		if n := testing.AllocsPerRun(100, func() {
+			dst.copyFrom(&one)
+			dst.Merge(other)
+		}); n != 0 {
+			t.Errorf("%s: %v allocations a merge", name, n)
+		}
+	}
+}
+
+// TestRunRecordBytes: a one-class row takes a byte a field, and
+// noncurrent versions add only theirs.
+func TestRunRecordBytes(t *testing.T) {
 	row := PrefixRow{Depth: 1}
-	addTierStats(&row, tiers.StandardIA, 3, 5)
-	want := []byte{0, 0, 1, 1 << tiers.StandardIA, 3, 5}
+	row.AddTier(tiers.StandardIA, 3, 5)
+	want := []byte{0, 0, 2, 1 << tiers.StandardIA, 3, 5}
 	if got := encodeRunRecord(nil, "", &row); !bytes.Equal(got, want) {
 		t.Errorf("record %x, want %x", got, want)
+	}
+	row.AddTier(tiers.Noncurrent(tiers.StandardIA), 2, 7)
+	want = []byte{0, 0, 3, 1 << tiers.StandardIA, 5, 2, 5, 7}
+	if got := encodeRunRecord(nil, "", &row); !bytes.Equal(got, want) {
+		t.Errorf("record with noncurrent versions %x, want %x", got, want)
 	}
 }
 
@@ -180,7 +217,7 @@ func checkNoncurrentIndex(t *testing.T, dir string, classes bool) {
 		if !classes {
 			w = nil
 		}
-		if diff := gocmp.Diff(w, tr.Breakdown(uint64(pos))); diff != "" {
+		if diff := cmp.Diff(w, tr.Breakdown(uint64(pos))); diff != "" {
 			t.Errorf("classes=%v row %d (-want +got):\n%s", classes, pos, diff)
 		}
 		if c, s := tr.Noncurrent(uint64(pos)); c != oldCount || s != oldSize {

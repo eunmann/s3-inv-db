@@ -58,11 +58,9 @@ func TestUndeclaredTierFailsTheBuild(t *testing.T) {
 		err = b.Add(&PrefixRow{Prefix: ""})
 		for i := 0; err == nil && i < rows; i++ {
 			row := PrefixRow{Prefix: fmt.Sprintf("p%06d/", i), Depth: 1, Count: 1, TotalBytes: 1}
-			tier := tiers.Standard
 			if i == 5 {
-				tier = tiers.GlacierIR
+				row.Class = tiers.GlacierIR
 			}
-			row.TierCounts[tier], row.TierBytes[tier] = 1, 1
 			err = b.Add(&row)
 		}
 		if err == nil {
@@ -86,11 +84,11 @@ func TestTierSumMismatchFailsTheBuild(t *testing.T) {
 		}
 		err = b.Add(&PrefixRow{Prefix: ""})
 		for i := 0; err == nil && i < rows; i++ {
-			row := PrefixRow{Prefix: fmt.Sprintf("p%06d/", i), Depth: 1, Count: 2, TotalBytes: 3}
-			row.TierCounts[tiers.Standard], row.TierBytes[tiers.Standard] = 1, 1
-			row.TierCounts[tiers.Snow], row.TierBytes[tiers.Snow] = 1, 2
+			row := PrefixRow{Prefix: fmt.Sprintf("p%06d/", i), Depth: 1}
+			row.AddTier(tiers.Standard, 1, 1)
+			row.AddTier(tiers.Snow, 1, 2)
 			if i == 5 {
-				row.TierBytes[tiers.Snow]++
+				row.Classes[1].Bytes++
 			}
 			err = b.Add(&row)
 		}
@@ -122,7 +120,6 @@ func TestWriteStatsRowErrorNamesTheRow(t *testing.T) {
 		if i > 0 {
 			row.Prefix, row.Depth = fmt.Sprintf("p%d/", i), 1
 		}
-		row.TierCounts[tiers.Standard], row.TierBytes[tiers.Standard] = 1, 1
 		if err := b.Add(&row); err != nil {
 			t.Fatal(err)
 		}
@@ -153,14 +150,11 @@ func edgeTreeRows(n1, n2, spread int) []*PrefixRow {
 		row := &PrefixRow{Prefix: prefix, Depth: depth}
 		for j, tier := range []tiers.ID{tiers.Standard, tiers.GlacierIR, tiers.DeepArchive} {
 			if (i+j)%(j+2) == 0 || j == 0 {
-				row.TierCounts[tier], row.TierBytes[tier] = uint64(1+i%7), uint64(i)<<(10*j)
-				row.Count += row.TierCounts[tier]
-				row.TotalBytes += row.TierBytes[tier]
+				row.AddTier(tier, uint64(1+i%7), uint64(i)<<(10*j))
 			}
 		}
 		if i%9973 == 0 {
-			row.TierCounts[tiers.Standard] += 1 << 33
-			row.Count += 1 << 33
+			row.AddTier(tiers.Standard, 1<<33, 0)
 		}
 		rows = append(rows, row)
 	}
@@ -173,11 +167,8 @@ func edgeTreeRows(n1, n2, spread int) []*PrefixRow {
 		}
 	}
 	for _, row := range rows[1:] {
-		rows[0].Count += row.Count * uint64(2-row.Depth)
-		rows[0].TotalBytes += row.TotalBytes * uint64(2-row.Depth)
-		for id := range rows[0].TierCounts {
-			rows[0].TierCounts[id] += row.TierCounts[id] * uint64(2-row.Depth)
-			rows[0].TierBytes[id] += row.TierBytes[id] * uint64(2-row.Depth)
+		for range 2 - row.Depth {
+			rows[0].Merge(row)
 		}
 	}
 
@@ -260,9 +251,8 @@ func checkLevelOrderRows(t *testing.T, dir string, rows []*PrefixRow) bool {
 			t.Fatalf("%q: children [%d, %d), want %v", row.Prefix, lo, hi, want)
 		}
 		for _, tb := range tr.BreakdownAll(p) {
-			if tb.ObjectCount != row.TierCounts[tb.TierID] || tb.Bytes != row.TierBytes[tb.TierID] {
-				t.Fatalf("%q tier %d: (%d, %d), want (%d, %d)", row.Prefix, tb.TierID,
-					tb.ObjectCount, tb.Bytes, row.TierCounts[tb.TierID], row.TierBytes[tb.TierID])
+			if c, b := row.Tier(tb.TierID); tb.ObjectCount != c || tb.Bytes != b {
+				t.Fatalf("%q tier %d: (%d, %d), want (%d, %d)", row.Prefix, tb.TierID, tb.ObjectCount, tb.Bytes, c, b)
 			}
 		}
 	}
@@ -322,7 +312,6 @@ func TestIndexBuilderTreeDecodesEveryPrefix(t *testing.T) {
 		}
 		for _, p := range prefixes {
 			row := &PrefixRow{Prefix: p, Depth: uint16(strings.Count(p, "/")), Count: 1, TotalBytes: 1}
-			row.TierCounts[tiers.Standard], row.TierBytes[tiers.Standard] = 1, 1
 			if err := b.Add(row); err != nil {
 				t.Fatal(err)
 			}
@@ -421,7 +410,6 @@ func addFlatRows(t *testing.T, b *IndexBuilder, n int) error {
 	}
 	for i := range n {
 		row := PrefixRow{Prefix: fmt.Sprintf("p%06d/", i), Depth: 1, Count: 1, TotalBytes: 1}
-		row.TierCounts[tiers.Standard], row.TierBytes[tiers.Standard] = 1, 1
 		if err := b.Add(&row); err != nil {
 			return err
 		}

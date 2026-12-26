@@ -117,6 +117,9 @@ func OpenArray(path string) (*ArrayReader, error) {
 	}
 
 	expectedSize := int64(HeaderSize) + int64(header.Count)*int64(header.Width)
+	if header.Width < 8 {
+		expectedSize += arrayTailPad // UnsafeGetU64 loads past the last element
+	}
 	if mmap.Size() < expectedSize {
 		mmap.Close()
 

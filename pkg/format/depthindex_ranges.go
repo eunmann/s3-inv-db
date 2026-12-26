@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+
+	"golang.org/x/sys/cpu"
 )
 
 // DepthIndexRanges writes the files a DepthIndexWriter does, byte for
@@ -109,6 +111,7 @@ type DepthIndexRange struct {
 	part *DepthIndexPart
 	buf  rangeBuf
 	open blockAcc
+	_    cpu.CacheLinePad
 }
 
 // NewRange returns a range writer for one goroutine.

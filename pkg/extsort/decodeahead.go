@@ -5,24 +5,28 @@ import (
 	"fmt"
 	"io"
 	"sync"
+
+	"github.com/eunmann/s3-inv-db/pkg/tiers"
 )
 
 // aheadBatchRows and aheadBatches size a run's read-ahead in the final
 // merge: two batches, one the merge reads while the run's goroutine
-// decodes the other. AheadBatchPrefixBytes ends a batch early once its
-// prefixes hold that many bytes, so long keys don't grow it.
+// decodes the other. A batch ends early once its prefixes hold
+// aheadBatchPrefixBytes or its rows of several classes hold
+// aheadBatchClasses, so neither long keys nor many classes grow it.
 const (
 	aheadBatchRows        = 256
 	aheadBatches          = 2
 	aheadBatchPrefixBytes = 16 << 10
+	aheadBatchClasses     = 512
 )
 
 // aheadRunHeapBytes is the most heap one run's read-ahead holds: its
-// batches' rows (aheadBatches × aheadBatchRows × ~350 B), each with a
-// block for its noncurrent versions (~300 B), and the arena chunks their
+// batches' rows (aheadBatches × aheadBatchRows × ~90 B) and class lists
+// (aheadBatches × aheadBatchClasses × 40 B), and the arena chunks their
 // prefixes sit in (aheadBatchPrefixBytes a batch, spread over up to two
-// more chunks), ~450 KB.
-const aheadRunHeapBytes = 15 << 15
+// more chunks), ~190 KB.
+const aheadRunHeapBytes = 3 << 16
 
 // errMergeClosed is what a merge returns once it is closed.
 var errMergeClosed = errors.New("merge closed")
@@ -58,10 +62,11 @@ type aheadMerge struct {
 // of the previous row's prefix its record codes it as starting with,
 // and the error, possibly io.EOF, that ended the run after them.
 type aheadBatch struct {
-	err    error
-	rows   []PrefixRow
-	shared []int
-	n      int
+	err     error
+	rows    []PrefixRow
+	shared  []int
+	classes classBuffer
+	n       int
 }
 
 // aheadCursor is the merge's side of a run: the batch it is reading and
@@ -106,6 +111,7 @@ func newAheadMerge(sources []runSource, batchRows int) (*aheadMerge, error) {
 			b := &batches[aheadBatches*i+j]
 			n := sizes[i]
 			b.rows, b.shared = rows[:n:n], shared[:n:n]
+			b.classes = newClassBuffer(min(n*int(tiers.NumTiers), aheadBatchClasses))
 			rows, shared = rows[n:], shared[n:]
 			free <- b
 		}
@@ -142,16 +148,19 @@ func decodeAhead(src runSource, free <-chan *aheadBatch, full chan<- *aheadBatch
 			return
 		}
 		b.n, b.err = 0, nil
+		b.classes.reset()
 		prefixBytes := 0
-		for b.n < len(b.rows) && prefixBytes < aheadBatchPrefixBytes {
-			shared, err := src.readNext(&b.rows[b.n])
+		for b.n < len(b.rows) && prefixBytes < aheadBatchPrefixBytes && b.classes.lend(&b.rows[b.n]) {
+			row := &b.rows[b.n]
+			shared, err := src.readNext(row)
 			if err != nil {
 				b.err = err
 
 				break
 			}
+			b.classes.keep(row)
 			b.shared[b.n] = shared
-			prefixBytes += len(b.rows[b.n].Prefix)
+			prefixBytes += len(row.Prefix)
 			b.n++
 		}
 		full <- b
@@ -199,7 +208,7 @@ func (m *aheadMerge) nextInto(dst *PrefixRow) error {
 	}
 	src := m.tree.win.src
 	r := &m.runs[src]
-	*dst = r.cur.rows[r.i]
+	dst.copyFrom(&r.cur.rows[r.i])
 	if err := m.advance(src, dst.Prefix); err != nil {
 		m.err = err
 

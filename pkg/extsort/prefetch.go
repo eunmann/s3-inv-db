@@ -6,12 +6,14 @@ import (
 	"sync/atomic"
 )
 
-// prefetchBatchRows and prefetchBuffers size the prefetcher: four
-// batches (one being filled, two queued, one being consumed) of 4096
-// rows, ~4 MiB in all.
+// prefetchBatchRows, prefetchBatchClasses and prefetchBuffers size the
+// prefetcher: four batches (one being filled, two queued, one being
+// consumed) of 4096 rows, or fewer once those of several classes hold
+// 8192, ~2.5 MiB in all.
 const (
-	prefetchBatchRows = 4096
-	prefetchBuffers   = 4
+	prefetchBatchRows    = 4096
+	prefetchBatchClasses = 8192
+	prefetchBuffers      = 4
 )
 
 // prefetchIterator runs inner on its own goroutine, copying rows into
@@ -24,7 +26,7 @@ type prefetchIterator struct {
 	// filler is inner when it can write rows into the batch itself.
 	filler    rowFiller
 	full      chan rowBatch
-	free      chan []PrefixRow
+	free      chan rowBatch
 	done      chan struct{}
 	cur       rowBatch
 	wg        sync.WaitGroup
@@ -46,8 +48,9 @@ type rowFiller interface {
 // rowBatch is a run of rows and the error, possibly io.EOF, that ended
 // the batch early.
 type rowBatch struct {
-	err  error
-	rows []PrefixRow
+	err     error
+	rows    []PrefixRow
+	classes classBuffer
 }
 
 // newPrefetchIterator wraps inner; nothing runs until the first Next.
@@ -55,7 +58,7 @@ func newPrefetchIterator(inner RowIterator) *prefetchIterator {
 	p := &prefetchIterator{
 		inner:     inner,
 		full:      make(chan rowBatch, prefetchBuffers-2),
-		free:      make(chan []PrefixRow, prefetchBuffers),
+		free:      make(chan rowBatch, prefetchBuffers),
 		done:      make(chan struct{}),
 		remaining: inner.Remaining(),
 	}
@@ -73,13 +76,13 @@ func (p *prefetchIterator) inputRemaining() uint64 { return p.inputLeft.Load() }
 func (p *prefetchIterator) run() {
 	defer close(p.full)
 	for {
-		var rows []PrefixRow
+		var batch rowBatch
 		select {
-		case rows = <-p.free:
+		case batch = <-p.free:
 		case <-p.done:
 			return
 		}
-		batch := p.fill(rows)
+		p.fill(&batch)
 		p.inputLeft.Store(p.inner.Remaining())
 		select {
 		case p.full <- batch:
@@ -92,26 +95,27 @@ func (p *prefetchIterator) run() {
 	}
 }
 
-// fill fills buf, a batch's buffer, from inner: fewer rows if the
-// error that ends inner comes first.
-func (p *prefetchIterator) fill(buf []PrefixRow) rowBatch {
-	rows := buf[:cap(buf)]
-	for n := range rows {
-		var err error
+// fill refills b from inner: fewer rows if the error that ends inner, or
+// the classes b has room for, come first.
+func (p *prefetchIterator) fill(b *rowBatch) {
+	b.classes.reset()
+	rows := b.rows[:cap(b.rows)]
+	n := 0
+	for ; n < len(rows) && b.classes.lend(&rows[n]); n++ {
 		if p.filler != nil {
-			err = p.filler.nextInto(&rows[n])
+			b.err = p.filler.nextInto(&rows[n])
 		} else {
 			var row *PrefixRow
-			if row, err = p.inner.Next(); err == nil {
-				rows[n] = *row
+			if row, b.err = p.inner.Next(); b.err == nil {
+				rows[n].copyFrom(row)
 			}
 		}
-		if err != nil {
-			return rowBatch{rows: rows[:n], err: err}
+		if b.err != nil {
+			break
 		}
+		b.classes.keep(&rows[n])
 	}
-
-	return rowBatch{rows: rows}
+	b.rows = rows[:n]
 }
 
 // Next returns the next row, or the error that ended inner (io.EOF at
@@ -120,7 +124,7 @@ func (p *prefetchIterator) Next() (*PrefixRow, error) {
 	if !p.started {
 		p.started = true
 		for range prefetchBuffers {
-			p.free <- make([]PrefixRow, 0, prefetchBatchRows)
+			p.free <- rowBatch{rows: make([]PrefixRow, 0, prefetchBatchRows), classes: newClassBuffer(prefetchBatchClasses)}
 		}
 		p.wg.Go(p.run)
 	}
@@ -129,7 +133,7 @@ func (p *prefetchIterator) Next() (*PrefixRow, error) {
 			return nil, p.cur.err
 		}
 		if p.cur.rows != nil {
-			p.free <- p.cur.rows
+			p.free <- p.cur
 		}
 		batch, ok := <-p.full
 		if !ok {

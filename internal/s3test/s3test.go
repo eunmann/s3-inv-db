@@ -105,7 +105,7 @@ func Bucket(tb testing.TB, c *s3.Client) string {
 }
 
 // FixtureTagEnv names the env var scripts/bench-ab.sh sets to the side
-// (and, for base, the commit) a benchmark runs as. FixtureBucket appends
+// a benchmark runs as: head, or the start of the base commit. FixtureBucket appends
 // it to the bucket name, so the two sides of a gate never share a
 // fixture: each side's inventory comes from its own seeder.
 const FixtureTagEnv = "S3INV_FIXTURE_TAG"

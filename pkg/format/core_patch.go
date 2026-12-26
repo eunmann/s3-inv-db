@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
-	"os"
 	"path/filepath"
 )
 
@@ -24,7 +23,7 @@ const (
 	CorePatchRowsFile = "core_patch.rows"
 
 	// Each exception is three uint64s: count, bytes, child start.
-	corePatchRowBytes = 24
+	corePatchRowBytes = 8 * patchedFields
 )
 
 // patchedFields are the core fields that can be patched.
@@ -103,30 +102,41 @@ func choosePatch(rows uint64, exceptions func(wc, wb, ws uint8) uint64) patchCho
 	return best
 }
 
-// patchWriter writes the exceptions of a patched core file.
-type patchWriter struct {
-	path string
-	f    *hashedFile
-	bw   *bufio.Writer
-	rows *rankedBitsWriter
-	n    uint64
+// patchFiles names a patched file's exceptions, a table of fields
+// uint64s each, and the bit vector of the rows that are ones.
+type patchFiles struct {
+	table, rows string
+	fields      int
 }
 
-func newPatchWriter(dir string, sums *Checksums) (*patchWriter, error) {
-	path := filepath.Join(dir, CorePatchFile)
+//nolint:gochecknoglobals // immutable names
+var corePatchFiles = patchFiles{table: CorePatchFile, rows: CorePatchRowsFile, fields: patchedFields}
+
+// patchWriter writes the exceptions of a patched file.
+type patchWriter struct {
+	names patchFiles
+	path  string
+	f     *hashedFile
+	bw    *bufio.Writer
+	rows  *rankedBitsWriter
+	n     uint64
+}
+
+func newPatchWriter(dir string, names patchFiles, sums *Checksums) (*patchWriter, error) {
+	path := filepath.Join(dir, names.table)
 	f, err := createHashedFile(path, sums)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := newRankedBitsWriter(filepath.Join(dir, CorePatchRowsFile), sums)
+	rows, err := newRankedBitsWriter(filepath.Join(dir, names.rows), sums)
 	if err != nil {
 		return nil, errors.Join(err, f.Close(), removeIfErr(path))
 	}
-	w := &patchWriter{path: path, f: f, bw: bufio.NewWriterSize(f, writeBufSize), rows: rows}
+	w := &patchWriter{names: names, path: path, f: f, bw: bufio.NewWriterSize(f, writeBufSize), rows: rows}
 	// The exceptions start after the header, which close writes with
 	// their count.
 	if err := f.seek(HeaderSize); err != nil {
-		return nil, errors.Join(fmt.Errorf("skip %s header: %w", CorePatchFile, err), w.abort())
+		return nil, errors.Join(fmt.Errorf("skip %s header: %w", names.table, err), w.abort())
 	}
 
 	return w, nil
@@ -134,51 +144,49 @@ func newPatchWriter(dir string, sums *Checksums) (*patchWriter, error) {
 
 // add records whether the next row is an exception, and if it is, its
 // exact values.
-func (w *patchWriter) add(exception bool, count, bytes, size uint64) error {
+func (w *patchWriter) add(exception bool, vals ...uint64) error {
 	if err := w.rows.add(exception); err != nil {
 		return err
 	}
 	if !exception {
 		return nil
 	}
-	for _, v := range [patchedFields]uint64{count, bytes, size} {
-		if err := putU64(w.bw, v); err != nil {
-			return fmt.Errorf("write %s: %w", CorePatchFile, err)
-		}
-	}
-	w.n++
 
-	return nil
+	return w.put(vals)
 }
 
 // addRange records the next n rows: bit i of rows is whether row i is an
-// exception, and vals holds each exception's count, bytes and child
-// start, in row order.
+// exception, and vals holds each exception's fields, in row order.
 func (w *patchWriter) addRange(rows []uint64, n uint64, vals []uint64) error {
 	if err := w.rows.addBits(rows, n); err != nil {
 		return err
 	}
+
+	return w.put(vals)
+}
+
+func (w *patchWriter) put(vals []uint64) error {
 	for _, v := range vals {
 		if err := putU64(w.bw, v); err != nil {
-			return fmt.Errorf("write %s: %w", CorePatchFile, err)
+			return fmt.Errorf("write %s: %w", w.names.table, err)
 		}
 	}
-	w.n += uint64(len(vals) / patchedFields)
+	w.n += uint64(len(vals) / w.names.fields)
 
 	return nil
 }
 
 func (w *patchWriter) close() error {
 	if err := w.bw.Flush(); err != nil {
-		return errors.Join(fmt.Errorf("flush %s: %w", CorePatchFile, err), w.abort())
+		return errors.Join(fmt.Errorf("flush %s: %w", w.names.table, err), w.abort())
 	}
-	head := EncodeHeader(Header{Magic: MagicNumber, Version: Version, Count: w.n, Width: corePatchRowBytes})
+	head := EncodeHeader(Header{Magic: MagicNumber, Version: Version, Count: w.n, Width: uint32(8 * w.names.fields)})
 	if _, err := w.f.WriteAt(head, 0); err != nil {
-		return errors.Join(fmt.Errorf("write %s header: %w", CorePatchFile, err), w.abort())
+		return errors.Join(fmt.Errorf("write %s header: %w", w.names.table, err), w.abort())
 	}
 	w.f.startWriteback()
 	if err := w.f.Close(); err != nil {
-		return errors.Join(fmt.Errorf("close %s: %w", CorePatchFile, err), w.rows.abort(), removeIfErr(w.path))
+		return errors.Join(fmt.Errorf("close %s: %w", w.names.table, err), w.rows.abort(), removeIfErr(w.path))
 	}
 	if err := w.rows.close(); err != nil {
 		return errors.Join(err, removeIfErr(w.path))
@@ -191,28 +199,25 @@ func (w *patchWriter) abort() error {
 	return errors.Join(w.f.Close(), removeIfErr(w.path), w.rows.abort())
 }
 
-// corePatch reads a core file's exceptions.
-type corePatch struct {
+// patchReader reads a patched file's exceptions.
+type patchReader struct {
+	names patchFiles
 	table *MmapFile
 	rows  *rankedBitsReader
 }
 
-// openCorePatch opens the exceptions of the core file in dir, or
-// returns nil when the index has none.
-func openCorePatch(dir string, rowCount uint64) (*corePatch, error) {
-	path := filepath.Join(dir, CorePatchFile)
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, nil //nolint:nilnil // no patch files: no exceptions
-	}
-	table, err := OpenMmap(path)
+// openPatch opens the exceptions names in dir of a file of rowCount
+// rows.
+func openPatch(dir string, names patchFiles, rowCount uint64) (*patchReader, error) {
+	table, err := OpenMmap(filepath.Join(dir, names.table))
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", CorePatchFile, err)
+		return nil, fmt.Errorf("open %s: %w", names.table, err)
 	}
-	rows, err := openRankedBits(filepath.Join(dir, CorePatchRowsFile))
+	rows, err := openRankedBits(filepath.Join(dir, names.rows))
 	if err != nil {
 		return nil, errors.Join(err, table.Close())
 	}
-	p := &corePatch{table: table, rows: rows}
+	p := &patchReader{names: names, table: table, rows: rows}
 	if err := p.check(rowCount); err != nil {
 		return nil, errors.Join(err, p.close())
 	}
@@ -220,14 +225,14 @@ func openCorePatch(dir string, rowCount uint64) (*corePatch, error) {
 	return p, nil
 }
 
-func (p *corePatch) check(rowCount uint64) error {
+func (p *patchReader) check(rowCount uint64) error {
 	data := p.table.Data()
 	if len(data) < HeaderSize {
-		return fmt.Errorf("%s: %w", CorePatchFile, ErrInvalidHeader)
+		return fmt.Errorf("%s: %w", p.names.table, ErrInvalidHeader)
 	}
 	header, err := DecodeHeader(data[:HeaderSize])
 	if err != nil {
-		return fmt.Errorf("decode %s header: %w", CorePatchFile, err)
+		return fmt.Errorf("decode %s header: %w", p.names.table, err)
 	}
 	if header.Magic != MagicNumber {
 		return ErrMagicMismatch
@@ -238,28 +243,29 @@ func (p *corePatch) check(rowCount uint64) error {
 	// Check the bit vector's length before ranking it: rank past its end
 	// would read past the file.
 	if p.rows.n != rowCount {
-		return fmt.Errorf("%w: %s has %d rows, core stats %d", errCoreStatsRowWidth, CorePatchRowsFile, p.rows.n, rowCount)
+		return fmt.Errorf("%w: %s has %d rows, the file it patches %d", errCoreStatsRowWidth, p.names.rows, p.rows.n, rowCount)
 	}
-	if marked := p.rows.rank(rowCount); header.Width != corePatchRowBytes || marked != header.Count {
+	rowBytes := uint64(8 * p.names.fields)
+	if marked := p.rows.rank(rowCount); uint64(header.Width) != rowBytes || marked != header.Count {
 		return fmt.Errorf("%w: %s has %d exceptions of %d bytes for %d marked rows",
-			errCoreStatsRowWidth, CorePatchFile, header.Count, header.Width, marked)
+			errCoreStatsRowWidth, p.names.table, header.Count, header.Width, marked)
 	}
-	if want := uint64(HeaderSize) + header.Count*corePatchRowBytes; uint64(len(data)) < want {
-		return fmt.Errorf("%w: %s %d < %d", ErrFileTooSmall, CorePatchFile, len(data), want)
+	if want := uint64(HeaderSize) + header.Count*rowBytes; uint64(len(data)) < want {
+		return fmt.Errorf("%w: %s %d < %d", ErrFileTooSmall, p.names.table, len(data), want)
 	}
 
 	return nil
 }
 
-// value returns field f (0 count, 1 bytes, 2 child start) of the
-// exception at row pos, whose bit must be set.
-func (p *corePatch) value(pos uint64, f int) uint64 {
-	off := HeaderSize + p.rows.rank(pos)*corePatchRowBytes + uint64(f)*8
+// value returns field f of the exception at row pos, whose bit must be
+// set.
+func (p *patchReader) value(pos uint64, f int) uint64 {
+	off := HeaderSize + 8*(p.rows.rank(pos)*uint64(p.names.fields)+uint64(f))
 
 	return binary.LittleEndian.Uint64(p.table.Data()[off:])
 }
 
-func (p *corePatch) close() error {
+func (p *patchReader) close() error {
 	if p == nil {
 		return nil
 	}

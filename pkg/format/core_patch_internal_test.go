@@ -239,6 +239,23 @@ func TestOpenCoreStatsRejectsMismatchedPatch(t *testing.T) {
 	}
 }
 
+// TestOpenCoreStatsRefusesMissingPatch: without its patch files a
+// sentinel would read as a value.
+func TestOpenCoreStatsRefusesMissingPatch(t *testing.T) {
+	for _, names := range [][]string{{CorePatchFile}, {CorePatchRowsFile}, {CorePatchFile, CorePatchRowsFile}} {
+		dir, cr := writeCore(t, pyramidRows(2000, 3))
+		cr.Close()
+		for _, name := range names {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := OpenCoreStats(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("OpenCoreStats without %v = %v, want ErrNotExist", names, err)
+		}
+	}
+}
+
 func TestFieldNeed(t *testing.T) {
 	for _, tc := range []struct {
 		v    uint64
@@ -344,8 +361,10 @@ func histogramStride(rows []coreTestRow, enc TierMaskEncoding) (CoreStatsStride,
 		choice = plain
 	}
 
-	return CoreStatsStride{Count: choice.count, Bytes: choice.bytes, ChildStart: choice.size, TierMask: tierFieldWidth(maxMask, enc)},
-		choice.exceptions
+	return CoreStatsStride{
+		Count: choice.count, Bytes: choice.bytes, ChildStart: choice.size, TierMask: tierFieldWidth(maxMask, enc),
+		Patched: choice.exceptions > 0,
+	}, choice.exceptions
 }
 
 // checkAgainstHistogram writes rows and checks the widths and exception

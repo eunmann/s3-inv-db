@@ -3,6 +3,7 @@ package jobs_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -109,6 +110,63 @@ func TestScheduler_SettledKeepsARunningJob(t *testing.T) {
 		t.Errorf("Settled = %s, want %s", got.State, job.State)
 	}
 	close(release)
+	if err := sched.Shutdown(context.WithoutCancel(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// heldFinalStore holds the first write of a final state, once done, until
+// release closes.
+type heldFinalStore struct {
+	*jobs.Store
+
+	once            sync.Once
+	stored, release chan struct{}
+}
+
+func (h *heldFinalStore) Upsert(ctx context.Context, j jobs.Job) error {
+	err := h.Store.Upsert(ctx, j)
+	if j.State.IsTerminal() {
+		h.once.Do(func() {
+			close(h.stored)
+			<-h.release
+		})
+	}
+
+	return err //nolint:wrapcheck // a pass-through fake
+}
+
+// Once the store says a job failed, a load of its inventory starts a new
+// one rather than joining the job that ended.
+func TestScheduler_SubmitAfterStoredFailure(t *testing.T) {
+	_, plain, bus := newScheduler(t)
+	store := &heldFinalStore{Store: plain, stored: make(chan struct{}), release: make(chan struct{})}
+	sched := jobs.NewSchedulerForTest(store, bus, time.Hour)
+	failed, err := sched.Submit(t.Context(), "src/inv1", jobs.KindBuild, func(context.Context, func(jobs.Update)) error {
+		return errDiskIO
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-store.stored
+	hold := make(chan struct{})
+	next, err := sched.Submit(t.Context(), "src/inv1", jobs.KindBuild, func(context.Context, func(jobs.Update)) error {
+		<-hold
+
+		return nil
+	})
+	if err != nil || next.ID == failed.ID {
+		t.Errorf("Submit = job %s, %v; want a new job after %s", next.ID, err, failed.ID)
+	}
+	if live := sched.Live(); len(live) != 1 || live[0].ID != next.ID {
+		t.Errorf("Live = %+v, want job %s alone", live, next.ID)
+	}
+	close(store.release)
+	waitForState(t, plain, next.ID, jobs.StateRunning)
+	if j, ok := sched.LiveForInventory("src/inv1"); !ok || j.ID != next.ID {
+		t.Errorf("LiveForInventory = %s, %v; want %s", j.ID, ok, next.ID)
+	}
+	close(hold)
 	if err := sched.Shutdown(context.WithoutCancel(t.Context())); err != nil {
 		t.Fatal(err)
 	}

@@ -42,12 +42,8 @@ func OpenPrefixDictionary(dir string) (*PrefixDictionary, error) {
 		return nil, fmt.Errorf("open prefix dict blob: %w", err)
 	}
 	offsets := blob.offsetsMmap
-	// Every offset is read as 8 bytes, so the last one needs the tail
-	// pad behind it.
-	if w := uint64(offsets.Width()); offsets.Count() == 0 || w < 1 || w > 8 ||
-		uint64(len(offsets.data)) < (offsets.Count()-1)*w+8 {
-		return nil, errors.Join(fmt.Errorf("%w: %d segment offsets of width %d in %d bytes",
-			ErrBoundsCheck, offsets.Count(), w, len(offsets.data)), blob.Close())
+	if w := offsets.Width(); offsets.Count() == 0 || w < 1 || w > 8 {
+		return nil, errors.Join(fmt.Errorf("%w: %d segment offsets of width %d", ErrBoundsCheck, offsets.Count(), w), blob.Close())
 	}
 	count := offsets.Count() - 1
 	names := blob.blobMmap.Data()

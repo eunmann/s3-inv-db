@@ -44,7 +44,7 @@ func NewCoreStatsRanges(outDir string, plan *CoreStatsPlan, enc TierMaskEncoding
 	}
 	w := &CoreStatsRanges{path: path, f: f, plan: plan, desc: desc, enc: enc, wantExceptions: choice.exceptions}
 	if choice.exceptions > 0 {
-		if w.patch, err = newPatchWriter(outDir, sums); err != nil {
+		if w.patch, err = newPatchWriter(outDir, corePatchFiles, sums); err != nil {
 			return nil, errors.Join(err, w.Abort())
 		}
 	}

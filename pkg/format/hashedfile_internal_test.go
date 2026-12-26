@@ -261,3 +261,42 @@ func TestChecksumsLookupRejectsChangedFile(t *testing.T) {
 		t.Error("nil Checksums returned a checksum")
 	}
 }
+
+// TestHashedFileWritesBackAsItGoes: a file past writebackEvery starts
+// its writeback before it closes, from either kind of write, and keeps
+// its checksum.
+func TestHashedFileWritesBackAsItGoes(t *testing.T) {
+	chunk := randomBytes(rand.New(rand.NewPCG(3, 4)), 1<<20)
+	for name, write := range map[string]func(f *hashedFile, i int) (int, error){
+		"sequential": func(f *hashedFile, _ int) (int, error) { return f.Write(chunk) },
+		"at_offsets": func(f *hashedFile, i int) (int, error) { return f.WriteAt(chunk, int64(i*len(chunk))) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "final.bin")
+			sums := newChecksums(testPiece)
+			f, err := createHashedFile(path, sums)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range writebackEvery/len(chunk) + 1 {
+				if _, err := write(f, i); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := f.dirty.Load(); got != int64(len(chunk)) {
+				t.Errorf("%d bytes since the last writeback, want %d", got, len(chunk))
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := sums.lookup(path, info)
+			if want := checksumOf(t, filepath.Dir(path), filepath.Base(path)); !ok || got != want {
+				t.Errorf("checksum %q (%t), want %q", got, ok, want)
+			}
+		})
+	}
+}

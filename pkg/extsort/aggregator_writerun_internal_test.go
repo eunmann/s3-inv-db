@@ -154,7 +154,7 @@ func TestAggregatorWriteRunMatchesDrain(t *testing.T) {
 							}
 							wantRows := make([]PrefixRow, len(rows))
 							for i, r := range rows {
-								wantRows[i] = *r
+								wantRows[i] = cloneRow(r)
 							}
 							if read := readTestRun(t, filepath.Join(dir, "direct.crun")); !slices.EqualFunc(wantRows, read, sameRow) {
 								t.Fatalf("%s: WriteRun's rows read back (-Drain +read):\n%s", where, gocmp.Diff(wantRows, read))
@@ -198,11 +198,10 @@ func TestAggregatorWriteRunAfterOtherRows(t *testing.T) {
 			ref.AddObject(k, 3, tiers.Standard)
 		}
 		for _, r := range ref.Drain() {
-			want = append(want, *r)
+			want = append(want, cloneRow(r))
 		}
 	}
 	last := PrefixRow{Prefix: "zz/top/", Depth: 2, Count: 1, TotalBytes: 9}
-	last.TierCounts[tiers.Standard], last.TierBytes[tiers.Standard] = 1, 9
 	writeTestRun(t, path, func(w *CompressedRunWriter) error {
 		lead := PrefixRow{Prefix: "data/lead/", Depth: 2}
 		if err := w.Write(&lead); err != nil {
