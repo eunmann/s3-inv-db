@@ -147,21 +147,34 @@ func BenchmarkPipeline_GoMemLimit(b *testing.B) {
 	}
 }
 
+// The slower link of the SlowS3 benchmarks.
+const (
+	slowS3Latency     = 20 * time.Millisecond
+	slowS3BytesPerSec = 8 << 20
+)
+
 // BenchmarkPipelineSlowS3 runs the build against S3 behind a slower
 // link (first-byte latency, a bandwidth cap per GET), with four chunks
 // per ingest worker (chunkCountFor) so a worker has a next chunk to
 // fetch while it parses one. The local server alone answers instantly
 // and can't show the time a build spends waiting on S3.
 func BenchmarkPipelineSlowS3(b *testing.B) {
-	const (
-		latency     = 20 * time.Millisecond
-		bytesPerSec = 8 << 20
-	)
-	fc := s3test.SlowFetchClient(b, latency, bytesPerSec)
+	fc := s3test.SlowFetchClient(b, slowS3Latency, slowS3BytesPerSec)
 	runPipelineBenchWith(b, pipelineBench{
 		preset:     "realistic_sorted",
 		numObjects: 1_000_000,
 		client:     fc,
+	})
+}
+
+// BenchmarkPipelineSlowS3Parquet is BenchmarkPipelineSlowS3 from Parquet
+// with old versions, whose columns a build mostly doesn't read.
+func BenchmarkPipelineSlowS3Parquet(b *testing.B) {
+	runPipelineBenchWith(b, pipelineBench{
+		preset:     "realistic_versions",
+		format:     seeder.FormatParquet,
+		numObjects: 1_000_000,
+		client:     s3test.SlowFetchClient(b, slowS3Latency, slowS3BytesPerSec),
 	})
 }
 
