@@ -497,6 +497,7 @@ type spoolReader struct {
 	code  spoolCode
 	every uint64 // the rows between marks
 	depth int
+	ended bool // in holds the stream's last bytes
 }
 
 // spoolSource reads bytes [off, end) of a depth's file, which start at a
@@ -552,7 +553,7 @@ func (r *spoolReader) open(s *levelSpool, depth int, off, end uint64) error {
 	}
 	marks := s.depths[depth].marks
 	first := sort.Search(len(marks), func(i int) bool { return marks[i].off >= off })
-	r.f, r.depth, r.code, r.every = f, depth, spoolCode{}, s.markEvery
+	r.f, r.depth, r.code, r.every, r.ended = f, depth, spoolCode{}, s.markEvery, false
 	r.src = spoolSource{f: f, marks: marks[first:], off: off, end: end}
 	r.in.r.Reset(&r.src)
 	r.in.buf, r.in.off = nil, 0
@@ -580,13 +581,14 @@ func (r *spoolReader) next(rec *spoolRecord, vals []uint64) ([]uint64, error) {
 // vals: io.EOF at a clean end of the stream, errSpoolTruncated inside a
 // record.
 func (r *spoolReader) read(rec *spoolRecord, vals []uint64) ([]uint64, error) {
-	if len(r.in.rest()) < maxSpoolRecord {
-		if err := r.in.refill(maxSpoolRecord); err != nil && !errors.Is(err, io.EOF) {
+	if len(r.in.rest()) < maxSpoolRecord && !r.ended {
+		err := r.in.refill(maxSpoolRecord)
+		if r.ended = errors.Is(err, io.EOF); err != nil && !r.ended {
 			return vals, err
 		}
-		if len(r.in.rest()) == 0 {
-			return vals, io.EOF
-		}
+	}
+	if len(r.in.rest()) == 0 {
+		return vals, io.EOF
 	}
 	if r.code.rows == r.every {
 		r.code = spoolCode{}
