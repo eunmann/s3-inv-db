@@ -114,8 +114,8 @@ const FixtureTagEnv = "S3INV_FIXTURE_TAG"
 // in, named after key and FixtureTagEnv. Unlike Bucket it is created
 // only when missing and never emptied, so later runs against the same
 // server reuse what an earlier run uploaded instead of seeding it again.
-// The A/B gate starts a fresh server per run unless AWS_ENDPOINT_URL_S3
-// is set, so fixtures there live for one gate.
+// The A/B gate starts its own server unless AWS_ENDPOINT_URL_S3 is set,
+// and deletes a suite entry's fixtures there once its rounds are done.
 func FixtureBucket(tb testing.TB, c *s3.Client, key string) string {
 	tb.Helper()
 	localEndpoint(tb)

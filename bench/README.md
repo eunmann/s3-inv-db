@@ -69,7 +69,7 @@ make bench-ab SUITE=<file> BASE=main   # a custom suite
 [`scripts/bench-ab.sh`](../scripts/bench-ab.sh) builds the test binaries
 for `BASE` (in a temporary worktree) and for the working tree, then runs
 every entry of the suite file (`bench/suite/ingest.txt` or
-`bench/suite/query.txt`) `ROUNDS` times, alternating which
+`bench/suite/query.txt`) `ROUNDS` times before the next, alternating which
 side runs first so machine drift hits both sides equally. Base and head
 always run on the same machine in the same session, so no stored
 baseline can go stale with hardware.
@@ -103,7 +103,8 @@ inventory, even when the change under test is to the seeder. The bucket
 name also carries a fingerprint of the seeder's output (a hash of a
 small sample inventory), so a seeder that writes different bytes seeds
 a new fixture rather than reusing an old one. A server the script
-starts is thrown away with the run; against your own server, delete
+starts keeps its data in memory, so an entry's fixtures are deleted
+once its rounds are done; against your own server, delete
 stale `fixture-*` buckets to reclaim the space.
 
 A slowdown merges only with the user's yes ("When to run", rule 3).
@@ -280,7 +281,8 @@ and merge rounds, peak heap, index size or query cost at scale. CI also
 runs it weekly
 ([`bench-scale.yml`](../.github/workflows/bench-scale.yml)), comparing
 main with main of a week earlier on one runner, and keeps the reports
-as an artifact.
+as an artifact. It leaves out entries added since then and names them
+in the summary.
 
 When a change touches critical-path code or a shape no entry covers, add
 a sizeable benchmark for it **in its own commit first**, add it to the
