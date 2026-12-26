@@ -378,10 +378,14 @@ func TestAggregatorBytesPerPrefix(t *testing.T) {
 	}
 }
 
-// discardRecords is a run sink that drops what it is given.
-type discardRecords struct{}
+// discardRecords encodes rows as a memory run does and keeps none.
+type discardRecords struct{ buf []byte }
 
-func (discardRecords) take(full []byte) ([]byte, error) { return full[:0], nil }
+func (d *discardRecords) add(shared int, suffix string, row *PrefixRow) error {
+	d.buf = encodeRunRecordShared(d.buf[:0], shared, suffix, row)
+
+	return nil
+}
 
 // estimateObject is an object for measuring the aggregator's heap.
 type estimateObject struct {
@@ -399,7 +403,7 @@ type estimateObject struct {
 // children (the stack and the sibling sort), which only a spill finds.
 func checkEstimateTracksHeap(t *testing.T, name string, objs []estimateObject) {
 	t.Helper()
-	enc := newRunEncoder(discardRecords{}, 64<<10)
+	enc := runEncoder{sink: &discardRecords{}}
 	heap := func() int64 {
 		// Twice: the first GC moves pooled objects earlier tests left
 		// to the victim cache, the second frees them.

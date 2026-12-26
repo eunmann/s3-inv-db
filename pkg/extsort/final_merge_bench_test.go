@@ -28,7 +28,7 @@ func BenchmarkFinalMerge(b *testing.B) {
 		runs     int
 		limitMiB int64
 	}{
-		{runs: 48, limitMiB: 256},
+		{runs: 48, limitMiB: 128},
 		{runs: 48, limitMiB: 1024},
 		{runs: 128, limitMiB: 1024},
 	} {
@@ -116,7 +116,7 @@ func writeOverlappingRuns(b *testing.B, dir string, runs, rowsPerRun int, overla
 		}
 		extsort.SortPrefixRows(rows)
 		path := filepath.Join(dir, fmt.Sprintf("run_%04d.crun", r))
-		w, err := extsort.NewCompressedRunWriter(path, extsort.CompressedRunWriterOptions{CompressionLevel: extsort.CompressionFastest})
+		w, err := extsort.NewCompressedRunWriter(path)
 		if err != nil {
 			b.Fatalf("writer: %v", err)
 		}

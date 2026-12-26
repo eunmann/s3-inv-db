@@ -62,10 +62,7 @@ func measureOne(b *testing.B, numObjects int) {
 	}
 	rows := agg.Drain()
 	runPath := filepath.Join(runDir, "run_0000.crun")
-	writer, err := extsort.NewCompressedRunWriter(runPath, extsort.CompressedRunWriterOptions{
-		BufferSize:       4 * 1024 * 1024,
-		CompressionLevel: extsort.CompressionFastest,
-	})
+	writer, err := extsort.NewCompressedRunWriter(runPath)
 	if err != nil {
 		b.Fatalf("run writer: %v", err)
 	}
@@ -78,7 +75,7 @@ func measureOne(b *testing.B, numObjects int) {
 
 	scratchPeak, _ := dirSize(runDir)
 
-	merger, err := extsort.NewMergeIterator([]string{runPath}, 4*1024*1024)
+	merger, err := extsort.NewMergeIterator([]string{runPath})
 	if err != nil {
 		b.Fatalf("merger: %v", err)
 	}

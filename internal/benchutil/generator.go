@@ -83,7 +83,7 @@ type FakeObject struct {
 type GeneratorConfig struct {
 	TierDistribution map[tiers.ID]float64
 	// Shape selects the path-generation strategy: "" / "uniform",
-	// "deep_pyramid" or "unique_dirs".
+	// "deep_pyramid", "unique_dirs" or "hash_dirs".
 	Shape        string
 	NumObjects   int
 	PrefixFanout int
@@ -131,6 +131,7 @@ const (
 	ShapeUniform     = "uniform"
 	ShapeDeepPyramid = "deep_pyramid"
 	ShapeUniqueDirs  = "unique_dirs"
+	ShapeHashDirs    = "hash_dirs"
 )
 
 const (
@@ -164,6 +165,16 @@ const uniqueDirsUsers = 1000
 func S3UniqueDirsConfig(numObjects int) GeneratorConfig {
 	cfg := S3RealisticConfig(numObjects)
 	cfg.Shape = ShapeUniqueDirs
+
+	return cfg
+}
+
+// S3HashDirsConfig models a content-addressed store, as container
+// registries lay out: a directory named by its SHA-256 per object, the
+// names that compress least.
+func S3HashDirsConfig(numObjects int) GeneratorConfig {
+	cfg := S3RealisticConfig(numObjects)
+	cfg.Shape = ShapeHashDirs
 
 	return cfg
 }
@@ -267,6 +278,8 @@ func (g *Generator) generateKey() string {
 		return g.generateDeepPyramidKey()
 	case ShapeUniqueDirs:
 		return g.generateUniqueDirKey()
+	case ShapeHashDirs:
+		return g.generateHashDirKey()
 	}
 	// Determine depth (1 to MaxDepth)
 	depth := 1 + g.rng.Intn(g.cfg.MaxDepth)
@@ -366,6 +379,13 @@ func (g *Generator) generateDeepPyramidKey() string {
 func (g *Generator) generateUniqueDirKey() string {
 	return fmt.Sprintf("uploads/user_%05d/%016x%016x/%s",
 		g.rng.Intn(uniqueDirsUsers), g.rng.Uint64(), g.rng.Uint64(), g.generateFilename())
+}
+
+// generateHashDirKey produces blobs/sha256/<first 2 digits>/<sha256>/data.
+func (g *Generator) generateHashDirKey() string {
+	hash := fmt.Sprintf("%016x%016x%016x%016x", g.rng.Uint64(), g.rng.Uint64(), g.rng.Uint64(), g.rng.Uint64())
+
+	return "blobs/sha256/" + hash[:2] + "/" + hash + "/data"
 }
 
 func (g *Generator) generateSegment() string {

@@ -7,6 +7,8 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/eunmann/s3-inv-db/pkg/tiers"
@@ -15,7 +17,7 @@ import (
 // readRunRows returns every row of the run file at path.
 func readRunRows(t *testing.T, path string) []*PrefixRow {
 	t.Helper()
-	r, err := OpenCompressedRunFile(path, 64*1024)
+	r, err := OpenCompressedRunFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +68,8 @@ func TestMemRunReadsBackAcrossBuffers(t *testing.T) {
 	}
 	want := memRunFirstChunk
 	for i, c := range run.chunks[:len(run.chunks)-1] {
-		if cap(c) != want || len(c) < want-runRecordSlack || len(c) > want {
-			t.Fatalf("full buffer %d holds %d of %d bytes, want %d less at most %d", i, len(c), cap(c), want, runRecordSlack)
+		if cap(c) != want || len(c) < want-memRunSlack || len(c) > want {
+			t.Fatalf("full buffer %d holds %d of %d bytes, want %d less at most %d", i, len(c), cap(c), want, memRunSlack)
 		}
 		want = min(2*want, memRunChunk)
 	}
@@ -92,6 +94,49 @@ func TestMemRunReadsBackAcrossBuffers(t *testing.T) {
 	}
 	if run.chunks != nil || run.ReadCount() != uint64(len(rows)) || run.Count() != uint64(len(rows)) {
 		t.Errorf("after the last row: %d buffers kept, read %d of %d", len(run.chunks), run.ReadCount(), run.Count())
+	}
+}
+
+// A record longer than a memory run's buffer, and the one front-coded
+// against it, read back.
+func TestMemRunRecordLongerThanBuffer(t *testing.T) {
+	long := strings.Repeat("segment/", memRunFirstChunk/4)
+	rows := []*PrefixRow{
+		{Prefix: long, Depth: uint16(strings.Count(long, "/")), Count: 1, TotalBytes: 2},
+		{Prefix: long + "x/", Depth: uint16(strings.Count(long, "/") + 1), Count: 1},
+	}
+	run := memRunOf(t, rows)
+	for i, want := range rows {
+		var got PrefixRow
+		if _, err := run.readNext(&got); err != nil {
+			t.Fatalf("row %d: %v", i, err)
+		}
+		if !sameRow(got, *want) {
+			t.Fatalf("row %d: got %+v, want %+v", i, got, *want)
+		}
+	}
+	if _, err := run.readNext(&PrefixRow{}); !errors.Is(err, io.EOF) {
+		t.Fatalf("after the last row: %v, want EOF", err)
+	}
+}
+
+// A memory run whose records end before its count, at any byte, is
+// corrupt, never a shorter run.
+func TestMemRunCutShort(t *testing.T) {
+	rows := randomSortedRows(rand.New(rand.NewPCG(9, 10)), 40)
+	s := encodeRunRecords(rows)
+	for cut := range s.data {
+		run := &memRun{chunks: [][]byte{s.data[:cut]}, count: len(rows)}
+		whole := sort.SearchInts(s.ends, cut+1)
+		for i := range whole {
+			var got PrefixRow
+			if _, err := run.readNext(&got); err != nil || !sameRow(got, rows[i]) {
+				t.Fatalf("cut at %d: row %d is %+v, %v; want %+v", cut, i, got, err, rows[i])
+			}
+		}
+		if _, err := run.readNext(&PrefixRow{}); !errors.Is(err, errRunRecordCorrupt) {
+			t.Fatalf("cut at %d, past %d rows: %v, want errRunRecordCorrupt", cut, whole, err)
+		}
 	}
 }
 
@@ -181,8 +226,7 @@ func TestParallelMerge_MemoryRunsJoinFinalMerge(t *testing.T) {
 				}
 			}
 			merger := NewParallelMerger(ParallelMergeConfig{
-				NumWorkers: 2, MaxFanIn: 4, FinalFanIn: c.finalFanIn,
-				BufferSize: 64 * 1024, TempDir: t.TempDir(), CompressionLevel: CompressionFastest,
+				NumWorkers: 2, MaxFanIn: 4, FinalFanIn: c.finalFanIn, TempDir: t.TempDir(),
 			})
 			iter, cleanup, err := merger.mergeAllToIterator(t.Context(), files, mem)
 			if err != nil {

@@ -55,12 +55,10 @@ func runEquivalenceTest(t *testing.T, runCount, rowsPerRun, maxFanIn, finalFanIn
 	serialOut := drainSerial(t, paths)
 
 	merger := NewParallelMerger(ParallelMergeConfig{
-		NumWorkers:       4,
-		MaxFanIn:         maxFanIn,
-		FinalFanIn:       finalFanIn,
-		BufferSize:       64 * 1024,
-		TempDir:          t.TempDir(),
-		CompressionLevel: CompressionFastest,
+		NumWorkers: 4,
+		MaxFanIn:   maxFanIn,
+		FinalFanIn: finalFanIn,
+		TempDir:    t.TempDir(),
 	})
 	parallelOut := mergeAllRows(t, merger, paths)
 
@@ -81,7 +79,7 @@ func drainSerial(t *testing.T, paths []string) []PrefixRow {
 	t.Helper()
 	readers := make([]*CompressedRunReader, 0, len(paths))
 	for _, p := range paths {
-		r, err := OpenCompressedRunFile(p, 64*1024)
+		r, err := OpenCompressedRunFile(p)
 		if err != nil {
 			t.Fatalf("OpenCompressedRunFile %s: %v", filepath.Base(p), err)
 		}

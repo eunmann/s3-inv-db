@@ -80,12 +80,13 @@ func parquetPipelineSizes() []int {
 }
 
 // BenchmarkPipeline sweeps shape × size against the full S3-to-index path.
-// Realistic, deep_pyramid and unique_dirs list keys in random order,
+// All but realistic_sorted list keys in random order,
 // which is what to expect: S3 Inventory guarantees no order.
 // Realistic_sorted is realistic with the keys in order across the
 // chunks, the best case for the build's in-order paths. Unique_dirs has
 // a directory per object, the prefix-heavy case that sizes scratch and
-// index disk. Those are CSV.gz inventories; the format=parquet entries
+// index disk; hash_dirs too, named by its SHA-256, which compresses
+// least. Those are CSV.gz inventories; the format=parquet entries
 // build the realistic objects from Snappy Parquet files instead, for
 // the cost of one format against the other. The versions=all entries list
 // each object with an older version, so every prefix has both; under
@@ -93,7 +94,7 @@ func parquetPipelineSizes() []int {
 // hold several classes. Two_classes spreads the objects over two storage
 // classes, many_classes over every one, with several a directory.
 func BenchmarkPipeline(b *testing.B) {
-	for _, shape := range []string{"realistic", "deep_pyramid", "realistic_sorted", "unique_dirs"} {
+	for _, shape := range []string{"realistic", "deep_pyramid", "realistic_sorted", "unique_dirs", "hash_dirs"} {
 		for _, n := range pipelineSizes() {
 			name := fmt.Sprintf("shape=%s/n=%d", shape, n)
 			b.Run(name, func(b *testing.B) {
@@ -101,7 +102,7 @@ func BenchmarkPipeline(b *testing.B) {
 			})
 		}
 	}
-	for _, shape := range []string{"realistic", "unique_dirs"} {
+	for _, shape := range []string{"realistic", "unique_dirs", "hash_dirs"} {
 		for _, n := range parquetPipelineSizes() {
 			b.Run(fmt.Sprintf("shape=%s/format=parquet/n=%d", shape, n), func(b *testing.B) {
 				runPipelineBenchWith(b, pipelineBench{preset: shape, numObjects: n, format: seeder.FormatParquet})

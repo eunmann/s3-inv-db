@@ -43,11 +43,9 @@ func runMergeBuildSeamBench(b *testing.B, n, runFileCount int) {
 		b.StartTimer()
 
 		merger := NewParallelMerger(ParallelMergeConfig{
-			NumWorkers:       4,
-			MaxFanIn:         runFileCount,
-			BufferSize:       1 * 1024 * 1024,
-			TempDir:          runDir,
-			CompressionLevel: CompressionFastest,
+			NumWorkers: 4,
+			MaxFanIn:   runFileCount,
+			TempDir:    runDir,
 		})
 
 		iter, cleanup, err := merger.MergeAllToIterator(b.Context(), runPaths)
@@ -91,10 +89,7 @@ func writePartitionedRunFiles(tb testing.TB, runDir string, objects []benchutil.
 		rows := agg.Drain()
 		SortPrefixRows(rows)
 		path := filepath.Join(runDir, fmt.Sprintf("run_%02d.crun", i))
-		w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{
-			BufferSize:       DefaultRunBufferSize,
-			CompressionLevel: CompressionFastest,
-		})
+		w, err := NewCompressedRunWriter(path)
 		if err != nil {
 			tb.Fatalf("NewCompressedRunWriter: %v", err)
 		}

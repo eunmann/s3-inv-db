@@ -54,10 +54,7 @@ func BenchmarkPipelineScale_E2E(b *testing.B) {
 						agg.AddObject(o.Key, o.Size, o.TierID)
 					}
 					path := filepath.Join(runDir, fmt.Sprintf("run_%02d.crun", f))
-					w, err := NewCompressedRunWriter(path, CompressedRunWriterOptions{
-						BufferSize:       DefaultRunBufferSize,
-						CompressionLevel: CompressionFastest,
-					})
+					w, err := NewCompressedRunWriter(path)
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -76,7 +73,6 @@ func BenchmarkPipelineScale_E2E(b *testing.B) {
 				merger := NewParallelMerger(ParallelMergeConfig{
 					NumWorkers: 4,
 					MaxFanIn:   8,
-					BufferSize: DefaultRunBufferSize,
 					TempDir:    runDir,
 				})
 				it, cleanup, err := merger.MergeAllToIterator(b.Context(), runPaths)

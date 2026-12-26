@@ -44,15 +44,15 @@ flowchart LR
    two classes and up to about 80 per class for more. A class's
    noncurrent versions are a second count and byte total beside its own.
 3. **Spill.** An aggregator walks its prefixes in order and writes them
-   to a zstd-compressed run file when any of these holds: the
+   to a compressed run file when any of these holds: the
    aggregators together exceed `0.15 × GOMEMLIMIT` (512 MiB with no
    limit); the live heap reaches 70% of the limit, or the in-use heap
    95%; or a 50K-row check finds the cap reached mid-file. A worker's
    last state stays in memory unless the heap is under pressure, as
-   the same records uncompressed (about 16 bytes a prefix), and its
+   uncompressed front-coded records (about 16 bytes a prefix), and its
    aggregator is freed.
 4. **Merge.** A K-way merge adds up rows for the same prefix across all
-   runs. It reads up to 64 run files at once (about 2.5 MB of heap
+   runs. It reads up to 64 run files at once (at most 0.5 MiB of heap
    each, within `0.25 × GOMEMLIMIT`); past that, it first merges the
    smallest files in rounds. The final merge decodes each run, file or
    memory, on its own goroutine, up to 512 rows ahead, fewer when they
@@ -73,8 +73,10 @@ output, never in `/tmp` (which may be RAM). It holds at most two
 downloaded Parquet files per worker (CSV files never touch it), the
 run files (deleted as merged, the
 last ones before the index finalizes), the
-level spool (~15 B per prefix, ~22 B with noncurrent versions) and the
-hash builder's spill files (24 B per prefix, each deleted once its partition is built). Every scratch
+level spool (~8 B per prefix, ~15 B with noncurrent versions) and the
+hash builder's spill files (21 B per prefix, each deleted once its
+partition is built). All three carry CRC-32C checksums and row counts:
+a build that reads back other bytes than it wrote, or fewer, fails. Every scratch
 file is written in sequence and read in long sequential runs (the level
 spool by every core at once, 16Ki rows a run), so a build whose scratch
 doesn't fit in memory streams from disk instead of faulting page by
@@ -149,8 +151,10 @@ Aggregation spills sorted runs and a heap-based K-way merge combines
 them, which keeps memory bounded for any bucket size
 ([Knuth, TAOCP Vol. 3 §5.4](https://www-cs-faculty.stanford.edu/~knuth/taocp.html)).
 Run files store prefixes front-coded (each sharing the previous
-prefix's start) with varint fields, compressed with
-[zstd](https://www.rfc-editor.org/rfc/rfc8878).
+prefix's start) in blocks of about 128 KiB, each block as three columns
+(names, small numbers, counts and bytes) compressed one by one with
+[zstd](https://www.rfc-editor.org/rfc/rfc8878): alike data compresses
+smaller and faster than whole rows do.
 
 ### Depth-block bounds
 
