@@ -393,13 +393,17 @@ func (r *RangeReader) get(rng string) (*s3.GetObjectOutput, error) {
 		in.IfMatch = aws.String(r.etag)
 	}
 	r.numGets.Add(1)
-	out, err := r.gets.client.GetObject(r.ctx, in)
+	out, err := r.gets.client.GetObject(r.ctx, in, quietChecksums)
 	if err != nil {
 		return nil, fmt.Errorf("get %s: %w", rng, err)
 	}
 
 	return out, nil
 }
+
+// quietChecksums stops the SDK printing a line for every response that
+// has no checksum, as a range's has not.
+func quietChecksums(o *s3.Options) { o.DisableLogOutputChecksumValidationSkipped = true }
 
 // Close stops every GET and waits for them. Safe to call more than once.
 func (r *RangeReader) Close() error {

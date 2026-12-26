@@ -6,14 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go/logging"
 )
 
 // rangeServer serves an object by byte range as S3 does, honouring
@@ -595,5 +600,46 @@ func TestRangeReader_CloseEndsOpenGETs(t *testing.T) {
 		}
 		cancel()
 		waitGoroutines(t, before)
+	}
+}
+
+// Over HTTP: the GETs reuse connections, each a TLS handshake saved on
+// S3, and the SDK prints nothing.
+func TestRangeReader_OverHTTP(t *testing.T) {
+	data := testData(400_000)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Etag", `"e1"`)
+		http.ServeContent(w, req, "", time.Time{}, bytes.NewReader(data))
+	}))
+	var conns atomic.Int64
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	var logged bytes.Buffer
+	client := s3.New(s3.Options{
+		Region: "us-east-1", Credentials: aws.AnonymousCredentials{}, BaseEndpoint: aws.String(srv.URL), UsePathStyle: true,
+		Logger: logging.NewStandardLogger(&logged), ResponseChecksumValidation: aws.ResponseChecksumValidationWhenSupported,
+	})
+	r, err := openRanges(t.Context(), newBoundedGets(client, 4), testRangeSizes(), "bkt", "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	groups := manyGroups(30, 10_000, 5000)
+	if err := r.SetSpans(groups); err != nil {
+		t.Fatal(err)
+	}
+	if err := readGroups(r, data, groups, 700); err != nil {
+		t.Fatal(err)
+	}
+	if gets, _ := r.Requests(); gets != 31 || conns.Load() > 8 {
+		t.Errorf("%d GETs over %d connections, want 31 over at most 8", gets, conns.Load())
+	}
+	if logged.Len() != 0 {
+		t.Errorf("the SDK logged: %s", logged.String())
 	}
 }
