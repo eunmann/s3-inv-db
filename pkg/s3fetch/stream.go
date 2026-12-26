@@ -49,8 +49,7 @@ type streamSizes struct {
 // queued, one filling), 3 MiB, and four parts are in flight, so a
 // stream being read holds at most 4 × 12 + 1 buffers, 12.25 MiB, and
 // one not read yet, whose only GET is its first part's, 3 MiB. Three
-// attempts is the transfer manager's PartBodyMaxRetries default, which
-// DownloadToReader runs with.
+// attempts is the transfer manager's PartBodyMaxRetries default.
 const (
 	streamBuffer      = 256 << 10
 	streamPartBuffers = 11
@@ -136,10 +135,9 @@ func (b *streamBuffers) closed() {
 }
 
 // ObjectStream reads an S3 object front to back as it downloads, with
-// no temp file. It makes the GETs DownloadToReader's transfer manager
-// makes, one per part by part number, so the SDK validates each part's
-// checksum the same way, and each part is read through a bounded
-// buffer in order. A stream is not safe for concurrent use.
+// no temp file. It makes one GET per part, by part number, so the SDK
+// validates each part's checksum, and each part is read through a
+// bounded buffer in order. A stream is not safe for concurrent use.
 //
 // Read returns io.EOF only after the object's size, as its first
 // response gave it, has been read: a short or failed body is an error,
@@ -147,9 +145,9 @@ func (b *streamBuffers) closed() {
 // (If-Match its ETag, so a changed object fails instead) and read on
 // from where it stopped, once its CRC-32C shows the repeat starts with
 // the bytes already read; up to three times in a row without progress.
-// Unlike DownloadToReader, a part whose checksum fails is not requested
-// again: the SDK checks it at the part's end, when its bytes may
-// already be with the reader, so the stream fails.
+// A part whose checksum fails is not requested again: the SDK checks it
+// at the part's end, when its bytes may already be with the reader, so
+// the stream fails.
 //
 // Opening GETs the first part and starts reading it ahead; the other
 // parts are requested once the stream is read, in order, a few ahead,
@@ -197,7 +195,7 @@ type partBuf struct {
 
 // OpenStream starts reading s3://bucket/key front to back for a reader
 // that consumes it in order, such as a CSV chunk; Parquet needs
-// DownloadToReader's random access. Size is known once it returns.
+// OpenRanges. Size is known once it returns.
 // Close ends every GET the stream started and waits for them.
 func (d *Downloader) OpenStream(ctx context.Context, bucket, key string) (*ObjectStream, error) {
 	return openStream(ctx, d.gets, d.streams, bucket, key)
@@ -364,7 +362,7 @@ func (s *ObjectStream) get(ctx context.Context, part int32) (*s3.GetObjectOutput
 	if s.etag != "" {
 		in.IfMatch = aws.String(s.etag)
 	}
-	out, err := s.gets.S3APIClient.GetObject(ctx, in)
+	out, err := s.gets.client.GetObject(ctx, in)
 	if err != nil {
 		return nil, fmt.Errorf("get part %d: %w", part, err)
 	}

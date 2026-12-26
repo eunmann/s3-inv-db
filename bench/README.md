@@ -189,8 +189,8 @@ Ingestion (`bench/suite/ingest.txt`):
   deep-pyramid and realistic_sorted shapes, realistic from Parquet, and
   the hash_dirs, old-version and many-class entries; see the fixtures below):
   the real `Pipeline.Run` end to end through the local S3 server.
-  Seconds per op; also reports `input_B` (the data files a build
-  downloads), `peak_heap_B`, `disk_B` (the index), `runs` (sorted runs
+  Seconds per op; also reports `input_B` (the size of the data
+  files), `peak_heap_B`, `disk_B` (the index), `runs` (sorted runs
   the workers produced, in memory or on disk), `run_files` (runs written
   to disk) and `run_rows` (the rows of those runs, before any disk merge
   rounds; over `prefixes`, the worker runs the average prefix was in). With `S3INV_DISK_PEAK=1` it also samples the build's disk
@@ -213,7 +213,8 @@ Ingestion (`bench/suite/ingest.txt`):
   `disk_B` and `cpu_s` are gated.
 - `internal/loader` `BenchmarkPipelineSlowS3`: the same build against
   S3 behind a slower link (20 ms to first byte, 8 MiB/s per GET), four
-  chunks per worker: the time a build waits on S3.
+  chunks per worker: the time a build waits on S3. With `Parquet` in
+  its name, from Parquet with old versions and keys in random order.
 - `pkg/format` `BenchmarkMPHFBuild` at 1M prefixes: the MPHF finalize
   step on its own, with `peak_heap_B`.
 - `pkg/extsort` `BenchmarkFinalMerge`: 48 or 128 spilled runs merged

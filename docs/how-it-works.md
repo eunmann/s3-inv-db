@@ -23,10 +23,11 @@ flowchart LR
    at least 2) each have a fetcher opening their next file while they
    parse the current one. A CSV file streams from S3 into the parser
    through at most 12.25 MiB of read-ahead (3 MiB for the next file,
-   before its worker reaches it), and the build fails if it ends short
-   of its size; a Parquet file, which its reader seeks in, downloads to
-   scratch first. CSV keys, URL-encoded by S3, are decoded. Each
-   object's storage class, and for Intelligent-Tiering its access tier,
+   before its worker reaches it). Of a Parquet file only the footer and
+   the [columns the build uses](#reading-parquet) are downloaded,
+   through at most 3.6 MiB of read-ahead. Neither touches scratch, and
+   the build fails if a file ends short of its size. CSV keys,
+   URL-encoded by S3, are decoded. Each object's storage class, and for Intelligent-Tiering its access tier,
    picks its [tier](index-format.md#tier-statistics), in any letter
    case; an empty storage class is `STANDARD`. An inventory without a
    StorageClass column gets an index without tier data, so no classes
@@ -69,8 +70,7 @@ flowchart LR
    repeated segment is written to the dictionary again.
 
 Scratch lives in a hidden `.<out>.scratch-*` directory beside the
-output, never in `/tmp` (which may be RAM). It holds at most two
-downloaded Parquet files per worker (CSV files never touch it), the
+output, never in `/tmp` (which may be RAM). It holds the
 run files (deleted as merged, the
 last ones before the index finalizes), the
 level spool (~8 B per prefix, ~15 B with noncurrent versions) and the
@@ -88,6 +88,31 @@ count. Beside it, writing the rows in level order takes up to about
 2 MiB per core (buffers plus two 16Ki-row chunks in flight), outside
 that budget. A build that can't produce exact totals fails and removes what
 it created; a previous index is left untouched.
+
+### Reading Parquet
+
+The first GET fetches a file's last 64 KiB: a small file whole, or the
+footer (unless the file has hundreds of row groups) and the small
+columns before it. The key and size columns, and the storage class,
+access tier, `IsLatest` and delete marker columns when present, are then
+read with one GET per column chunk; small chunks near each other share
+one. That is 2 to 5 GETs per row group. The rest of a row (version ID,
+ETag, dates) is not downloaded, apart from what lies in those last
+64 KiB or between small chunks. A dropped connection resumes at the byte it
+stopped at, up to three times in a row without progress.
+
+Checked on every file:
+
+- its size against the inventory's manifest, and on every GET the ETag
+  (so a file replaced mid-build fails), the range and the length;
+- the footer, that every column chunk lies inside the file, and that
+  each row group has the rows the footer gives it;
+- each page's CRC-32, when the program that wrote the file stored one.
+
+Not checked: S3's own checksum of the object, which S3 returns for a
+whole object or uploaded part but not for a range of bytes. A file
+without page CRCs has only TLS and its encoding to show damage. A CSV
+file is still checked against S3's checksum when it has one.
 
 ## Querying
 
